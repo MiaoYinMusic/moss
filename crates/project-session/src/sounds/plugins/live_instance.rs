@@ -35,7 +35,7 @@ pub(in crate::sounds) struct Live {
     pub saving_build: Option<Instant>,
     /// Since when it waits to start again for another side chain or output, and when its
     /// settings were last asked for without waiting for a rest.
-    pub saving_route: Option<(Instant, Option<Instant>)>,
+    saving_route: Option<(Instant, Option<Instant>)>,
     pub counted: moss_plugin_host::Timing,
     pub hang_is_counted: bool,
     pub side_chain: bool,
@@ -139,6 +139,11 @@ pub(in crate::sounds) enum Event {
     First(FileHash),
     /// The user has changed the settings, and this is the file with them.
     Changed(FileHash, Option<crate::AgentEdit>),
+    /// The route can change while a save is in flight. Check it when reporting the failure.
+    SaveFailed {
+        notice: String,
+        blocks_route: bool,
+    },
     /// The plugin does not run any more.
     Failed {
         /// A sentence for the slot.
@@ -378,9 +383,6 @@ impl Live {
         let (is_touched, has_failed) = (keeper.is_touched(plugin), keeper.has_failed());
         let is_first = self.saving_route.is_none();
         let (since, asked) = self.saving_route.get_or_insert((now, None));
-        if is_first && is_touched {
-            keeper.complain_again();
-        }
         if is_first && keeper.is_saved(plugin) && plugin.is_editor_open() {
             keeper.look(plugin);
             return false;
@@ -411,6 +413,13 @@ impl Live {
             keeper.hurry(plugin, now);
         }
         false
+    }
+
+    pub(super) fn clear_route_wait(&mut self) {
+        self.saving_route = None;
+        if let Some(keeper) = self.keeper_mut() {
+            keeper.clear_route_warning();
+        }
     }
 
     /// Goes on with loading, with the settings from the project, and with those of
@@ -561,21 +570,15 @@ impl Live {
         let parameters_are_set = !running.parameters.is_setting();
         match keeper.tick(&*running.plugin, store, now, parameters_are_set)? {
             Ok(settings) => Some(Event::Changed(settings, keeper.take_author())),
-            Err(why) if self.saving_route.is_some() && keeper.is_touched(&*running.plugin) => {
-                Some(Event::Notice(format!(
+            Err(why) => Some(Event::SaveFailed {
+                notice: format!(
                     "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
-                     Until then, the new side chain or output has no effect, and a bounce sounds \
-                     as before the last changes.",
+                     Until then, a bounce sounds as before the last changes.",
                     self.device.name(),
-                    self.track_name
-                )))
-            }
-            Err(why) => Some(Event::Notice(format!(
-                "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
-                 Until then, a bounce sounds as before the last changes.",
-                self.device.name(),
-                self.track_name
-            ))),
+                    self.track_name,
+                ),
+                blocks_route: keeper.is_touched(&*running.plugin),
+            }),
         }
     }
 
@@ -624,14 +627,17 @@ impl Live {
         }
     }
 
-    /// They are in the store, but the project could not write them down. Returns whether the
-    /// user has to know.
-    pub fn not_saved(&mut self, now: Instant) -> bool {
+    /// They are in the store, but the project could not write them down.
+    pub(super) fn not_saved(&mut self, now: Instant) {
+        if let Some(keeper) = self.keeper_mut() {
+            keeper.not_saved(now);
+        }
+    }
+
+    pub(super) fn keeper_mut(&mut self) -> Option<&mut PluginStateSaver> {
         match &mut self.phase {
-            Phase::Running(running) => {
-                (running.keeper.as_mut()).is_some_and(|keeper| keeper.not_saved(now))
-            }
-            _ => false,
+            Phase::Running(running) => running.keeper.as_mut(),
+            _ => None,
         }
     }
 

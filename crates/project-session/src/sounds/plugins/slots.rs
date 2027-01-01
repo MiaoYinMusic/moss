@@ -130,11 +130,6 @@ impl Slots {
             }
             let build = core.plugins.build(&live.device);
             enter_build(live, build.map(|(hash, _)| hash), core);
-            let connected = core
-                .editor
-                .project()
-                .slot(live.slot)
-                .is_some_and(|s| s.side_chain.is_some());
             if live.is_mine
                 && live.device.is_instrument()
                 && let Some(r) = live.running()
@@ -150,19 +145,11 @@ impl Slots {
                     core.notice(SessionError::from(error).to_string());
                 }
             }
-            let outputs = if live.device.is_instrument() {
-                core.editor.project().output_mask(live.track)
-            } else {
-                0
-            };
+            let route = requested_route(live, core.editor.project());
             let rebuild = live.build != build;
-            let is_other = match live.device.plugin().map(|plugin| &plugin.format) {
-                Some(PluginFormat::Vst3) => connected != live.side_chain || outputs != live.outputs,
-                Some(PluginFormat::Clap) => outputs != live.outputs,
-                _ => false,
-            };
+            let is_other = route_changed(live, route);
             if !is_other {
-                live.saving_route = None;
+                live.clear_route_wait();
             }
             let reroute = rebuild || is_other && live.is_saved_for_route(now);
             if reroute {
@@ -174,8 +161,7 @@ impl Slots {
                     self.to_open.insert(live.slot);
                 }
                 live.build = build;
-                live.side_chain = connected;
-                live.outputs = outputs;
+                (live.side_chain, live.outputs) = route;
             }
             if reroute || live.has_to_start_again() {
                 self.leaving.extend(live.stop(Phase::Waiting));
@@ -742,14 +728,15 @@ impl Slots {
     /// change even when the snapshot turns out to be identical.
     pub fn save(&mut self, core: &mut Core) -> bool {
         let now = Instant::now();
+        let notices = core.changed.notices.len();
         let mut changed = false;
         for live in &mut self.live {
             if let Some(event) = live.keep(&core.store, now) {
-                changed = true;
+                changed |= !matches!(&event, Event::SaveFailed { .. });
                 carry_out(event, live, core);
             }
         }
-        changed
+        changed || core.changed.notices.len() > notices
     }
 
     /// See [`Sounds::unsaved_plugins`](crate::sounds::Sounds::unsaved_plugins).
@@ -823,10 +810,56 @@ fn is_passed_by(live: &Live, playing: &BTreeSet<TrackId>) -> bool {
     live.bypassed || (live.is_in_files && !playing.contains(&live.track))
 }
 
+fn requested_route(live: &Live, project: &Project) -> (bool, u16) {
+    let Some(slot) = project.slot(live.slot) else {
+        return (false, 0);
+    };
+    let outputs = if live.device.is_instrument() {
+        project.output_mask(slot.track)
+    } else {
+        0
+    };
+    (slot.side_chain.is_some(), outputs)
+}
+
+fn route_changed(live: &Live, (connected, outputs): (bool, u16)) -> bool {
+    match live.device.plugin().map(|plugin| &plugin.format) {
+        Some(PluginFormat::Vst3) => connected != live.side_chain || outputs != live.outputs,
+        Some(PluginFormat::Clap) => outputs != live.outputs,
+        _ => false,
+    }
+}
+
+fn notice_settings_error(live: &mut Live, core: &mut Core, mut notice: String, blocks_route: bool) {
+    let route_waits =
+        blocks_route && route_changed(live, requested_route(live, core.editor.project()));
+    if !live
+        .keeper_mut()
+        .is_some_and(|keeper| keeper.report_failure(route_waits))
+    {
+        return;
+    }
+    if route_waits {
+        notice.push(' ');
+        notice.push_str(
+            "The side chain or output change will take effect after Moss saves the plug-in settings.",
+        );
+    }
+    core.notice(notice);
+}
+
 /// Does what a plugin has to say. Returns it if it has to close.
 fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> {
     match event {
         Event::Notice(text) => core.notice(text),
+        Event::SaveFailed {
+            notice,
+            blocks_route,
+        } => {
+            if live.request_is_current(&core.editor) {
+                notice_settings_error(live, core, notice, blocks_route);
+            }
+        }
         Event::Failed { why, notice, .. } => {
             if let Phase::Running(running) = &mut live.phase {
                 // Keep the accepted moves. Unanswered requests die with this instance.
@@ -846,6 +879,21 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
                         live.saved(settings, &core.editor);
                         core.profile.plugin_saved(&core.editor, live.slot);
+                    }
+                }
+                Err(error @ EditError::Disk(_)) => {
+                    let notice = SessionError::from(error).to_string();
+                    // The starting state alone does not hold a route back after a failure.
+                    let knob_is_unsaved = live.running().is_some_and(|running| {
+                        running
+                            .keeper
+                            .as_ref()
+                            .is_some_and(|keeper| keeper.is_touched(&*running.plugin))
+                    });
+                    if knob_is_unsaved {
+                        notice_settings_error(live, core, notice, true);
+                    } else {
+                        core.notice(notice);
                     }
                 }
                 Err(error) => core.notice(SessionError::from(error).to_string()),
@@ -868,9 +916,8 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
                     core.profile.plugin_saved(&core.editor, live.slot);
                 }
                 Err(error @ EditError::Disk(_)) => {
-                    if live.not_saved(Instant::now()) {
-                        core.notice(SessionError::from(error).to_string());
-                    }
+                    live.not_saved(Instant::now());
+                    notice_settings_error(live, core, SessionError::from(error).to_string(), true);
                 }
                 // It was removed, or is not mine any more.
                 Err(_) => {}

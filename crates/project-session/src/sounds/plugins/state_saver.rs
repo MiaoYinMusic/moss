@@ -49,7 +49,8 @@ pub(in crate::sounds) struct PluginStateSaver {
     is_look: bool,
     /// Read again after the current snapshot. An older reply can have the same change count.
     look_after_pending: bool,
-    has_complained: bool,
+    /// `None` until a save failure has been reported.
+    warned_about_route: Option<bool>,
     after_refusal: bool,
     #[cfg(test)]
     hold_next_write: Option<(Sender<()>, Receiver<()>)>,
@@ -97,7 +98,7 @@ impl PluginStateSaver {
             is_restless: false,
             is_look: false,
             look_after_pending: false,
-            has_complained: false,
+            warned_about_route: None,
             after_refusal: false,
             #[cfg(test)]
             hold_next_write: None,
@@ -241,7 +242,10 @@ impl PluginStateSaver {
                         self.schedule.failed(now);
                         return None;
                     }
-                    Some(Err(error)) => return self.fail(reason(error), now),
+                    Some(Err(error)) => {
+                        self.fail(now);
+                        return Some(Err(reason(error)));
+                    }
                     None => {
                         self.step = Step::Asking {
                             reply,
@@ -266,8 +270,9 @@ impl PluginStateSaver {
                         return Some(Ok(file));
                     }
                     Some(Err(error)) => {
+                        self.fail(now);
                         let why = error.to_string();
-                        return self.fail(why.trim_end_matches('.').to_owned(), now);
+                        return Some(Err(why.trim_end_matches('.').to_owned()));
                     }
                     None => {
                         self.step = Step::Writing {
@@ -377,29 +382,36 @@ impl PluginStateSaver {
         }
     }
 
-    /// Returns the reason the first time.
-    fn fail(&mut self, why: String, now: Instant) -> Option<Result<FileHash, String>> {
+    fn fail(&mut self, now: Instant) {
         self.author = None;
         self.hurry = None;
         self.is_look = false;
         self.schedule.failed(now);
-        let is_first = !std::mem::replace(&mut self.has_complained, true);
-        is_first.then_some(Err(why))
     }
 
     /// The project could not write down the last settings, so they are asked for again.
-    /// Returns whether this is the first failure.
-    pub fn not_saved(&mut self, now: Instant) -> bool {
+    pub fn not_saved(&mut self, now: Instant) {
         self.known = None;
         self.was_open = true;
         self.schedule.saved = self.schedule.saved.wrapping_sub(1);
         self.schedule.failed(now);
-        !std::mem::replace(&mut self.has_complained, true)
     }
 
-    /// Something else waits for the settings now, so the next failure is worth another word.
-    pub fn complain_again(&mut self) {
-        self.has_complained = false;
+    /// Tell the user once, and again if a route now waits for the settings.
+    pub(super) fn report_failure(&mut self, route_waits: bool) -> bool {
+        if let Some(warned_about_route) = self.warned_about_route
+            && (!route_waits || warned_about_route)
+        {
+            return false;
+        }
+        self.warned_about_route = Some(route_waits);
+        true
+    }
+
+    pub(super) fn clear_route_warning(&mut self) {
+        if let Some(warned_about_route) = &mut self.warned_about_route {
+            *warned_about_route = false;
+        }
     }
 
     /// Whether nothing is under way, so that the settings can be asked for.
