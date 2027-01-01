@@ -5870,6 +5870,41 @@ fn sampler_slice_methods_keep_drum_frames_and_replay_the_loop() {
     assert_same_sound(&before, &bounce(&mut rig));
 }
 
+#[test]
+fn mapping_keeps_slices_in_their_order() {
+    use moss_project_model::{SliceEdit, SliceMapping, Zone};
+    use moss_project_session::Instrument;
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Slices", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let id = rig
+        .add_zone(slot, Zone::new(FileHash([1; 32]), 96000))
+        .unwrap();
+    let cuts = vec![24000, 48000, 72000];
+    let four = rig
+        .edit(|e| e.edit_slices(id, SliceEdit::Cut(cuts, 36, SliceMapping::Chromatic)))
+        .unwrap();
+    let first = four[0].0;
+    rig.edit(|e| e.edit_slices(first, SliceEdit::Insert(12000, SliceMapping::Chromatic)))
+        .unwrap();
+    let five = rig.editor().slice_set(first).unwrap();
+    let keys: Vec<_> = five.iter().map(|(_, z)| (z.start, z.root, z.keys)).collect();
+    assert_eq!(
+        keys,
+        [
+            (0, 36, (36, 36)),
+            (12000, 37, (37, 37)),
+            (24000, 38, (38, 38)),
+            (48000, 39, (39, 39)),
+            (72000, 40, (40, 40)),
+        ]
+    );
+    rig.map_zones(slot, 36).unwrap();
+    assert_eq!(rig.editor().slice_set(first).unwrap(), five);
+}
+
 const REFUSED: &str = "Another region would sound different. Select it too, or move it away.";
 
 /// The song sounds as before, or the join is refused and nothing has changed.

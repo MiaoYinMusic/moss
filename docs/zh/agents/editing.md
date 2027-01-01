@@ -243,7 +243,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 - `find_loop` 听一个 `zone`，在平稳的部分设好循环和渐变。设好循环时会关闭来回播放。`map_by_pitch` 听一个 `slot` 的全部采样，设好根音和音分，键位分界放在正中间。轮流播放的录音用音分和它的区域对准音高。两个都单独发，用 `job` 查询。找不到时说明原因，不做任何更改。
 - `slice_zone` 给 `zone` 和切法。用 `by:"equal"` 加 `count`，`by:"transients"` 加 `sensitivity`（0–100），`by:"beats"` 加 `division` 和可选的 `tempo`，或 `by:"frames"` 加 `frames` 列表。帧数从文件开头算，采样率 48 kHz。省略 `first` 时，Moss 从 C1 起找能放下所有切片的最低空闲位置。找不到就不做任何更改。若要共用琴键，请指定 `first`，否则请重新分配其他采样的琴键或移除其他采样。`mapping` 选 `chromatic`、`white` 或 `black`。返回每片的 ID、琴键和起止帧。键位与别的采样重叠时会有 `shares_keys_with_other_samples`。范围改变的区域会失去循环。
 - 单独改一处用 `set_zone`，给 `key`、`insert_frame`、`border_frame` 或 `join_left:true`。移动或删除切口时指定右边的切片。键已占用时两片交换。
-- `map_zones` 从 `first` 起逐键排列。`slice_region` 给未静音的音频片段 `region`，默认按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀。
+- `map_zones` 按当前根音从低到高，从 `first` 起逐键分配。`slice_region` 给未静音的音频片段 `region`，默认按起音切片并写出对应的 MIDI 音符。循环最后一遍只播一部分时，在结束处也切一刀。
 
 ## Flex Pitch
 

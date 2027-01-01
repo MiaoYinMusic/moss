@@ -112,6 +112,8 @@ What the knobs do:
 - Choose By hand to place cuts yourself. Click the waveform to split, drag a line to move it or double-click it to join. Leave at least 1 ms on each side. Cutting clears loops on changed ranges. Reverse plays each slice backwards in place.
 - First Key and Chromatic, White or Black assign keys from left to right. Automatic cuts look for a free run and may share keys if none fits. Set First Key yourself to layer samples. Press ▶ under a slice to select and hear it. Drag Key or double-click and type a note such as D1. Or click Learn Key to the right of Reverse and play a MIDI key or use Musical Typing. An occupied key swaps the two slices. The first cut by hand keeps the left piece on its key and gives the right one the next free key. A sample that covers the whole keyboard starts at C1 instead. With custom keys, a new slice takes the next free key above the highest one. If none is free above, Moss looks lower.
 
+Map from C1 assigns consecutive keys from C1, from the lowest current root to the highest.
+
 Use the tabs above the waveform to pick a mode. Classic plays while you hold a key and can loop. One Shot plays to the end. Slice ignores key releases. Changing Mode alone leaves the zones in place. When you switch back to Classic, notes you already released stay out of the loop.
 
 ### Presets and what they turn

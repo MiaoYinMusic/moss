@@ -188,7 +188,7 @@ impl Session {
     }
 
     pub fn map_zones_in(editor: &mut Editor, slot: SlotId, first: u8) -> Result<(), EditError> {
-        let zones: Vec<_> = editor
+        let mut zones: Vec<_> = editor
             .project()
             .zones(slot)
             .map(|(id, z)| (id, *z))
@@ -198,6 +198,7 @@ impl Session {
                 "Load samples and choose a starting key with room for all zones.",
             ));
         }
+        zones.sort_by_key(|(_, z)| z.root);
         editor.group("Map Samples", |e| {
             for (key, (id, mut z)) in (first..=127).zip(zones) {
                 z.keys = (key, key);
