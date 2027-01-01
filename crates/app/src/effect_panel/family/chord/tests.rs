@@ -2,7 +2,7 @@
 
 use super::*;
 use family::{homes, homes::Look as State};
-use gpui::TestAppContext;
+use gpui::{Pixels, TestAppContext};
 use midi::bench::held;
 use parts::notes::{Look, Marks};
 use pictures::{Plot, marks_above, marks_below};
@@ -283,12 +283,14 @@ fn with_one_pixel_for_a_point_nothing_is_lost(cx: &mut TestAppContext) {
         for (n, picture) in pictures.iter().enumerate() {
             let shapes = (picture.draw)(live.kept.bounds(n).unwrap());
             assert!(!shapes.is_empty(), "{n}");
-            for (path, _) in &shapes {
-                let size = path.bounds.size;
-                assert!(
-                    size.width >= px(1.) && size.height >= px(1.),
-                    "{n}: {size:?}"
-                );
+            for shape in &shapes {
+                let all = drawing::places(shape);
+                let wide = |of: fn(&Pos) -> Pixels| {
+                    let all = all.iter().map(of);
+                    all.clone().max().unwrap() - all.min().unwrap()
+                };
+                let size = (wide(|at| at.x), wide(|at| at.y));
+                assert!(size.0 >= px(1.) && size.1 >= px(1.), "{n}: {size:?}");
             }
         }
     });

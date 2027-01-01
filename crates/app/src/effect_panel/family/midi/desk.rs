@@ -154,25 +154,25 @@ impl<'a, A: Alive> Hands<'a, A> {
         hands
     }
 
-    /// What the window says reaches the song, and the window hears of it.
-    pub fn settle(&mut self) {
+    /// What the window says reaches the song, and the window gets what the song has then.
+    pub fn answer(&mut self) {
         self.cx.run_until_parked();
         while let Ok(event) = self.events.try_recv() {
             Effects::event(&mut self.desk.rig, &event).unwrap();
         }
+        let data = crate::presenters::effects::panel(&self.desk.rig, self.slot);
+        (self.cx).update(|_, cx| self.desk.effects.answered(data, cx));
+    }
+
+    /// The same, and the window hears what the engine does with it.
+    pub fn settle(&mut self) {
+        self.answer();
         self.desk.frame(20, self.cx);
         self.cx.run_until_parked();
         self.cx.update(|w, cx| {
             w.refresh();
             w.draw(cx).clear(cx);
         });
-    }
-
-    /// The song has changed without this window.
-    pub fn read_song(&mut self) {
-        let data = crate::presenters::effects::panel(&self.desk.rig, self.slot);
-        (self.cx).update(|_, cx| self.desk.effects.answered(data, cx));
-        self.settle();
     }
 
     /// This place of the frames of the layout, in the window.

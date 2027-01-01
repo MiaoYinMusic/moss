@@ -9,7 +9,7 @@ use gpui::{
     px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
-use moss_project_model::{Bars, MidiChain, MidiLights};
+use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
@@ -417,6 +417,24 @@ impl Live {
             self.open = open;
             cx.notify();
         }
+    }
+
+    /// A hand has given this key a chord. The window shows it at once, and the next news say
+    /// whether the song has it.
+    pub(in crate::effect_panel) fn take_chord(
+        &mut self,
+        key: u8,
+        notes: &[u8],
+        cx: &mut Context<Self>,
+    ) {
+        for n in 0..6 {
+            let id = chord_start(key) + n;
+            match notes.get(usize::from(n)) {
+                Some(note) => self.heard.insert(id, (*note).into()),
+                None => self.heard.remove(&id),
+            };
+        }
+        cx.notify();
     }
 
     /// Returns true when the notes of the controls can be different now, and what the window wants.

@@ -4,7 +4,7 @@ use super::tests::having;
 use super::*;
 use crate::effect_panel::tests::name_in_focus;
 use family::tests::Whole;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{App, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use midi::bench::held;
 use moss_project_model::{MidiChain, SlotId, UndoScope};
 use parts::notes::Look;
@@ -66,6 +66,16 @@ impl Hands<'_> {
 
     fn of_key(&self, key: u8) -> Vec<u8> {
         Numbers(&self.fields()).of_key(key)
+    }
+
+    /// What the six fields say of the key that is open in Per Key.
+    fn in_fields(&self) -> Vec<u8> {
+        let numbers = |cx: &App| self.panel.read(cx).numbers(cx).values().clone();
+        let pitches = self.cx.read(numbers).into_values();
+        pitches
+            .filter(|pitch| *pitch < NONE)
+            .map(|pitch| pitch as u8)
+            .collect()
     }
 
     /// What the engine makes of this key with the numbers in the song.
@@ -177,6 +187,7 @@ fn a_chord_for_a_key_is_one_step(cx: &mut TestAppContext) {
     let button = hands.cx.debug_bounds("store-chord").expect("the button");
     hands.click(button.center());
     assert_eq!(hands.of_key(62), [62, 66, 69]);
+    assert_eq!(hands.in_fields(), [62, 66, 69]);
     assert_eq!(hands.history(), before + 1);
     for (key, pitches) in [
         (72, &[62, 66, 69, 72][..]),
@@ -187,6 +198,7 @@ fn a_chord_for_a_key_is_one_step(cx: &mut TestAppContext) {
         let before = hands.history();
         hands.click_below(key);
         assert_eq!(hands.of_key(62), pitches, "{key}");
+        assert_eq!(hands.in_fields(), pitches, "{key}");
         assert_eq!(hands.history(), before + 1);
         let mut sounds = pitches.to_vec();
         sounds.sort_unstable();
@@ -195,7 +207,27 @@ fn a_chord_for_a_key_is_one_step(cx: &mut TestAppContext) {
     }
     hands.undo(UndoScope::Edits);
     assert_eq!(hands.of_key(62), [62, 69, 72]);
+    assert_eq!(hands.in_fields(), [62, 69, 72]);
     assert_eq!(hands.voices(), [0., 4., 7., OFF, OFF, OFF]);
+}
+
+/// The song has the chord before the engine says so. A field does not go back for that time.
+#[gpui::test]
+fn a_field_of_a_key_stays_where_the_hand_has_left_it(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.at(24. + 92.5 * 1.5, 314.);
+    hands.down(field, Modifiers::none());
+    let to = field - point(px(0.), px(20.));
+    hands.move_to(to);
+    let held = hands.in_fields();
+    assert!(held[1] > 64, "{held:?}");
+    assert_eq!(hands.of_key(60), [60, 64, 67]);
+    (hands.cx).simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    hands.answer();
+    assert_eq!(hands.of_key(60), held);
+    assert_eq!(hands.in_fields(), held);
+    hands.settle();
+    assert_eq!(hands.in_fields(), held);
 }
 
 #[gpui::test]
@@ -207,7 +239,7 @@ fn a_factory_preset_leaves_the_chords_of_the_keys(cx: &mut TestAppContext) {
         .position(|preset| preset.name == "Slow Harp");
     let slot = hands.slot;
     hands.desk.rig.load_preset(slot, harp.unwrap()).unwrap();
-    hands.read_song();
+    hands.settle();
     assert_eq!(hands.of_key(62), [62, 65, 69]);
     assert_eq!(hands.voices(), [0., 4., 7., 11., 14., 19.]);
     let hint = |hands: &Hands| hands.with_shown(|_, shown| has_the_voices_of_its_preset(shown));

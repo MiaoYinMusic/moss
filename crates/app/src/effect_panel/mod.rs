@@ -636,7 +636,11 @@ impl Panels {
         let live = live.clone();
         let (is_noted, wants) = live.update(cx, |live, cx| live.hear(news, cx));
         if is_noted {
-            panel.update(cx, |panel, cx| panel.follow_notes(cx));
+            panel.update(cx, |panel, cx| {
+                // They can be made of what only the engine says, such as the chord of a key.
+                panel.sync_numbers(cx);
+                panel.follow_notes(cx);
+            });
         }
         if wants.controls {
             panel.update(cx, |_, cx| cx.notify());
