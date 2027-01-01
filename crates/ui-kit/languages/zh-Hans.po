@@ -646,6 +646,9 @@ msgstr "自动插入"
 msgid "Autopunch Mode"
 msgstr "自动插入模式"
 
+msgid "Average"
+msgstr "平均"
+
 msgid "BPM"
 msgstr "BPM"
 
@@ -5699,6 +5702,9 @@ msgstr "音符 {key}（{velocity}）"
 msgid "Note {key} up"
 msgstr "松开音符 {key}"
 
+msgid "Notes"
+msgstr "音符"
+
 msgid "Nothing arrives from the device, not even silence. Connect it again, or choose another input device."
 msgstr "没有从设备收到任何数据，连静音也没有。请重新连接，或选取其他输入设备。"
 
@@ -6744,6 +6750,9 @@ msgstr "随机相位"
 
 msgid "Random Velocity"
 msgstr "随机力度"
+
+msgid "Randomizer"
+msgstr "Randomizer"
 
 msgctxt "search"
 msgid "Randomizer"
@@ -8717,6 +8726,9 @@ msgstr "项目文件的末尾已损坏（{size} 字节），最近的一些更�
 msgid "The end of this song is damaged, and the latest changes may be missing. Opening it keeps the damaged part in a separate file."
 msgstr "这首歌曲的项目文件末尾已损坏，最近的一些更改可能丢失。打开后，损坏的部分会保存在单独的文件里。"
 
+msgid "The example shows changes in timing, velocity and pitch."
+msgstr "示例显示时序、力度和音高的变化。"
+
 msgid "The export could not be finished."
 msgstr "导出未能完成。"
 
@@ -10337,6 +10349,9 @@ msgstr "几率小于 100 % 时生效"
 
 msgid "Works when Dynamics is not 100 %"
 msgstr "动态不为 100 % 时生效"
+
+msgid "Works when something is left to chance"
+msgstr "有随机变化时生效"
 
 msgid "Works with Dual"
 msgstr "开启双时间时生效"

@@ -38,6 +38,8 @@ mod numbers_tests;
 mod own_tests;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod preview;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod randomizer;
 pub(super) mod reverb;
 mod space;
 #[cfg(test)]

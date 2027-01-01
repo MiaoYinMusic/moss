@@ -115,7 +115,11 @@ impl Name {
         let mut words = Vec::new();
         for (n, (name, value)) in self.says.iter().enumerate() {
             let before = if n == 0 { "" } else { "   " };
-            let after = if value.is_empty() { "" } else { " " };
+            let after = if name.is_empty() || value.is_empty() {
+                ""
+            } else {
+                " "
+            };
             words.push((format!("{before}{name}{after}"), medium, color(DIM)));
             if !value.is_empty() {
                 let ink = if self.is_quiet { DIM } else { self.ink };
