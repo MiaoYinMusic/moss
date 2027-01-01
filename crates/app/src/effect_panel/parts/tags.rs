@@ -187,7 +187,9 @@ pub(in crate::effect_panel) fn names(
                 found.size_full().into_any_element()
             };
             let ids = name.ids.into_iter().filter(|_| name.hand.is_some());
-            let handle = name.handle.map(IntoElement::into_any_element);
+            let handle = name
+                .handle
+                .map(|handle| handle.block_mouse_except_scroll().into_any_element());
             let mut over: Vec<_> = handle.into_iter().chain(ids.map(found)).collect();
             for part in &mut over {
                 let room = at.size.map(AvailableSpace::Definite);

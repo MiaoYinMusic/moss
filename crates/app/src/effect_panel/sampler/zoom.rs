@@ -1,5 +1,6 @@
 //! Which part of the file one sees: the wheel, two fingers, the bar below the wave and Z.
 
+use super::controls::{END, LOOP_END, LOOP_START, START};
 use super::cuts::{self, BORDER};
 use super::ends::focus;
 use super::live::{Sounding, drawn};
@@ -159,7 +160,14 @@ fn across(panel: &Panel, at: Pos, cx: &App) -> f64 {
 /// Lies over the whole wave, below its grips.
 pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
     let rows = Rows::of(layout);
-    let wheel = cx.listener(|panel, e: &ScrollEvent, w, cx| {
+    let (left, top) = (12., rows.top - 20.);
+    let wheel = cx.listener(move |panel, e: &ScrollEvent, w, cx| {
+        let pos = panel.parameters.read(cx).inside(e.position);
+        let over_wave = (px(LEFT)..=px(LEFT + WIDE)).contains(&pos.x)
+            && (px(rows.top)..=px(rows.foot)).contains(&pos.y);
+        if !over_wave && !widgets::wheel_zooms(e.modifiers) {
+            return;
+        }
         cx.stop_propagation();
         let at = across(panel, e.position, cx);
         look(panel, w, cx, |zoom, view| {
@@ -170,7 +178,7 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
                 if zooms {
                     let way = f64::from(widgets::wheel_zoom(e));
                     part.zoom(at, (way * 0.01).exp());
-                } else {
+                } else if over_wave {
                     let way = f64::from(f32::from(e.delta.pixel_delta(px(20.)).x));
                     part.pan(part.first - way * part.span / WIDTH);
                 }
@@ -201,12 +209,16 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
             focus(panel, id, w, cx);
         }
     });
-    parts::placed((LEFT, rows.top, WIDE, rows.foot - rows.top))
+    let wave = parts::placed((LEFT - left, rows.top - top, WIDE, rows.foot - rows.top))
         .id("wave")
         .on_mouse_down(MouseButton::Left, press)
         .debug_selector(|| "wave".into())
+        .on_pinch(pinch);
+    // The grips and their labels can lie just above or below the wave.
+    parts::placed((left, top, 888. - left, rows.axis + 12. - top))
+        .id("sample-wheel")
         .on_scroll(wheel)
-        .on_pinch(pinch)
+        .child(wave)
 }
 
 /// The keys of the main window, while the focus is somewhere in this part of the window.

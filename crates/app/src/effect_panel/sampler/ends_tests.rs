@@ -13,6 +13,37 @@ use parts::look::VIOLET;
 
 const ID: u128 = 2;
 
+#[gpui::test]
+fn the_zoom_wheel_changes_the_view_at_each_grip_and_the_start_label(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    stand.set(cx, &[(START_OFFSET, 20.)]);
+    stand.told();
+    for selector in [START, END, LOOP_START, LOOP_END, CROSSFADE, START_OFFSET]
+        .map(|id| format!("grip-{id}"))
+        .into_iter()
+        .chain([format!("name-{START}")])
+    {
+        let frames = stand.data.zones[1].frames();
+        look_at(&stand, frames as f64 * 0.5, 1., cx);
+        let at = place(cx, selector.clone()).unwrap().center();
+        let before = part(&stand, cx);
+        cx.simulate_event(gpui::ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(24.))),
+            modifiers: Modifiers {
+                alt: cfg!(target_os = "macos"),
+                control: true,
+                ..Modifiers::none()
+            },
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        paint(cx);
+        assert!(part(&stand, cx).span < before.span, "{selector}");
+        assert!(stand.told().is_empty(), "{selector}");
+    }
+}
+
 /// The second sample with room on all sides of each end.
 fn stand(cx: &mut TestAppContext) -> (Stand, &mut VisualTestContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);

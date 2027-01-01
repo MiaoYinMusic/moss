@@ -748,6 +748,9 @@ impl Parameters {
     }
 
     fn wheel(&mut self, id: u16, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
+        if crate::wheel_zooms(e.modifiers) {
+            return;
+        }
         let p = self.parameter(id);
         let dy = crate::vertical_wheel(e.delta.pixel_delta(px(12.)), e.modifiers)
             * self.direction(id) as f32;
