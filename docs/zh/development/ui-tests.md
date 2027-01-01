@@ -135,7 +135,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
 - `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`arpeggiator`、`chord` 和 `delay` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`behind` 是在窗口后面计算轮廓的时间。
-- `--show sampler`、`sampler-slices`、`sampler-many`、`sampler-long`、`sampler-close` 和 `sampler-closest` 测量一个采样器窗口，分别在静止时、八个音符发声时，以及拖动“循环结束”（切片模式下为“结束”）时。六种情况依次为 4 秒、16 个切片、128 个区域、10 分钟，以及这段 10 分钟音频中的 15 秒和 20 毫秒。`sampler-moves` 在这六种情况下平移波形，整段音频都显示时会先放大。`sampler-mapping` 显示映射在琴键上的 128 个区域，每幅画面点亮其中十六个；`sampler-modulation` 显示两个 LFO 运行时的调制路由。这两项分别测量一个和十个窗口在静止时和音符发声时的开销。
+- `--show sampler`、`sampler-slices`、`sampler-many`、`sampler-long`、`sampler-close` 和 `sampler-closest` 测量一个采样器窗口，分别在静止时、八个音符发声时，以及拖动“循环结束”（切片模式下为切片分界线）时。六种情况依次为 4 秒、16 个切片、128 个区域、10 分钟，以及这段 10 分钟音频中的 15 秒和 20 毫秒。`sampler-moves` 在这六种情况下平移波形，整段音频都显示时会先放大。`sampler-mapping` 显示映射在琴键上的 128 个区域，每幅画面点亮其中十六个；`sampler-modulation` 显示两个 LFO 运行时的调制路由。这两项分别测量一个和十个窗口在静止时和音符发声时的开销。
 
 ## 两个人
 

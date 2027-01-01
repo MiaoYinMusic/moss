@@ -1,5 +1,6 @@
 //! The samples, notes and gestures used to measure the Sampler window.
 
+use super::cuts::BORDER;
 use super::ends::across;
 use super::example::{minutes, samples, slices};
 use super::heard::playing;
@@ -73,6 +74,7 @@ fn sampler(page: u8, fill: Fill, closer: f64, moves: bool) -> Case {
                     closer,
                     moves,
                     begins: 0.,
+                    pulling: None,
                     picture: 0,
                     plays: false,
                 })
@@ -100,6 +102,8 @@ struct Played {
     closer: f64,
     moves: bool,
     begins: f64,
+    /// Where the hand took the grip, and how far it goes.
+    pulling: Option<(Pos, f32)>,
     picture: usize,
     plays: bool,
 }
@@ -145,7 +149,10 @@ impl Heard for Played {
             });
         }
         if n >= 2 && is_pulled && !self.moves {
-            let home = end_of_loop(panels, w, cx);
+            let (home, travel) = match self.pulling {
+                Some(pulling) => pulling,
+                None => *self.pulling.insert(grip_to_pull(panels, w, cx)),
+            };
             let event = if n == 2 {
                 PlatformInput::MouseDown(MouseDownEvent {
                     position: home,
@@ -154,9 +161,8 @@ impl Heard for Played {
                     ..MouseDownEvent::default()
                 })
             } else {
-                let middle = point(across(wave::WIDE * 0.5), home.y);
                 PlatformInput::MouseMove(MouseMoveEvent {
-                    position: middle + point(px(90. * way as f32), px(0.)),
+                    position: home + point(px(travel * way as f32), px(0.)),
                     pressed_button: Some(MouseButton::Left),
                     ..MouseMoveEvent::default()
                 })
@@ -169,8 +175,8 @@ impl Heard for Played {
         let frame = (self.begins as usize + 40 * self.picture) as u32;
         let notes = [0, 300, 700, 900, 1_500, 2_000, 4_000, 9_000];
         let notes = notes.map(|late| (2, frame + late, 0.7));
-        // Each picture lights other zones.
-        let on_the_map = |k: usize| ((8 * k + self.picture) as u128 % 128 + 1, frame, 0.7);
+        // Each picture lights other zones, all among the sixty that one sees.
+        let on_the_map = |k: usize| ((3 * k + self.picture) as u128 % 60 + 1, frame, 0.7);
         let on_the_map: [_; 16] = std::array::from_fn(on_the_map);
         let notes = match self.page {
             _ if !self.plays => &[],
@@ -178,6 +184,11 @@ impl Heard for Played {
             _ => &notes[..],
         };
         let mut sounds = playing(notes);
+        if self.page == MAPPING {
+            for voice in sounds.0.voices.iter_mut().flatten() {
+                voice.key = voice.zone.raw() as u8 - 1;
+            }
+        }
         if self.plays {
             let way = (self.picture as f32 / 60.) % 2.;
             sounds.0.lfos = [Swing {
@@ -198,22 +209,18 @@ impl Heard for Played {
     }
 }
 
-fn end_of_loop(panels: &Entity<Panels>, w: &Window, cx: &App) -> Pos {
+fn grip_to_pull(panels: &Entity<Panels>, w: &Window, cx: &App) -> (Pos, f32) {
     let floating = panels.read(cx).get(SLOT).expect("the window");
     let panel = floating.panel.read(cx);
-    let id = if panel.value(MODE, cx) == SLICE {
-        controls::END
-    } else {
-        controls::LOOP_END
+    let (id, travel) = match panel.value(MODE, cx) == SLICE {
+        // The second slice is open. Its border stays between its neighbours.
+        true => (BORDER, 14.),
+        false => (controls::LOOP_END, 90.),
     };
     let view = sample(&panel.data, panel.open).expect("a sample");
     let part = panel.own::<live::Sounding>(cx).zoom.of(view);
     let x = part.along(panel.numbers(cx).value(id) * moss_project_session::SAMPLE_RATE);
     let rows = wave::Rows::of(panel.layout(w).expect("the layout"));
-    let y = if id == controls::END {
-        rows.axis
-    } else {
-        rows.top - 7.
-    };
-    floating.origin.expect("the window has been placed") + point(across(x), px(y))
+    let origin = floating.origin.expect("the window has been placed");
+    (origin + point(across(x), px(rows.top - 7.)), travel)
 }

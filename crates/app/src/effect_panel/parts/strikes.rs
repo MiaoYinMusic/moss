@@ -59,6 +59,8 @@ pub(in crate::effect_panel) struct Strikes {
     pub sounds: Vec<Down>,
     /// The step at which an arpeggiator is.
     pub step: Option<usize>,
+    /// When the chord of an arpeggiator began. The key that began it can be up already.
+    pub began: Option<Ticks>,
     /// The newest at the end.
     pub last: Vec<Strike>,
     reach: Ticks,
@@ -81,6 +83,7 @@ impl Strikes {
             held: Vec::new(),
             sounds: Vec::new(),
             step: None,
+            began: None,
             last: Vec::new(),
             reach,
             cursor: None,
@@ -140,7 +143,9 @@ impl Strikes {
         {
             self.waiting.pop_front();
             past = past.saturating_sub(1);
-            self.at = light.tick;
+            if light.kind != MidiLightKind::Begins {
+                self.at = light.tick;
+            }
             is_new |= self.take(light, place, &mut struck);
         }
         if !news.song.is_playing {
@@ -181,6 +186,9 @@ impl Strikes {
         let tick = light.tick;
         let (key, velocity) = match light.kind {
             MidiLightKind::Clear => return self.clear(tick),
+            MidiLightKind::Begins => {
+                return light.passed == place && self.began.replace(tick) != Some(tick);
+            }
             MidiLightKind::Step(step) => {
                 let is_own = light.passed == place;
                 let step = if is_own { Some(step) } else { self.step };
@@ -223,10 +231,11 @@ impl Strikes {
     /// Nothing sounds any more. What was played last stays.
     fn clear(&mut self, tick: Ticks) -> bool {
         self.cleared = (tick, std::mem::take(&mut self.held));
-        let was_quiet = self.sounds.is_empty() && self.step.is_none();
+        let had_sound = !self.sounds.is_empty();
         self.sounds.clear();
-        self.step = None;
-        !was_quiet || !self.cleared.1.is_empty()
+        let had_step = self.step.take().is_some();
+        let had_chord = self.began.take().is_some();
+        had_sound || had_step || had_chord || !self.cleared.1.is_empty()
     }
 }
 

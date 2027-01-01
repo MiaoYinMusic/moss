@@ -427,6 +427,7 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
         own: Some(own::Own {
             parameters: || &PAIRS,
             values: |_| [(PAIR, 0.)].into(),
+            about: |_| Vec::new(),
             turn: |numbers, shown| {
                 let to = numbers[&PAIR];
                 let gain = shown.values[&0];

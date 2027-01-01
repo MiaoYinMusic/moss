@@ -67,7 +67,7 @@ impl Editor {
 
     /// Draws steps of an arpeggiator, all in one step of the history, which Cmd-Z takes back.
     /// They count again even where nothing changes: of two people who draw over the same steps
-    /// at once, one has drawn all of them.
+    /// at once, one has drawn all of them. If nothing changes at all, there is no step.
     pub fn set_midi_steps(&mut self, drawn: &DrawnSteps) -> Result<(), EditError> {
         let slot = self.find_slot(drawn.slot)?;
         if slot.device.midi_effect() != Some(MidiEffect::Arpeggiator) {
@@ -81,6 +81,16 @@ impl Editor {
             return Err(EditError::OutOfRange(
                 "choose steps from 1 to 32 and values inside the range of their lane",
             ));
+        }
+        let neutral = drawn.lane.neutral();
+        let (least, most) = range.into_inner();
+        let is_there = |(id, value): (u16, Option<f64>)| {
+            let stored = slot.knobs.get(&id).map(|value| value.round() as i32);
+            let before = stored.map_or(neutral, |value| value.clamp(least, most));
+            f64::from(before) == value.unwrap_or(neutral.into())
+        };
+        if drawn.fields().all(is_there) {
+            return Ok(());
         }
         let label = format!("Change {}", slot.device.name());
         self.group(&label, |e| {

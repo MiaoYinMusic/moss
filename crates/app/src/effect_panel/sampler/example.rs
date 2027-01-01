@@ -175,7 +175,17 @@ pub(super) fn open(chosen: u128) -> Open {
     }
 }
 
-/// Ten minutes of sound with a loop of nine, such as a whole performance.
+/// The places in a ten-minute recording with a loop of nine minutes.
+#[cfg(any(test, all(feature = "offscreen", feature = "capture")))]
+pub(super) fn long_take() -> ZoneView {
+    let mut view = recording(2, "Long Take", 600.);
+    view.zone.sustain = Some((SECOND * 30, SECOND * 570));
+    view.zone.crossfade = SECOND / 2;
+    view.release = Some(true);
+    view
+}
+
+/// Ten minutes of sound, such as a whole performance.
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) fn minutes(data: &mut PanelData) {
     static LONG: LazyLock<Sound> = LazyLock::new(|| {
@@ -185,11 +195,7 @@ pub(super) fn minutes(data: &mut PanelData) {
         })
     });
     samples(data);
-    let mut view = recording(2, "Long Take", 600.).with(&LONG);
-    view.zone.sustain = Some((SECOND * 30, SECOND * 570));
-    view.zone.crossfade = SECOND / 2;
-    view.release = Some(true);
-    data.zones[1] = view;
+    data.zones[1] = long_take().with(&LONG);
 }
 
 /// The five octaves of a piano, with three strengths and three recordings of the middle F.

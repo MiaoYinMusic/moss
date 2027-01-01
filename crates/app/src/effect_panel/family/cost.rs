@@ -69,7 +69,7 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "chord" => midi::cost::chord(),
         "compressor" => dynamics::cost::compressor(),
         "delay" => delay::cost::delay("Lead Dotted"),
-        "delay-dense" => delay::cost::delay("Guitar Ambient"),
+        "delay-dense" => delay::cost::delay(delay::DENSE_PRESET),
         "drums" => drums::cost::drums(),
         "sampler-moves" => {
             let cases = sampler::cost::moving().map(|(name, case)| (Some(name), case));

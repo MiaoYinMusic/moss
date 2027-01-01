@@ -83,6 +83,81 @@ fn the_step_that_sounds_is_lit_and_a_lane_of_another_length_is_not(cx: &mut Test
 const VELOCITY: StepLane = StepLane::Velocity;
 
 #[gpui::test]
+fn the_lit_pitch_column_shows_what_sounds_on_later_pages(cx: &mut TestAppContext) {
+    let pitch = StepLane::Pitch;
+    let mut desk = open(cx, &[(RESTART, SONG), (PITCH_STEPS, 5.)]);
+    desk.set(&drawn(pitch, &[0, 1, 2, 3, 4]));
+    desk.choose(pitch);
+    desk.bench.notes = chord(&[60], 0., 16.);
+    let plays = desk.bench.sounds();
+    for (line, note) in plays.iter().take(48).enumerate() {
+        desk.play_to(note.start as f64 / TICKS_PER_QUARTER as f64 + 0.02);
+        let now = desk.light().unwrap().now;
+        assert_eq!(now.column, line % 16);
+        let value = desk.own(|own| own.told.values[now.column]);
+        assert_eq!(i32::from(note.key) - 60, value, "line {line}");
+    }
+}
+
+#[gpui::test]
+fn the_picture_keeps_the_chord_when_its_first_key_comes_up(cx: &mut TestAppContext) {
+    let mut desk = chord_desk(cx);
+    desk.bench.notes = vec![held(60, 0.25, 1.5), held(64, 0.5, 12.)];
+    check_chord(&mut desk, 0.25);
+}
+
+#[gpui::test]
+fn the_picture_keeps_counting_when_chords_overlap(cx: &mut TestAppContext) {
+    let mut desk = chord_desk(cx);
+    desk.bench.notes = [chord(&[60, 64], 0.25, 1.75), chord(&[65, 69], 1.5, 12.)].concat();
+    check_chord(&mut desk, 0.25);
+}
+
+#[gpui::test]
+fn the_picture_knows_the_chord_when_playing_from_its_middle(cx: &mut TestAppContext) {
+    let mut desk = chord_desk(cx);
+    desk.bench.notes = vec![held(60, 0.25, 1.5), held(64, 0.5, 12.)];
+    desk.bench.play_from(5.125);
+    desk.hear();
+    assert_eq!(desk.own(|own| own.asked.as_ref().unwrap().page.number), 16);
+    check_chord(&mut desk, 5.25);
+}
+
+fn chord_desk(cx: &mut TestAppContext) -> Desk<'_> {
+    let mut desk = open(cx, &[(RESTART, AT_CHORD), (VELOCITY_STEPS, 5.)]);
+    desk.set(&drawn(VELOCITY, &[80, 90, 100, 110, 120]));
+    desk
+}
+
+fn check_chord(desk: &mut Desk<'_>, from: f64) {
+    let quarter = TICKS_PER_QUARTER as f64;
+    for (line, note) in desk.bench.sounds().iter().enumerate().take(32) {
+        let beat = note.start as f64 / quarter;
+        if beat < from {
+            continue;
+        }
+        desk.play_to(beat + 0.02);
+        let light = desk.light().unwrap();
+        assert_eq!(
+            (light.now.step, light.now.column),
+            (line % 16, line % 16),
+            "{beat}"
+        );
+        let playhead = light.now.playhead.unwrap();
+        let shown = desk.own(|own| {
+            own.pass
+                .bars
+                .iter()
+                .filter(|bar| bar.from <= playhead && playhead < bar.to)
+                .map(|bar| (bar.key, bar.velocity))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(shown, [(note.key, note.velocity)], "{beat}");
+        assert_eq!(light.notes.len(), 1, "{beat}");
+    }
+}
+
+#[gpui::test]
 fn stop_empties_the_upper_layer(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[]);
     assert_eq!(desk.own(|own| own.state), State::Example);

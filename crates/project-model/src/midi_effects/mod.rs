@@ -6,15 +6,14 @@ mod mapping;
 mod numbers;
 mod playback;
 mod presets;
-pub use arpeggiator::MidiLines;
+pub use arpeggiator::{MidiLines, MidiPage};
 pub use lights::{MidiLight, MidiLightKind, MidiLights};
 pub use mapping::{EchoEnd, EchoRow, echo_row, touch};
 pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 
 use crate::{
-    Automated, Bars, Curve, Device, Keys, Performance, PlayNote, Project, Slot, SlotId, TempoMap,
-    Ticks, TrackId,
+    Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, TempoMap, Ticks, TrackId,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::RangeInclusive};
@@ -706,16 +705,6 @@ impl MidiChain {
             stage.lets_all = true;
         }
         self
-    }
-
-    /// What it makes of these notes until this time.
-    pub fn plays(self, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
-        let mut music = Performance::default();
-        music.notes.extend_from_slice(notes);
-        self.process(&mut music, [until]);
-        // The notes can go on behind it.
-        music.notes.retain(|note| note.start < until);
-        music.notes
     }
 }
 
