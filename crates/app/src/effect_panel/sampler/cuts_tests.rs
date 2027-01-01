@@ -174,15 +174,31 @@ fn a_border_beyond_its_neighbour_goes(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_border_that_comes_back_leaves_the_cut_alone(cx: &mut TestAppContext) {
     let (stand, cx) = sliced(cx, 4);
+    // What the window says as soon as anything in the song is new.
+    let later = |stand: &Stand, cx: &mut VisualTestContext| {
+        let panel = stand.panel(cx);
+        panel.update(cx, |panel, cx| panel.sync_numbers(cx));
+        paint(cx);
+    };
     give(&stand, &[(CUT_BY, BY_PARTS)], cx);
-    stand.told();
-    assert_eq!(stand.own_value(CUT_BY, cx), BY_PARTS);
     let from = grip(cx, BORDER);
     let to = pull(cx, from, (-60., 0.));
     escape(&stand, cx);
     let_go(cx, to);
-    assert!(edits(stand.told()).is_empty());
+    later(&stand, cx);
     assert_eq!(stand.own_value(CUT_BY, cx), BY_PARTS);
+
+    give(&stand, &[(CUT_BY, BY_HITS)], cx);
+    let old = stand.own_value(SENSITIVITY, cx);
+    stand.told();
+    let from = center(cx, "knob-60110");
+    let to = pull(cx, from, (0., 40.));
+    assert_ne!(stand.own_value(SENSITIVITY, cx), old);
+    escape(&stand, cx);
+    let_go(cx, to);
+    later(&stand, cx);
+    assert!(edits(stand.told()).is_empty());
+    assert_eq!(stand.own_value(SENSITIVITY, cx), old);
 }
 
 #[gpui::test]
