@@ -1267,21 +1267,24 @@ impl Driver {
         // Meters and the playhead keep animating. Wait for input and
         // the layout of controls to settle, not for all painting to stop.
         let clock = cx.background_executor().clone();
-        let mut previous = (cx.update(|cx| cx.windows()), self.look(cx).await?);
-        // One look can take longer than the limit, so the time runs only from here.
-        let start = clock.now();
+        let (mut previous, mut start) = (None, None);
         loop {
+            // Two looks can lie further apart than the limit, and then a single change between
+            // them looks like one that goes on. So the last look begins after the limit.
+            let is_last = start.is_some_and(|start| clock.now() - start >= IDLE_LIMIT);
             let controls = self.look(cx).await?;
             let pending = self.update(cx, |w, _| w.has_pending_keystrokes())?;
-            let current = (cx.update(|cx| cx.windows()), controls);
+            let current = Some((cx.update(|cx| cx.windows()), controls));
             let same = previous == current;
             if same && !pending {
                 return Ok(());
             }
-            if clock.now() - start >= IDLE_LIMIT {
+            if is_last {
                 ensure!(!same, "A key command still waits for its next key.");
                 bail!("Controls are still changing. Wait for a specific label instead.");
             }
+            // The first look can take that long, too.
+            start.get_or_insert_with(|| clock.now());
             previous = current;
         }
     }
@@ -1358,7 +1361,7 @@ impl Driver {
         let mut start = None;
         loop {
             let controls = self.look(cx).await?;
-            // As in `wait_idle`.
+            // The first look can take longer than the limit.
             let start = *start.get_or_insert_with(|| clock.now());
             let mut positions = [Position::default(); N];
             let mut missing = None;
@@ -1956,6 +1959,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_change_while_the_window_stood_still_is_not_one_that_goes_on(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let cx = start_window(cx);
+        let idle = spawn_lines(&["wait-idle"], cx);
+        cx.update(|_, cx| {
+            cx.open_window(Default::default(), |_, cx| {
+                gpui::AppContext::new(cx, |_| gpui::Empty)
+            })
+            .detach();
+        });
+        stand_still(2 * IDLE_LIMIT, cx);
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())), "both had it open");
+
+        let idle = spawn_lines(&["wait-idle"], cx);
+        stand_still(FRAME, cx);
+        cx.simulate_resize(gpui::size(px(900.), px(1100.)));
+        stand_still(2 * IDLE_LIMIT, cx);
+        assert_eq!(*idle.borrow(), None, "one change, and a long time ago");
+        stand_still(FRAME, cx);
+        assert_eq!(*idle.borrow(), Some(Ok(String::new())));
+    }
+
+    #[gpui::test]
     fn a_wait_for_an_idle_window_ends_and_says_what_it_has_seen(cx: &mut gpui::TestAppContext) {
         let cx = start_window(cx);
         let reply = spawn_lines(&["wait-idle"], cx);
@@ -1984,7 +2012,7 @@ mod tests {
             )])
         });
         let reply = spawn_lines(&["key f5", "wait-idle"], cx);
-        for time in [FRAME, FRAME, IDLE_LIMIT] {
+        for time in [FRAME, FRAME, IDLE_LIMIT, FRAME] {
             stand_still(time, cx);
         }
         let error = reply.take().unwrap().unwrap_err();
