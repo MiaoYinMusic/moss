@@ -371,6 +371,24 @@ fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_that_cannot_be_read_ends_the_wait_for_its_hits(cx: &mut TestAppContext) {
+    let unsupported = FileState::Unsupported("Audio files can't be read on Linux yet.");
+    let cases = [
+        (FileState::Damaged, "1 slice"),
+        (unsupported, "Can't be read yet"),
+    ];
+    for (state, notice) in cases {
+        let (mut stand, cx) = uncut(cx);
+        stand.change(cx, |data| data.zones[0].analysis = None);
+        give(&stand, &[(CUT_BY, BY_HITS)], cx);
+        assert_eq!(says(&stand, cx), "Waiting for hits…");
+        stand.change(cx, |data| data.zones[0].state = state);
+        assert_eq!(says(&stand, cx), notice);
+        assert_eq!(edits(stand.told()), []);
+    }
+}
+
+#[gpui::test]
 fn the_key_of_a_slice_is_learned_from_a_keyboard(cx: &mut TestAppContext) {
     let (mut stand, cx) = sliced(cx, 4);
     let hold = |stand: &Stand, keys: &[u8], cx: &mut VisualTestContext| {

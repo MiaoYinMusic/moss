@@ -497,8 +497,10 @@ impl Panel {
         let readable = open.filter(|view| view.state != FileState::Damaged);
         if cutting.waiting.get() != readable.map(|view| (view.id, view.zone.file)) {
             cutting.stops_waiting();
-        } else if let Some(view) = open.filter(|view| view.analysis.is_some() && !is_busy)
+        } else if let Some(view) = readable
             && cutting.waiting.get().is_some()
+            && (view.analysis.is_some() || matches!(view.state, FileState::Unsupported(_)))
+            && !is_busy
         {
             let set = set_of(&shown, view);
             let mut settings = settings(&shown, view, &set);
