@@ -63,7 +63,7 @@ The server inside Moss admits guests only while an owner session hosts the proje
 
 On macOS, the server uses ordinary sync for invitations, its log and files when its disk cannot do a full flush. Data can still be in the disk’s cache when the server confirms a write.
 
-If opening a project starts the local server, a move gives collaborators up to 6 seconds to reconnect. Opening a project on a server that is already running adds no reconnect wait. If a failed move reopens the local share, Moss gives collaborators the same time to reconnect. At the move deadline Moss applies collected edits and settles crossed edits before checking whether the copy has caught up. If it is still behind, Moss checks once more before refusing the move.
+While a project is closed, the local server lets nobody into it. So a move soon after it is opened gives collaborators up to 6 seconds to reconnect. If a failed move reopens the local share, Moss gives them the same time. At the move deadline Moss applies collected edits and settles crossed edits before checking whether the copy has caught up. If it is still behind, Moss checks once more before refusing the move.
 
 ## Who is where
 

@@ -1949,23 +1949,12 @@ fn a_move_takes_along_edits_that_arrive_at_the_deadline() {
 }
 
 #[test]
-fn a_move_after_opening_does_not_wait_when_the_local_server_kept_running() {
-    if !test_relay::available() {
-        return;
-    }
+fn a_move_after_opening_waits_for_the_others_also_if_the_local_server_kept_running() {
     let mut anna = shared();
     let mut other = Session::create(&anna.folder().join("Other.moss"), anna.setup()).unwrap();
     other.share().unwrap();
     anna.open();
-    assert!(anna.sharing.back_at.is_none());
-
-    let (_server, _relay) = move_destination(&anna, None);
-    anna.move_to_server(false, 0).unwrap();
-    anna.until("it moves", |s| !s.sharing().moving);
-    assert_eq!(anna.sharing().not_moved, None);
-    assert!(!anna.sharing().is_host);
-    other.tick();
-    assert_eq!(other.sharing().status, SharingStatus::Connected);
+    assert!(anna.sharing.back_at.is_some());
 }
 
 fn move_destination(rig: &Rig, key: Option<[u8; 32]>) -> (moss_sharing::Server, Relay) {

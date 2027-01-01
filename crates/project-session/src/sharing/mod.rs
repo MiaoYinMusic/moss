@@ -324,7 +324,7 @@ impl Sharing {
         if matches!(invite.address, Address::Local(_))
             && local_server::is_host_of(core.profile.folder(), &invite.project)
         {
-            let (host, started) = LocalServer::start(&core.profile)?;
+            let host = LocalServer::start(&core.profile)?;
             if Address::Local(host.address()) != invite.address {
                 invite.address = host.address().into();
                 if self.moving.as_ref().is_none_or(|it| it.was_shared)
@@ -340,9 +340,8 @@ impl Sharing {
                 self.invite = Some(invite.clone());
             }
             self.host = Some(host.host_project(invite.project)?);
-            if started {
-                self.back_at = Some(Instant::now() + COMING_BACK);
-            }
+            // Also if the server has not stopped: nobody else gets in while the project is closed.
+            self.back_at = Some(Instant::now() + COMING_BACK);
         }
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
@@ -561,7 +560,6 @@ impl Sharing {
             self.invite = Some(invite);
             self.files.fetch_too(still_wanted);
             self.connect(core);
-            self.back_at = Some(Instant::now() + COMING_BACK);
             return self.stay(core, reason);
         }
         self.new_listing(core);
@@ -1239,7 +1237,6 @@ impl Sharing {
             if it.was_shared {
                 self.invite = Some(invite);
                 self.connect(core);
-                self.back_at = Some(Instant::now() + COMING_BACK);
                 self.stay(core, error.to_string());
             } else {
                 self.creation_failed(core, error.to_string());
@@ -1302,7 +1299,7 @@ impl Sharing {
                 None,
             )
         } else {
-            let (host, _) = LocalServer::start(&core.profile)?;
+            let host = LocalServer::start(&core.profile)?;
             (host.address().into(), None, Some(host))
         };
         let invite = Invite::new(address)
@@ -1804,7 +1801,7 @@ fn still_crossed_in(core: &Core, id: ChangeId, person: PersonId) -> String {
 
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.
 fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionError> {
-    let (host, _) = LocalServer::start(&core.profile)?;
+    let host = LocalServer::start(&core.profile)?;
     let seen = core.editor.seen();
     // Do not disconnect anybody for nothing.
     if (host.count_changes(&invite.project)).is_some_and(|count| count != seen) {
