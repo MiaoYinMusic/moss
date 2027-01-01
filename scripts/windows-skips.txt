@@ -49,6 +49,9 @@ tests::project_folder::a_failed_creation_keeps_a_replacement_folder_with_the_sam
 tests::project_folder::a_failed_introduction_leaves_a_replaced_log_in_place
 tests::project_folder::a_failed_save_as_leaves_a_replaced_log_in_place
 
+# Creating a symbolic link can require extra rights on Windows.
+project_window::midi_tests::a_midi_export_warns_before_replacing_a_link_with_a_missing_target
+
 # Plug-ins: the program that looks at them.
 library::scan_process::tests::a_grandchild_holding_stdout_does_not_block_the_parent
 library::scan_process::tests::a_hanging_child_is_killed

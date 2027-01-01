@@ -2744,6 +2744,45 @@ mod midi_tests {
         document.update(cx, |w, _| w.close().unwrap());
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_midi_export_warns_before_replacing_a_link_with_a_missing_target(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-dangling-link");
+        let input = rig.folder().join("Input.mid");
+        std::fs::write(&input, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&input, 0).unwrap()[0];
+        let track = session.project().clip(clip).unwrap().track;
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        let chosen = rig.folder().join("Away");
+        let link = rig.folder().join("Away.mid");
+        let target = rig.folder().join("Missing.mid");
+        assert!(crate::links::symlink(&target, &link));
+
+        cx.dispatch_action(commands::ExportMidi);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(chosen));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("notice-text").is_some());
+        cx.read(|cx| {
+            let notice = document.read(cx).notices.banner().unwrap();
+            assert!(notice.is_problem);
+            assert_eq!(
+                &*notice.text,
+                "That MIDI file already exists. Choose its full name to replace it."
+            );
+        });
+        assert_eq!(std::fs::read_link(link).unwrap(), target);
+        assert!(!target.exists());
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
     #[gpui::test]
     fn a_midi_save_panel_does_not_export_from_a_copy_of_the_song(cx: &mut TestAppContext) {
         let rig = support::Rig::without_project("midi-export-copy");
