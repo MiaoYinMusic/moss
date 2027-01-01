@@ -52,7 +52,7 @@ impl Sounding {
             slices: now.slices.as_ref(),
             part: self.zoom.of(&now.view),
             rows: Rows::of(layout),
-            mode: number(MODE),
+            mode: shown.heard[&MODE],
             velocity: number(VELOCITY),
             offset: number(START_OFFSET),
             is_on: shown.is_on,

@@ -11,8 +11,9 @@ use moss_project_model::{
 use moss_sharing::test_relay::{self, Relay};
 use moss_sharing::{ClockCorrection, Event};
 
-use super::{Others, PreparedJoin, Sent, SharingStatus, still_crossed_in};
-use crate::support::{Rig, until};
+use super::{BTreeSet, Others, PreparedJoin, Sent, SharingStatus, still_crossed_in};
+use crate::support::{Rig, TempFolder, until};
+use crate::test_server::TestServer;
 use crate::{LiveEvent, Session, SessionError};
 
 mod alternatives;
@@ -750,6 +751,26 @@ fn many_changes_wait_for_each_other() {
     assert_eq!(hear(&mut rig, &[1]), 59);
     rig.stop_sharing().unwrap();
     assert_eq!(rig.project().track_count(), 60);
+}
+
+#[test]
+fn a_share_that_fails_does_not_stop_a_copy() {
+    let server = TestServer::start();
+    let mut rig = Rig::new("Anna");
+    rig.use_server(&server);
+    rig.begin_share().unwrap();
+    let folder = TempFolder::new("copy");
+    let path = folder.path().join("Copy.moss");
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+    let reason = "Full.".to_owned();
+    let session: &mut Session = &mut rig;
+    let events = vec![Event::Refused { reason }];
+    session.sharing.hear(&mut session.core, events);
+    assert!(session.shared_as().is_none());
+    let mut copy = write().unwrap();
+    assert!(session.finish_save_as(&mut copy).unwrap());
+    assert_eq!(session.path(), Some(path));
 }
 
 #[test]

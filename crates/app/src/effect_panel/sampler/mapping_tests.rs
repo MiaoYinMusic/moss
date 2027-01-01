@@ -4,7 +4,7 @@ use super::*;
 use crate::effect_panel::family::homes;
 use crate::effect_panel::sampler::ends_tests::escape;
 use crate::effect_panel::sampler::heard::{Plays, notes};
-use crate::effect_panel::sampler::tests::{SIZES, Stand, let_go, paint, place, pull};
+use crate::effect_panel::sampler::tests::{SIZES, Stand, hear_mode, let_go, paint, place, pull};
 use crate::effect_panel::sampler::wave_tests::made;
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
@@ -99,6 +99,26 @@ fn a_zone_is_pulled_to_another_key(cx: &mut TestAppContext) {
     let middle = zone_at(cx, 3).center();
     cx.simulate_click(middle, Modifiers::none());
     assert!(stand.told().is_empty(), "a press alone writes nothing");
+}
+
+/// A zone lies on the same keys in each mode, and a song with a curve on Mode can play meanwhile.
+#[gpui::test]
+fn a_zone_stays_in_the_hand_when_mode_moves(cx: &mut TestAppContext) {
+    let (mut stand, cx) = open_map(cx, LARGE, example::kit, 3);
+    let from = zone_at(cx, 3).center();
+    let to = pull(cx, from, (14., 0.));
+    stand.told();
+    for mode in [SLICE, ONE_SHOT, CLASSIC] {
+        hear_mode(&stand, mode, cx);
+    }
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    assert_eq!(stand.told(), []);
+    let_go(cx, to);
+    let events = stand.told();
+    assert!(
+        matches!(events[..], [PanelEvent::Zone(_, zone)] if zone.keys == (39, 39)),
+        "{events:?}"
+    );
 }
 
 #[gpui::test]
@@ -578,6 +598,37 @@ fn a_zone_shows_nothing_of_its_neighbour_in_the_same_file(cx: &mut TestAppContex
             };
             assert!(*last < 0.7 * first, "{} at {wide}: {wave:?}", zone.name);
         }
+    }
+}
+
+/// Peaks stand for 256 frames or more, and a hit beside a zone can lie in the same ones.
+#[gpui::test]
+fn a_silent_zone_shows_no_hit_that_lies_beside_it(cx: &mut TestAppContext) {
+    use moss_project_session::Peaks;
+    let (stand, _) = open_map(cx, LARGE, example::kit, 7);
+    let mut view = stand.data.zones[0].clone();
+    for (hit, zone) in [
+        (90, 100..200),
+        (210, 100..200),
+        (990, 1_000..9_000),
+        (9_010, 1_000..9_000),
+    ] {
+        let mut samples = vec![0.; 2 * 20_000];
+        samples[2 * hit] = 1.;
+        let mut peaks = Peaks::new();
+        peaks.append(&samples).unwrap();
+        view.samples = Some(samples.into());
+        view.peaks = Some(Arc::new(peaks));
+        (view.zone.start, view.zone.end) = (zone.start, zone.end);
+        for wide in [8., 60.] {
+            let wave = art::Waves::default().of(&view, wide).unwrap().values;
+            assert!(wave.iter().all(|it| *it == 0.), "{hit} at {wide}: {wave:?}");
+        }
+        // A hit inside is seen, also in the same block.
+        view.zone.start = hit as u64 - 10;
+        view.zone.end = zone.end.max(hit as u64 + 10);
+        let wave = art::Waves::default().of(&view, 8.).unwrap().values;
+        assert!(wave.contains(&1.), "{hit}: {wave:?}");
     }
 }
 

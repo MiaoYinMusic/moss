@@ -19,6 +19,8 @@ pub enum Wanted {
     Folder,
     /// One or more files.
     Audio,
+    /// One file that comes in the place of another one.
+    Sample,
     Midi,
 }
 
@@ -28,16 +30,16 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
     if let Some(answer) = crate::drive::panel_answer(cx) {
         return cx.spawn(async move |_| Ok(vec![answer.await.into()]));
     }
-    let media = matches!(wanted, Wanted::Audio | Wanted::Midi);
+    let media = matches!(wanted, Wanted::Audio | Wanted::Sample | Wanted::Midi);
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: media,
         directories: !media,
-        multiple: media,
+        multiple: media && wanted != Wanted::Sample,
         prompt: Some(
             match wanted {
                 Wanted::Project => t!("Open"),
                 Wanted::Folder => t!("Choose"),
-                Wanted::Audio => t!("Import"),
+                Wanted::Audio | Wanted::Sample => t!("Import"),
                 Wanted::Midi => t!("Import MIDI"),
             }
             .into(),

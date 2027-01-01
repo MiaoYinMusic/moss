@@ -204,7 +204,7 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         cuts::press(panel, frame, cx);
         // The arrows go on from there.
         let own = panel.own::<Sounding>(cx);
-        let has_slices = panel.value(MODE, cx) == SLICE && turn_of.is_none();
+        let has_slices = mode_now(panel, cx) == SLICE && turn_of.is_none();
         let id = if has_slices {
             BORDER
         } else {

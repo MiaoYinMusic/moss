@@ -1265,6 +1265,32 @@ fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
     assert_eq!(ids(&stand, true), [1, 4, 5, 6]);
 }
 
+/// Each picture of the controls makes the list, also while it is closed.
+#[gpui::test]
+fn the_list_of_many_files_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
+    let (stand, _) = Stand::new(cx, LARGE);
+    let quickest = |count: u128| {
+        let mut data = stand.data.clone();
+        let another = |n: u128| {
+            let mut view = data.zones[0].clone();
+            view.id = ZoneId::from_raw(n + 1);
+            view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            view
+        };
+        data.zones = (0..count).map(another).collect();
+        let time = |_| {
+            let begin = std::time::Instant::now();
+            let (all, _) = stage::listed(&data, true, ZoneId::from_raw(1));
+            assert_eq!(all.len() as u128, count);
+            begin.elapsed()
+        };
+        (0..8).map(time).min().unwrap()
+    };
+    // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
+    let [few, many] = [500, 8_000].map(quickest);
+    assert!(many < 100 * few, "{few:?} and {many:?}");
+}
+
 #[gpui::test]
 fn the_sample_list_plays_each_choice_until_the_next_one(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
@@ -1352,6 +1378,82 @@ fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
         cx.simulate_keystrokes("enter");
         assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
     }
+}
+
+/// A curve has moved Mode, and the tabs keep their setting.
+pub(super) fn hear_mode(stand: &Stand, mode: f64, cx: &mut VisualTestContext) {
+    let heard = [(MODE, mode)].into();
+    (stand.panels).update(cx, |panels, cx| panels.hear(SLOT, &News::quiet(&heard), cx));
+    cx.run_until_parked();
+    // Only what has asked for it is drawn.
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
+/// The session starts a sample in the mode that is heard, so a loop needs its end.
+#[gpui::test]
+fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let zone = ZoneId::from_raw(2);
+    let is_quiet = |stand: &Stand, cx: &VisualTestContext| {
+        let notes = stand.read(cx, |panel, cx| {
+            notes(&panel.family.as_ref().unwrap().1.read(cx).shown())
+        });
+        [AMP_ENV[3], GATE].map(|id| notes.get(&id).is_some_and(|note| note.quiet.is_some()))
+    };
+    for (set, heard) in [(ONE_SHOT, CLASSIC), (CLASSIC, ONE_SHOT)] {
+        let loops = heard == CLASSIC;
+        stand.set(cx, &[(MODE, set)]);
+        hear_mode(&stand, heard, cx);
+        assert_eq!(stand.panel_value(MODE, cx), set);
+        assert_eq!(place(cx, "grip-60108").is_some(), loops);
+        assert_eq!(place(cx, "find-loop").is_some(), loops);
+        assert_eq!(is_quiet(&stand, cx), [!loops, loops]);
+
+        let button = center(cx, "play-sample");
+        stand.told();
+        cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+        let_go(cx, button);
+        let end = loops.then_some(PanelEvent::Preview(zone, false));
+        assert_eq!(stand.told(), Vec::from_iter(end));
+
+        // Nobody holds a sample that was chosen from the list.
+        click(cx, "sample");
+        paint(cx);
+        click(cx, "option-1");
+        let starts = PanelEvent::Preview(zone, true);
+        assert_eq!(stand.told().contains(&starts), !loops);
+    }
+}
+
+/// The waveform is that of the recording, and so is the name beside it.
+#[gpui::test]
+fn the_field_names_the_recording_that_is_open(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        for zone in [2, 3] {
+            data.zones[zone].name = "Snare".into();
+        }
+        data.turns[0].name = "Snare Rim".into();
+        data.turns[1].name = "Snare".into();
+    });
+    let said = |stand: &Stand, chosen, cx: &mut VisualTestContext| {
+        let chosen = Some(chosen);
+        stand.show(
+            cx,
+            Open {
+                chosen,
+                ..second(None)
+            },
+        );
+        homes::said(cx)
+    };
+    let key = parts::notes::key_name(stand.data.zones[2].zone.root);
+    let first = format!("Snare  {key}");
+    assert!(said(&stand, 3, cx).contains(&first));
+    let turn = said(&stand, 10, cx);
+    assert!(turn.contains("Snare Rim") && !turn.contains(&first));
+    assert!(said(&stand, 11, cx).contains(&first));
 }
 
 #[gpui::test]

@@ -41,7 +41,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let foot = if low { 263. } else { 399. };
     let line = now.map(|InHand { view, slices, .. }| match slices {
         Some(slices) => cut_line(panel, view, slices, foot, cx),
-        None if params.value(MODE) == CLASSIC => loop_line(panel, view, foot, cx),
+        None if mode_now(panel, cx) == CLASSIC => loop_line(panel, view, foot, cx),
         None => plain_line(panel, view, foot, cx),
     });
     let wave = live::drawn(&panel.data, panel.open).map(|_| zoom::surface(layout, cx));
@@ -116,7 +116,7 @@ pub(super) fn play(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> State
 pub(super) fn listen(panel: &mut Panel, zone: ZoneId, cx: &mut Context<Panel>) {
     let was_held = panel.selection.held.take() == Some(zone);
     // The others play to their end, and a second press stops them.
-    if !was_held && panel.value(MODE, cx) == CLASSIC {
+    if !was_held && mode_now(panel, cx) == CLASSIC {
         panel.selection.held = Some(zone);
     }
     cx.emit(PanelEvent::Preview(zone, !was_held));
@@ -127,7 +127,7 @@ pub(super) fn audition(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
     let Some(view) = panel.data.zones.iter().find(|view| view.id == id) else {
         return;
     };
-    let loops = panel.value(MODE, cx) == CLASSIC && view.zone.sustain.is_some();
+    let loops = mode_now(panel, cx) == CLASSIC && view.zone.sustain.is_some();
     cuts::open(panel, id, cx);
     panel.selection.held = None;
     cx.emit(PanelEvent::StopSample(panel.data.slot));
@@ -138,6 +138,14 @@ pub(super) fn audition(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
 
 /// One line per zone or slice set, and which line contains the open zone.
 pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<&ZoneView>, usize) {
+    // One pass over the zones finds those of each file.
+    let mut files: HashMap<_, Vec<_>> = HashMap::new();
+    for view in &data.zones {
+        if is_slicing && view.turn_of.is_none() {
+            let of_file = files.entry(view.zone.file).or_default();
+            of_file.push((view.id, view.zone));
+        }
+    }
     let mut all = Vec::new();
     let mut seen = HashSet::new();
     let mut chosen = 0;
@@ -149,7 +157,7 @@ pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<
             chosen = all.len();
         }
         if is_slicing && view.turn_of.is_none() {
-            for (id, _) in slice_set(view.id, cuts::file_zones(data, view.zone.file)) {
+            for (id, _) in slice_set(view.id, files[&view.zone.file].iter().copied()) {
                 seen.insert(id);
                 if id == first {
                     chosen = all.len();
@@ -178,13 +186,13 @@ fn names(all: &[&ZoneView]) -> Vec<SharedString> {
 }
 
 fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
-    let is_slicing = panel.value(MODE, cx) == SLICE;
+    let is_slicing = mode_now(panel, cx) == SLICE;
     let (all, chosen) = listed(&panel.data, is_slicing, view.turn_of.unwrap_or(view.id));
     let names = names(&all);
-    let now = if view.turn_of.is_some() && &*names[chosen] == all[chosen].name.as_str() {
-        view.name.clone().into()
-    } else {
-        names[chosen].clone()
+    // Another recording of a round robin can be open, and the list has only the first one.
+    let now = match view.name == all[chosen].name {
+        true => names[chosen].clone(),
+        false => view.name.clone().into(),
     };
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());

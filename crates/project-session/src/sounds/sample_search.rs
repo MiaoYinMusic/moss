@@ -15,6 +15,7 @@ use crate::{AgentEdit, FileState, SAMPLE_RATE, Session, SessionError};
 pub struct SampleSearch {
     task: Task<Found>,
     by: Option<AgentEdit>,
+    left_out: Vec<ZoneId>,
     _is_under_way: Rc<()>,
 }
 
@@ -53,6 +54,7 @@ impl Session {
         Ok(SampleSearch {
             task,
             by,
+            left_out: Vec::new(),
             _is_under_way: self.sounds.pending_file_jobs.clone(),
         })
     }
@@ -94,6 +96,9 @@ impl Session {
                 "No sample could be read. Check “{name}” and try again."
             )));
         }
+        let all = self.project().sounds_in_order(slot).map(|sound| sound.id);
+        let is_heard = |id: &ZoneId| samples.iter().any(|(sound, _)| sound.id == *id);
+        let left_out = all.filter(|id| !is_heard(id)).collect();
         let task = Task::start(move |signals| {
             let count = samples.len() as f32;
             let of = |(i, (heard, samples)): (usize, (Sound, Arc<[f32]>))| {
@@ -109,6 +114,7 @@ impl Session {
         Ok(SampleSearch {
             task,
             by,
+            left_out,
             _is_under_way: self.sounds.pending_file_jobs.clone(),
         })
     }
@@ -131,6 +137,12 @@ fn gone() -> SessionError {
 impl SampleSearch {
     pub fn progress(&self) -> f32 {
         self.task.progress()
+    }
+
+    /// What [`Session::map_by_pitch`] does not listen to, because its file, or one that takes turns
+    /// with it, cannot be read.
+    pub fn left_out(&self) -> &[ZoneId] {
+        &self.left_out
     }
 
     /// Says whether it changed any zones when it is done. Do not ask again afterwards.

@@ -563,7 +563,8 @@ fn the_card_plays_the_open_recording_and_offers_to_replace_its_file(cx: &mut Tes
     assert!(homes::said(cx).contains("43 %"));
     stand.change(cx, |data| data.turns[0].state = FileState::Damaged);
     click(cx, "replace-sample");
-    assert_eq!(stand.told(), [PanelEvent::ReplaceSample(id)]);
+    let file = stand.data.turns[0].zone.file;
+    assert_eq!(stand.told(), [PanelEvent::ReplaceSample(id, file)]);
     click(cx, "mapping-remove-zone");
     assert_eq!(stand.told(), [PanelEvent::Remove(ZoneId::from_raw(8))]);
 }

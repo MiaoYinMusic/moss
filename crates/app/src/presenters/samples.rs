@@ -39,9 +39,9 @@ impl Order {
             PanelEvent::MapByPitch(slot) => {
                 Work::Search(session.map_by_pitch(SlotId::from_raw(slot), None)?)
             }
-            PanelEvent::ReplaceSample(id) => Work::Files(
+            PanelEvent::ReplaceSample(id, file) => Work::Files(
                 FileImport::start_samples(session, files),
-                SampleUse::Instead(id),
+                SampleUse::Instead(id, file),
             ),
             PanelEvent::AddTurns(id) => Work::Files(
                 FileImport::start_samples(session, files),
@@ -86,7 +86,7 @@ impl Order {
 
 fn zone_of(event: &PanelEvent) -> Option<ZoneId> {
     match *event {
-        PanelEvent::FindLoop(id) | PanelEvent::ReplaceSample(id) | PanelEvent::AddTurns(id) => {
+        PanelEvent::FindLoop(id) | PanelEvent::ReplaceSample(id, _) | PanelEvent::AddTurns(id) => {
             Some(id)
         }
         _ => None,
@@ -233,7 +233,7 @@ mod tests {
             for event in [
                 PanelEvent::FindLoop(id),
                 PanelEvent::AddTurns(id),
-                PanelEvent::ReplaceSample(id),
+                PanelEvent::ReplaceSample(id, zone(1).file),
             ] {
                 assert_eq!(order(&mut rig, event), GONE.0);
             }

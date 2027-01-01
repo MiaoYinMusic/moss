@@ -166,7 +166,7 @@ impl Cutting {
 }
 
 pub(super) fn is_slicing(shown: &Shown) -> bool {
-    shown.values.get(&MODE) == Some(&SLICE)
+    shown.heard[&MODE] == SLICE
 }
 
 pub(super) fn file_zones(data: &PanelData, file: FileHash) -> impl Iterator<Item = Piece> + '_ {
@@ -422,7 +422,7 @@ fn slide(all: &mut [Piece], at: usize, edit: &SliceEdit) {
 /// Steps through the file when a slice is open, stopping at either end.
 pub(super) fn open_beside(panel: &mut Panel, way: i8, cx: &mut Context<Panel>) -> bool {
     let Some(view) = sample(&panel.data, panel.open)
-        .filter(|view| view.turn_of.is_none() && panel.value(MODE, cx) == SLICE)
+        .filter(|view| view.turn_of.is_none() && mode_now(panel, cx) == SLICE)
     else {
         return false;
     };
@@ -561,7 +561,7 @@ impl Panel {
         let Some(live) = self.sampler_family(cx) else {
             return;
         };
-        let is_here = self.open.page == SAMPLE && self.value(MODE, cx) == SLICE;
+        let is_here = self.open.page == SAMPLE && mode_now(self, cx) == SLICE;
         let is_here = is_here && !self.is_browsing();
         let open = sample(&self.data, self.open).filter(|_| is_here);
         let id = open.map(|view| view.id);
