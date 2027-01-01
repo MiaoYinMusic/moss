@@ -1467,7 +1467,7 @@ mod tests {
         use crate::file_sync::with_full_sync_error;
 
         let temp = crate::tests::Temp::new();
-        let hash = Sha256::digest(b"x").into();
+        let hash = Hash::from(Sha256::digest(b"x"));
         let path = temp.0.join(hex(&hash));
         let download = |error| {
             let (chunks, replies) = mpsc::channel();
