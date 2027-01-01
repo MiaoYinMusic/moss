@@ -38,6 +38,15 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
             choose(panels, slot, 1, cx);
         }),
     ),
+    (
+        "effect-eq-curves",
+        preset(|panels, mut data, cx| {
+            let slot = data.slot;
+            data.automated = [BANDS[0].slope, BANDS[0].on, BANDS[6].on].into();
+            vocals(panels, data, &[], cx);
+            choose(panels, slot, 1, cx);
+        }),
+    ),
     ("effect-eq-pull-before", BEFORE_PULL),
     (
         "effect-eq-pulled",

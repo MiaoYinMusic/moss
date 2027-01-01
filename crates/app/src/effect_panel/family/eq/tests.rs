@@ -292,6 +292,40 @@ fn the_lit_slope_is_grey_while_the_eq_is_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_curve_marks_the_slope_and_the_power_of_each_band(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let gold = gpui::Background::from(look::signal(true, look::GOLD));
+    let mut data = cx.read(|cx| panel.read(cx).data.clone());
+    data.values = CUTS.into();
+    let mut marked = |automated: &[u16]| {
+        data.automated = automated.iter().copied().collect();
+        panels.update(cx, |p, cx| p.set_data(vec![data.clone()], cx));
+        paint(cx);
+        let place = |key: String, cx: &mut VisualTestContext| cx.debug_bounds(key.leak()).unwrap();
+        let places = [
+            place(format!("tab-{}-1", BAND.slope), cx),
+            place("card-band-power".into(), cx),
+            place(format!("knob-{}", BAND.on), cx),
+            place(format!("knob-{}", BANDS[1].on), cx),
+        ];
+        let quads = cx.update(|w, _| w.painted_quads());
+        let scale = cx.update(|w, _| w.scale_factor());
+        places.map(|place| {
+            let is_in = |quad: &&gpui::Quad| {
+                let middle = quad.bounds.center().map(|at| at.0 / scale);
+                place.contains(&middle.map(px))
+            };
+            let mut quads = quads.iter().filter(is_in);
+            quads.any(|quad| quad.background == gold)
+        })
+    };
+    assert_eq!(marked(&[]), [false; 4]);
+    assert_eq!(marked(&[BAND.slope]), [true, false, false, false]);
+    assert_eq!(marked(&[BAND.on]), [false, true, true, false]);
+    assert_eq!(marked(&[BANDS[1].on]), [false, false, false, true]);
+}
+
+#[gpui::test]
 fn the_power_in_the_card_and_the_one_in_the_strip_are_one_number(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     let mut events = cx.events(&panels);

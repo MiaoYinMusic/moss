@@ -922,7 +922,7 @@ fn field_color(color: u32, quiet: bool) -> Hsla {
     Hsla::from(rgb(color)).opacity(if quiet { 0.45 } else { 1. })
 }
 
-pub(super) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
+pub(in crate::effect_panel) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
     params.dot(id).map(|d| d.flex_none().bg(signal(on, GOLD)))
 }
 
