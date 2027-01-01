@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{MediaError, Peaks, Sound, Store};
 use moss_project_model::{
-    Clip, FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
+    Clip, FileHash, FlexMode, FlexPoint, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
 };
 use moss_time_stretch::{Method, Point, Transient};
 
@@ -65,22 +65,21 @@ pub struct Analysis {
 }
 
 impl Analysis {
-    /// Where the attacks of the whole file begin for this region, and how strong they are. If one
-    /// of its edges cuts through an attack, the loudest moment counts, so only one side has it. Up
-    /// to 0.2.14, Moss has cut regions there, and they keep their first hit.
+    /// Where the attacks of the whole file begin for this region, and how strong they are.
     pub fn hits_for(
         &self,
         project: &Project,
         clip: &Clip,
     ) -> impl Iterator<Item = (i64, f64)> + use<'_> {
-        let edges = project.flex_edges(clip);
-        let (first, last) = edges.map_or((0, i64::MAX), |(a, b)| (a.frame, b.frame));
-        self.transients.iter().map(move |hit| {
-            let (frame, loudest) = (hit.frame as i64, hit.loudest as i64);
-            let is_whole = first <= frame && loudest < last;
-            let at = if is_whole { frame } else { loudest };
-            (at, f64::from(hit.strength))
-        })
+        // With Flex off, the markers stay, but the region plays from and to where they put its edges.
+        let is_off = (project.track(clip.track)).is_some_and(|track| track.flex.is_none());
+        let edges = project.flex_edges(clip).map(|(first, last)| {
+            let played = |edge: FlexPoint| if is_off { edge.heard_at } else { edge.frame };
+            [first.frame, last.frame, played(first), played(last)]
+        });
+        let edges = edges.unwrap_or_default();
+        let hits = self.transients.iter();
+        hits.map(move |hit| (hit.place_between(&edges), f64::from(hit.strength)))
     }
 }
 
@@ -1143,7 +1142,7 @@ fn name_of(project: &Project, file: FileHash) -> String {
 mod tests {
     use super::*;
     use crate::support::Rig;
-    use moss_project_model::{FlexMap, FlexPoint};
+    use moss_project_model::FlexMap;
 
     #[test]
     fn tuning_another_breath_reuses_the_first_and_matches_a_cold_render() {

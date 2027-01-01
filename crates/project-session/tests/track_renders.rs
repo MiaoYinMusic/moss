@@ -5666,7 +5666,12 @@ fn the_beginning_of_a_hit_behind_the_end_of_a_sample_is_no_slice() {
         transients: vec![hit(10_000, 10_400), hit(47_700, 48_300)],
         mode: moss_project_model::FlexMode::Slicing,
     };
-    for (end, cuts) in [(48_000, vec![10_000]), (96_000, vec![10_000, 47_700])] {
+    for (end, cuts) in [
+        (48_000, vec![10_000]),
+        // All of the attack is in it, and the slice is long enough.
+        (48_320, vec![10_000, 47_700]),
+        (96_000, vec![10_000, 47_700]),
+    ] {
         let found = SliceBy::Transients(&analysis, 100).borders(0, end, 92);
         assert_eq!(found.unwrap().0, cuts, "up to {end}");
     }

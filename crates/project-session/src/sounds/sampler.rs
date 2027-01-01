@@ -600,7 +600,8 @@ impl SliceBy<'_> {
                 for hit in hits {
                     if hit.strength < threshold
                         || hit.frame < start + MIN_SLICE
-                        || hit.loudest > end.saturating_sub(MIN_SLICE)
+                        || hit.frame > end.saturating_sub(MIN_SLICE)
+                        || hit.loudest >= end
                     {
                         continue;
                     }

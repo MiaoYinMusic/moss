@@ -24,6 +24,21 @@ pub struct Transient {
     pub strength: f32,
 }
 
+impl Transient {
+    /// Where it counts in a region with these edges. If one of them cuts through the attack, that
+    /// is the loudest moment, so only one side has it. Up to 0.2.14, Moss has cut regions there,
+    /// and they keep their first hit.
+    pub fn place_between(&self, edges: &[i64]) -> i64 {
+        let (frame, loudest) = (self.frame as i64, self.loudest as i64);
+        let cuts = |&edge: &i64| frame < edge && edge <= loudest;
+        if edges.iter().any(cuts) {
+            loudest
+        } else {
+            frame
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Level {
     high: f64,
