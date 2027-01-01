@@ -3,6 +3,7 @@
 use super::bench::Bench;
 use super::test_parts::{self, paint, parameters, peak, room, silence, tone, values, width};
 use super::*;
+use crate::effect_panel::family::ask_tests::Desk;
 use crate::effect_panel::family::homes::{self, Look};
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
@@ -309,31 +310,27 @@ fn the_highest_are_not_those_of_a_playback_that_the_window_missed() {
     let [input, output] = own.readings.high.unwrap();
     assert!((db(input) + 20.).abs() < 0.1, "{}", db(input));
     assert!((db(output) + 32.).abs() < 0.1, "{}", db(output));
-
-    // Made anew, it counts from 0 again, as the window does then.
-    let mut bench = self::bench(&[]);
-    bench.play(4096, &tone(-30.), None);
-    bench.tell(|news| {
-        let made_anew = MadeAnew(news.ask);
-        own.hear(
-            &News {
-                ask: &made_anew,
-                ..*news
-            },
-            Open::default(),
-        )
-    });
-    let [input, _] = own.readings.high.unwrap();
-    assert!((db(input) + 30.).abs() < 0.1, "{}", db(input));
 }
 
-/// Answers as the song does when the device counts from 0 again.
-struct MadeAnew<'a>(&'a dyn Ask);
-
-impl Ask for MadeAnew<'_> {
-    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
-        *seen = 0;
-        self.0.slices(seen)
+#[gpui::test]
+fn the_highest_are_not_those_of_the_device_before(cx: &mut TestAppContext) {
+    // A short time and a long one: the new device has done less than the old one, or more.
+    for (old, new) in [(1_000, 200), (200, 1_000)] {
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = desk.insert(Effect::Gain);
+        desk.open(slot, &GAIN, cx);
+        desk.play();
+        desk.frame(old, cx);
+        let high = |desk: &Desk, cx: &TestAppContext| {
+            desk.own(slot, cx, |own: &Gain| own.readings.high.unwrap())
+        };
+        let [_, before] = high(&desk, cx);
+        assert!(before > 0.);
+        desk.rig.turn_knobs(slot, &[(LEVEL, Some(-96.))]).unwrap();
+        desk.make_anew(slot);
+        desk.frame(new, cx);
+        let [_, after] = high(&desk, cx);
+        assert_eq!(after, 0., "{new} ms after {old}");
     }
 }
 

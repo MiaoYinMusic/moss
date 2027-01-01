@@ -52,7 +52,7 @@ impl Desk {
         )
     }
 
-    fn insert(&mut self, effect: Effect) -> SlotId {
+    pub fn insert(&mut self, effect: Effect) -> SlotId {
         self.rig.insert_effect(self.track, effect, None).unwrap()
     }
 
@@ -79,6 +79,14 @@ impl Desk {
     pub fn play(&mut self) {
         self.run();
         self.rig.play_from(0);
+    }
+
+    /// Takes the device away while the song plays, and brings it back.
+    pub fn make_anew(&mut self, slot: SlotId) {
+        self.rig.remove_plugin(slot).unwrap();
+        self.rig.play_for(Duration::from_millis(50));
+        self.rig.undo(UndoScope::Everything).unwrap();
+        self.run();
     }
 
     /// The song goes on for so many milliseconds, and then the windows get a picture.
@@ -196,20 +204,24 @@ fn what_one_plays_while_the_song_stands_has_no_place_and_silence_comes_too(
 
 #[gpui::test]
 fn a_device_that_was_made_anew_is_heard_from_its_beginning(cx: &mut TestAppContext) {
-    let (mut desk, _) = Desk::with(Instrument::Synth, cx);
-    let slot = desk.insert(Effect::Compressor);
-    desk.open(slot, &LOG, cx);
-    desk.play();
-    desk.frame(1000, cx);
-    let before = desk.own(slot, cx, |log: &Log| log.slices.len());
-    desk.rig.remove_plugin(slot).unwrap();
-    desk.rig.play_for(Duration::from_millis(50));
-    desk.rig.undo(UndoScope::Everything).unwrap();
-    desk.run();
-    desk.frame(200, cx);
-    let new = desk.own(slot, cx, |log: &Log| log.slices.len()) - before;
-    // 256 frames each.
-    assert!((25..=40).contains(&new), "{new} in 200 ms");
+    // Also if it has done more than the old one before the window asks again.
+    for (old, new) in [(1000, 200), (200, 1000)] {
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = desk.insert(Effect::Compressor);
+        desk.open(slot, &LOG, cx);
+        desk.play();
+        desk.frame(old, cx);
+        let before = desk.own(slot, cx, |log: &Log| log.slices.len());
+        desk.make_anew(slot);
+        desk.frame(new, cx);
+        let heard = desk.own(slot, cx, |log: &Log| log.slices.len()) - before;
+        // 256 frames each, and it sounds already while the others are made.
+        let least = new as usize * 48 / 256;
+        assert!(
+            (least - 12..=least + 12).contains(&heard),
+            "{heard} in {new} ms"
+        );
+    }
 }
 
 /// Asks everything, and writes down what was answered.
