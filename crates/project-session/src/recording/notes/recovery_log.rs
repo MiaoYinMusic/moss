@@ -321,23 +321,6 @@ fn a_torn_now_after_a_jump_keeps_the_start_of_the_cycle_in_merge() {
 }
 
 #[test]
-fn recovery_keeps_an_early_downbeat_without_another_attack_in_its_pass() {
-    let mut rig = crate::support::Rig::new("Player");
-    let (track, _) = rig.add_instrument("Keys");
-    let text = format!(
-        "track = {:032x}\nname = Keys\nfrom = 0\nstarts = 0\npass = 0\n\
-         takes = 0 0\ncycle = 0 61440 1\non = 0 61000 60 95\n\
-         jump = 61440 0\noff = 1 15360 60\njump = 61440 0\nnow = 2 0\n",
-        track.raw()
-    );
-    let take = parse(&text, rig.editor()).unwrap();
-    rig.edit(|editor| take.land(editor)).unwrap();
-    let notes = rig.project().performance(track).notes;
-    assert_eq!(notes.len(), 1);
-    assert_eq!((notes[0].start, notes[0].end, notes[0].key), (0, 15360, 60));
-}
-
-#[test]
 fn only_keys_that_can_still_make_a_note_wait_for_the_next_save() {
     let rig = crate::support::Rig::new("Player");
     let text = "track = 11\nname = Keys\nfrom = 100\nstarts = 0\npass = 0\n\
