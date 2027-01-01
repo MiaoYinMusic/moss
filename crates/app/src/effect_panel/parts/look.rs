@@ -1076,7 +1076,6 @@ pub(in crate::effect_panel) fn pictured_tabs(
             .gap(px(3.))
             .child(picture.w(px(34.)).h(px(15.)))
             .child(tab.label)
-            .children(other_edge(tab.is_lit && params.hand(id).is_some()))
     })
 }
 
@@ -1084,7 +1083,6 @@ struct Tab {
     item: usize,
     label: &'static str,
     ink: u32,
-    is_lit: bool,
 }
 
 fn tabs_of(
@@ -1104,13 +1102,7 @@ fn tabs_of(
         .each_item_of(frame, id, count, |item, label, is_lit| {
             let dot = automation(params, id, !params.is_off()).filter(|_| is_lit);
             let (button, ink) = button_of(params, is_lit, quiet);
-            let tab = Tab {
-                item,
-                label,
-                ink,
-                is_lit,
-            };
-            face(button, tab).children(dot)
+            face(button, Tab { item, label, ink }).children(dot)
         })
         .children(hand_on_corner(params, id))
 }
