@@ -242,11 +242,7 @@ impl Own {
         let Some(parameter) = parameter else {
             return Vec::new();
         };
-        let at = |unit: f64| {
-            let to = match parameter.items() {
-                Some(items) => parameter.value_of((unit * (items.len() - 1) as f64) as usize),
-                None => parameter.from_unit(unit),
-            };
+        let at = |to| {
             let mut numbers = numbers.clone();
             numbers.insert(id, to);
             match (self.turn)(&numbers, shown) {
@@ -255,8 +251,56 @@ impl Own {
                 Turned::Chord(..) => Vec::new(),
             }
         };
-        let (low, high) = (at(0.), at(1.));
-        let knobs = low.iter().filter(|knob| !high.contains(knob));
-        knobs.map(|(id, _)| *id).collect()
+        let values: Vec<f64> = match parameter.items() {
+            Some(items) => (0..items.len()).map(|n| parameter.value_of(n)).collect(),
+            None => [0., 1.].map(|unit| parameter.from_unit(unit)).into(),
+        };
+        let all: Vec<_> = values.into_iter().map(at).collect();
+        let value = |knobs: &[(u16, f64)], id| {
+            let knob = knobs.iter().find(|(knob, _)| *knob == id);
+            knob.map(|(_, value)| *value)
+        };
+        let ids: BTreeSet<u16> = all.iter().flatten().map(|(id, _)| *id).collect();
+        let moves = |id: &u16| all.iter().any(|it| value(it, *id) != value(&all[0], *id));
+        ids.into_iter().filter(moves).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::effect_panel::family::live::{Live, Shown};
+    use moss_effects::{Kind, Parameter};
+
+    #[test]
+    fn a_choice_can_turn_a_knob_only_at_an_item_in_the_middle() {
+        const ID: u16 = 90;
+        static PAIR: [Parameter; 1] = [Parameter::new(
+            ID,
+            "Pair",
+            Kind::Choice(&["A", "B", "C"]),
+            0.,
+        )];
+        const OWN: Own = Own {
+            parameters: || &PAIR,
+            values: |_| [(ID, 0.)].into(),
+            turn: |numbers, _| {
+                let chosen = numbers[&ID];
+                let middle = f64::from(u8::from(chosen == 1.));
+                Turned::Knobs(vec![(1, chosen), (2, middle)])
+            },
+        };
+        let family = &family::example::REVERB;
+        let device = Face::Fx(Effect::Gain);
+        let data = family::preview::data(device, 7, Sound::default());
+        let live = Live::new(
+            family,
+            &BTreeMap::new(),
+            &data,
+            family::Open::default(),
+            None,
+        );
+        let shown: Shown = live.shown();
+        assert_eq!(OWN.knobs_of(ID, &[(ID, 0.)].into(), &shown), [1, 2]);
     }
 }
