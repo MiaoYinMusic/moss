@@ -617,3 +617,33 @@ fn a_long_fade_leaves_start_free_to_move(cx: &mut TestAppContext) {
     });
     assert_eq!(label, Some(crate::widgets::parameters::ms(90_000.)));
 }
+
+#[gpui::test]
+fn option_moves_both_ends_when_start_is_out_of_sight(cx: &mut TestAppContext) {
+    let (stand, cx) = stand(cx);
+    let old = stand.data.zones[1].zone;
+    look_at(&stand, 60_000., 400., cx);
+    assert!(place(cx, "grip-60106").is_none());
+    let from = grip(cx, START);
+    let wave = place(cx, "wave").unwrap();
+    assert!((from.x - wave.left()).abs() < px(0.01));
+    let option = Modifiers::alt();
+
+    cx.simulate_mouse_down(from, MouseButton::Left, option);
+    paint(cx);
+    cx.simulate_mouse_up(from, MouseButton::Left, option);
+    paint(cx);
+    assert_eq!(stand.told(), []);
+
+    cx.simulate_mouse_down(from, MouseButton::Left, option);
+    let to = from + point(px(20.), px(0.));
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    paint(cx);
+    let shift = (20. * part(&stand, cx).span / f64::from(WIDE)).round() as u64;
+    assert!(shift > 0);
+    let held = last_held(&stand).unwrap();
+    assert_eq!((held.start, held.end), (old.start + shift, old.end + shift));
+    cx.simulate_mouse_up(to, MouseButton::Left, option);
+    paint(cx);
+    assert_eq!(stand.told(), [PanelEvent::Zone(ZoneId::from_raw(ID), held)]);
+}

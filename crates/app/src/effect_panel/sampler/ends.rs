@@ -301,25 +301,7 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
     let (id, home) = (grip.id, grip.home);
     let (view, zoom) = (now.view.clone(), own.zoom.clone());
     let x = |at: Pos| f32::from(at.x) - LEFT;
-    if grip.is_beyond {
-        let frame = grip.frame;
-        let pace = zoom.of(&view).span / f64::from(WIDE);
-        return Pull::to(key, vec![id], home, move |at| {
-            let way = f64::from((at.x - home.x) / px(1.));
-            vec![(id, (frame + way * pace).round() / FRAMES)]
-        });
-    }
     let zone = view.zone;
-    if let Some(slices) = now.slices.as_ref().filter(|_| id == BORDER) {
-        let n = grip.closed.map_or(slices.chosen, |(_, n)| n);
-        let (low, high) = (slices.all[n - 1].1.start, slices.all[n].1.end);
-        let goes = own.cutting.goes.clone();
-        return Pull::to(key, vec![id], home, move |at| {
-            let frame = zoom.follow(&view, x(at)).round();
-            goes.set(frame <= low as f64 || frame >= high as f64);
-            vec![(id, frame / FRAMES)]
-        });
-    }
     if id == START_OFFSET {
         let part = zoom.of(&view);
         let length = (zone.end - zone.start) as f64;
@@ -342,6 +324,29 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
             vec![(id, milliseconds(fade.max(0.).round() as u64))]
         });
     }
+    let frame = grip.frame;
+    let beyond = grip.is_beyond;
+    let pace = zoom.of(&view).span / f64::from(WIDE);
+    let file_frames = view.frames();
+    let frame_at = move |at: Pos| {
+        if beyond {
+            frame + f64::from((at.x - home.x) / px(1.)) * pace
+        } else {
+            zoom.follow(&view, x(at))
+        }
+    };
+    if let Some(slices) = now.slices.as_ref().filter(|_| id == BORDER) {
+        let n = grip.closed.map_or(slices.chosen, |(_, n)| n);
+        let (low, high) = (slices.all[n - 1].1.start, slices.all[n].1.end);
+        let goes = own.cutting.goes.clone();
+        return Pull::to(key, vec![id], home, move |at| {
+            let frame = frame_at(at).round();
+            if !beyond {
+                goes.set(frame <= low as f64 || frame >= high as f64);
+            }
+            vec![(id, frame / FRAMES)]
+        });
+    }
     // With Option both ends move, as far as there is room for them.
     let (first, second, from, to, room) = match (id, zone.sustain) {
         (LOOP_START | LOOP_END, Some((from, to))) => {
@@ -349,17 +354,16 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
         }
         _ => {
             let (from, to) = now.ends();
-            (START, END, from, to, (0, view.frames()))
+            (START, END, from, to, (0, file_frames))
         }
     };
     let [from, to, low, high] = [from, to, room.0, room.1].map(|frame| frame as f64);
-    let own = grip.frame;
-    let (all, whole) = (view.clone(), zoom.clone());
+    let paired_frame_at = frame_at.clone();
     let pull = Pull::to(key, vec![id], home, move |at| {
-        vec![(id, zoom.follow(&view, x(at)).round() / FRAMES)]
+        vec![(id, frame_at(at).round() / FRAMES)]
     });
     pull.with_option(home, move |at| {
-        let way = (whole.follow(&all, x(at)) - own).round();
+        let way = (paired_frame_at(at) - frame).round();
         let way = way.clamp(low - from, high - to);
         vec![
             (first, (from + way) / FRAMES),
