@@ -41,9 +41,9 @@ fn servers() -> MutexGuard<'static, BTreeMap<PathBuf, Entry>> {
 }
 
 impl LocalServer {
-    /// Starts the server, or joins in if it runs already. It has the same port as
-    /// the last time, unless another program uses that now.
-    pub fn start(profile: &Profile) -> Result<Arc<Self>, SessionError> {
+    /// Returns the server and whether this call started it. A new server takes the same
+    /// port as the last time, unless another program uses that now.
+    pub fn start(profile: &Profile) -> Result<(Arc<Self>, bool), SessionError> {
         let folder = profile.server_folder();
         let running = servers().remove(&folder);
         let running = match running {
@@ -55,21 +55,22 @@ impl LocalServer {
             }
             None => None,
         };
-        let host = match running {
-            Some(host) => host,
+        let (host, started) = match running {
+            Some(host) => (host, false),
             None => {
                 let server = start_server(&folder, profile.server_port())
                     .map_err(|error| SessionError::Io(UNUSABLE, error))?;
-                Arc::new(Self {
+                let host = Arc::new(Self {
                     folder: folder.clone(),
                     address: server.address(),
                     server: Some(server),
-                })
+                });
+                (host, true)
             }
         };
         servers().insert(folder, Entry::Running(Arc::downgrade(&host)));
         profile.set_server_port(host.address.port())?;
-        Ok(host)
+        Ok((host, started))
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -205,18 +206,22 @@ mod tests {
     #[test]
     fn it_runs_as_long_as_somebody_uses_it() {
         let (_folder, profile) = profile();
-        let first = LocalServer::start(&profile).unwrap();
+        let (first, started) = LocalServer::start(&profile).unwrap();
+        assert!(started);
         let address = first.address();
         assert!(address.ip().is_loopback());
         assert_eq!(profile.server_port(), Some(address.port()));
-        let second = LocalServer::start(&profile).unwrap();
+        let (second, started) = LocalServer::start(&profile).unwrap();
+        assert!(!started);
         assert_eq!(second.address(), address);
         drop(first);
         assert!(TcpStream::connect(address).is_ok());
         drop(second);
         // At once, while the old one is perhaps still there.
         for _ in 0..5 {
-            assert_eq!(LocalServer::start(&profile).unwrap().address(), address);
+            let (host, started) = LocalServer::start(&profile).unwrap();
+            assert!(started);
+            assert_eq!(host.address(), address);
         }
         // Waits until the last one is gone.
         if let Some(Entry::Stopping(thread)) = servers().remove(&profile.server_folder()) {
@@ -229,7 +234,7 @@ mod tests {
     fn the_server_finds_the_folder_that_was_made_for_it() {
         // The name of the folder is up to `moss-sharing`.
         let (_folder, profile) = profile();
-        let host = LocalServer::start(&profile).unwrap();
+        let (host, _) = LocalServer::start(&profile).unwrap();
         let invite = moss_sharing::Invite::new(host.address()).unwrap();
         assert!(!is_host_of(profile.folder(), &invite.project));
         make_room_for(&profile, &invite.project).unwrap();

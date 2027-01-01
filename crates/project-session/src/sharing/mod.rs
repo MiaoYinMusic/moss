@@ -172,6 +172,7 @@ struct Move {
     without: usize,
     look_at: Instant,
     until: Instant,
+    looked_late: bool,
 }
 
 struct Creation {
@@ -323,7 +324,7 @@ impl Sharing {
         if matches!(invite.address, Address::Local(_))
             && local_server::is_host_of(core.profile.folder(), &invite.project)
         {
-            let host = LocalServer::start(&core.profile)?;
+            let (host, started) = LocalServer::start(&core.profile)?;
             if Address::Local(host.address()) != invite.address {
                 invite.address = host.address().into();
                 if self.moving.as_ref().is_none_or(|it| it.was_shared)
@@ -339,8 +340,9 @@ impl Sharing {
                 self.invite = Some(invite.clone());
             }
             self.host = Some(host.host_project(invite.project)?);
-            // Also if the server has not stopped: a move that has failed had closed the project.
-            self.back_at = Some(Instant::now() + COMING_BACK);
+            if started {
+                self.back_at = Some(Instant::now() + COMING_BACK);
+            }
         }
         self.state.is_host = self.host.is_some();
         self.state.invite = Some(invite.to_string());
@@ -460,7 +462,6 @@ impl Sharing {
             _ => Vec::new(),
         };
         self.hear(core, events);
-        self.move_on(core);
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
@@ -516,7 +517,10 @@ impl Sharing {
                 break;
             }
         }
-        if self.waiting_until.is_some_and(|at| Instant::now() >= at) {
+        if self.waiting_until.is_some_and(|at| {
+            let now = Instant::now();
+            now >= at || self.moving.as_ref().is_some_and(|it| now >= it.until)
+        }) {
             self.take_waiting(core);
         }
     }
@@ -557,6 +561,7 @@ impl Sharing {
             self.invite = Some(invite);
             self.files.fetch_too(still_wanted);
             self.connect(core);
+            self.back_at = Some(Instant::now() + COMING_BACK);
             return self.stay(core, reason);
         }
         self.new_listing(core);
@@ -1091,6 +1096,7 @@ impl Sharing {
             without,
             look_at: now,
             until: now + CATCHING_UP,
+            looked_late: false,
         });
         self.settling.move_soon();
         self.invitation_only = !listed;
@@ -1100,9 +1106,8 @@ impl Sharing {
         Ok(())
     }
 
-    /// Knows who is there now, also after this window has stood still. With edits that have come
-    /// in this tick, it looks again when they are settled, unless it is late.
-    fn move_on(&mut self, core: &mut Core) {
+    /// Runs after the tick has received and settled the others' edits.
+    pub fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
         };
@@ -1131,7 +1136,16 @@ impl Sharing {
                 Err(error) => return self.stay(core, error.to_string()),
             },
         };
-        if is_late || matches!(self.state.status, SharingStatus::Refused(_)) {
+        let refused = matches!(self.state.status, SharingStatus::Refused(_));
+        // A change may still be on its way from the source or waiting to be sent.
+        if is_late
+            && !refused
+            && reason == NOT_UP_TO_DATE
+            && let Some(it) = &mut self.moving
+            && !it.looked_late
+        {
+            it.looked_late = true;
+        } else if is_late || refused {
             self.stay(core, reason);
         }
     }
@@ -1225,6 +1239,7 @@ impl Sharing {
             if it.was_shared {
                 self.invite = Some(invite);
                 self.connect(core);
+                self.back_at = Some(Instant::now() + COMING_BACK);
                 self.stay(core, error.to_string());
             } else {
                 self.creation_failed(core, error.to_string());
@@ -1287,7 +1302,7 @@ impl Sharing {
                 None,
             )
         } else {
-            let host = LocalServer::start(&core.profile)?;
+            let (host, _) = LocalServer::start(&core.profile)?;
             (host.address().into(), None, Some(host))
         };
         let invite = Invite::new(address)
@@ -1786,7 +1801,7 @@ fn still_crossed_in(core: &Core, id: ChangeId, person: PersonId) -> String {
 
 /// Closes the project on this Mac, if everything that the others have sent is in this copy.
 fn close_here(core: &Core, invite: &Invite) -> Result<Option<Closed>, SessionError> {
-    let host = LocalServer::start(&core.profile)?;
+    let (host, _) = LocalServer::start(&core.profile)?;
     let seen = core.editor.seen();
     // Do not disconnect anybody for nothing.
     if (host.count_changes(&invite.project)).is_some_and(|count| count != seen) {

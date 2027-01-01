@@ -1800,6 +1800,7 @@ fn a_second_try_takes_along_what_was_done_during_the_first() {
     anna.until("closed here", |s| !s.sharing().is_host);
     works_alone(&mut ben);
     anna.until("it stays", |s| s.sharing().not_moved.is_some());
+    assert!(anna.sharing.back_at.is_some());
 
     let _server = moss_sharing::Server::start(anna.folder().join("relay"), port).unwrap();
     anna.move_to_server(false, 0).unwrap();
@@ -1875,6 +1876,95 @@ fn a_window_that_has_stood_still_hears_who_is_back_before_the_project_moves() {
     assert!(reason.contains("who is recording"), "{reason}");
 }
 
+#[test]
+fn a_move_takes_along_edits_that_arrive_at_the_deadline() {
+    for already_collecting in [false, true] {
+        let mut anna = shared();
+        let mut ben = Rig::without_project("Ben");
+        ben.join(&anna.sharing().invite.clone().unwrap());
+        until([&mut anna, &mut ben], "both have the same song", |[anna, ben]| {
+            ben.sharing().status == SharingStatus::Connected
+                && ben.sharing().unsent == 0
+                && anna.editor().seen() == ben.editor().seen()
+                && anna.editor().document() == ben.editor().document()
+        });
+        let _server = move_destination(&anna);
+
+        let seen = anna.editor().seen();
+        ben.edit(|e| e.add_track(TrackKind::Audio, "Meanwhile", None))
+            .unwrap();
+        ben.until("the local server has Ben's edit", |s| {
+            s.editor().seen() > seen
+        });
+
+        let mut incoming = Vec::new();
+        assert!(crate::support::attempts().any(|()| {
+            let events = anna.sharing.client.as_ref().unwrap().poll();
+            let arrived = events.iter().any(|event| match event {
+                Event::Changes(changes) => changes.iter().any(|(number, _)| *number > seen),
+                _ => false,
+            });
+            incoming.extend(events);
+            if !arrived {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            arrived
+        }));
+        let session: &mut Session = &mut anna;
+        if already_collecting {
+            session.sharing.waiting_until = Some(Instant::now() + 2 * crate::support::LIMIT);
+            session
+                .sharing
+                .hear(&mut session.core, std::mem::take(&mut incoming));
+            assert!(!session.sharing.waiting.is_empty());
+        }
+        assert_eq!(session.editor().seen(), seen);
+
+        session.move_to_server(false, 0).unwrap();
+        session.sharing.moving.as_mut().unwrap().until = Instant::now();
+        session.tick();
+        assert_eq!(session.sharing().not_moved, None);
+        if already_collecting {
+            assert!(session.editor().seen() > seen);
+        } else {
+            assert!(session.sharing.creating.is_none());
+            assert_eq!(session.editor().seen(), seen);
+            // Deliver the numbered edit just as the move gets its last look.
+            session.sharing.hear(&mut session.core, incoming);
+            session.sharing.moving.as_mut().unwrap().look_at = Instant::now();
+            session.tick();
+            assert_eq!(session.sharing().not_moved, None);
+        }
+        anna.until("it moves", |s| !s.sharing().moving);
+        assert_moved_with_his_work(&anna);
+    }
+}
+
+#[test]
+fn a_move_after_opening_does_not_wait_when_the_local_server_kept_running() {
+    let mut anna = shared();
+    let mut other = Session::create(&anna.folder().join("Other.moss"), anna.setup()).unwrap();
+    other.share().unwrap();
+    anna.open();
+    assert!(anna.sharing.back_at.is_none());
+
+    let _server = move_destination(&anna);
+    anna.move_to_server(false, 0).unwrap();
+    anna.until("it moves", |s| !s.sharing().moving);
+    assert_eq!(anna.sharing().not_moved, None);
+    assert!(!anna.sharing().is_host);
+    other.tick();
+    assert_eq!(other.sharing().status, SharingStatus::Connected);
+}
+
+fn move_destination(rig: &Rig) -> moss_sharing::Server {
+    let server = moss_sharing::Server::start(rig.folder().join("destination"), 0).unwrap();
+    rig.profile
+        .set_server(&server.address().to_string(), "")
+        .unwrap();
+    server
+}
+
 /// A server can close the connection and then refuse it, within one tick.
 #[test]
 fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac() {
@@ -1894,12 +1984,10 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
     let place = super::local_server::folder_of(rig.profile.folder(), &project);
     fs::write(place.join("ab".repeat(32)), "not this").unwrap();
     rig.move_to_server(false, 1).unwrap();
+    rig.until("connecting to the destination", |s| {
+        s.sharing.creating.is_some()
+    });
     let session: &mut Session = &mut rig;
-    let end = Instant::now() + crate::support::LIMIT;
-    while session.sharing.creating.is_none() {
-        assert!(Instant::now() < end, "move never started");
-        session.sharing.move_on(&mut session.core);
-    }
     let reason = |text: &str| text.to_owned();
     let events = vec![
         Event::Refused {

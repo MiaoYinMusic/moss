@@ -63,6 +63,8 @@ The server inside Moss admits guests only while an owner session hosts the proje
 
 On macOS, the server uses ordinary sync for invitations, its log and files when its disk cannot do a full flush. Data can still be in the disk’s cache when the server confirms a write.
 
+If opening a project starts the local server, a move gives collaborators up to 6 seconds to reconnect. Opening a project on a server that is already running adds no reconnect wait. If a failed move reopens the local share, Moss gives collaborators the same time to reconnect. At the move deadline Moss applies collected edits and settles crossed edits before checking whether the copy has caught up. If it is still behind, Moss checks once more before refusing the move.
+
 ## Who is where
 
 Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format. The server reads the start of the status to see whether someone plays on Together.

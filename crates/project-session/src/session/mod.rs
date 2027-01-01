@@ -2144,6 +2144,7 @@ impl Session {
         self.settle_crossings(&mut notices);
         self.settle_elsewhere(&mut notices);
         notices.show(&mut self.core);
+        self.sharing.move_on(&mut self.core);
         self.sharing.look_at_take_backs(&mut self.core);
         if self.core.transport.playing && self.core.is_heard_alone() {
             // The room plays. Its first automation must not land where one listened alone.
