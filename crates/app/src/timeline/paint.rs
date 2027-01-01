@@ -1386,6 +1386,7 @@ impl Body<'_> {
         let row = (body.size.height - px(4.)) / f32::from(high - low + 1);
         let height = row.clamp(px(1.5), px(4.));
         let x = |tick| self.lanes.left() + px(self.viewport.x_of((tick + offset) as f64));
+        let last = p.window.pixel_snap(body.right()) - px(p.device_pixel);
         for note in notes {
             let left = x(note.start);
             let right = x(note.end).max(left + px(p.device_pixel));
@@ -1396,6 +1397,8 @@ impl Body<'_> {
                     .intersect(&self.lanes);
             if rect.size.width > px(0.) && rect.size.height > px(0.) {
                 // The end of the region can leave less than a pixel of a note.
+                let start = point(rect.left().min(last), rect.top());
+                let rect = Bounds::from_corners(start, rect.bottom_right());
                 let rect = editor_paint::at_least_a_pixel(p.window, rect);
                 p.rounded(rect, 1., self.ink);
             }
