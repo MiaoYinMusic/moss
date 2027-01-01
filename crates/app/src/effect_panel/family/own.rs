@@ -87,6 +87,7 @@ impl Panel {
         };
         let slot = self.data.slot;
         match (own.turn)(self.numbers(cx).values(), &live.read(cx).shown()) {
+            Turned::Knobs(knobs) if knobs.is_empty() => None,
             Turned::Knobs(knobs) if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::LetGo {
                 slot,
                 knobs: knobs.into_iter().map(|(id, _)| id).collect(),
@@ -114,6 +115,21 @@ impl Panel {
         let numbers = self.numbers.as_ref()?;
         let edit = numbers.update(cx, |numbers, cx| numbers.finish_hidden(&ids, cx))?;
         self.number_event(&edit, cx)
+    }
+
+    /// Lets go of what a hand turns there, because the thing that it belongs to is gone.
+    pub(in crate::effect_panel) fn give_up_numbers(&self, cx: &mut Context<Self>) {
+        let Some(numbers) = &self.numbers else { return };
+        let edit = numbers.update(cx, |numbers, cx| {
+            cx.notify();
+            let edit = numbers.finish(false);
+            // Also of a list or a typed value.
+            numbers.escape(cx);
+            edit
+        });
+        if let Some(event) = edit.and_then(|edit| self.number_event(&edit, cx)) {
+            cx.emit(event);
+        }
     }
 
     /// The song or what is open in the window can be different now. After `follow_family`.
