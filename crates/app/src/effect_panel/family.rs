@@ -5,7 +5,6 @@ use super::presets::{Places, Shelves, Sizes};
 use super::*;
 use live::{Alive, Shown};
 
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod delay;
 pub(super) mod gesture;
 pub(super) mod live;
@@ -78,6 +77,7 @@ impl Family {
         match face {
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
+            Face::Fx(Effect::Delay) => Some(&delay::DELAY),
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
             _ => None,
         }

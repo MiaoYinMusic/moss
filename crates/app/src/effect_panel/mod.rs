@@ -598,10 +598,6 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                if p.tempo != bpm && f.effect == Face::Fx(Effect::Delay) {
-                    p.tempo = bpm;
-                    cx.notify();
-                }
                 for view in &mut p.data.zones {
                     if !view.tempo.1 && view.tempo.0 != bpm {
                         view.tempo.0 = bpm;
@@ -723,10 +719,10 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Sampler) => (900., 664.),
         Face::Fx(Effect::Eq) => (900., 474.),
         Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Delay) => (900., 473.),
         Face::Fx(Effect::Limiter) => (416., 336.),
         Face::Fx(Effect::Gain) => (366., 399.),
-        Face::Instrument(Instrument::Drums) | Face::Fx(Effect::Compressor | Effect::Reverb) => {
+        Face::Instrument(Instrument::Drums)
+        | Face::Fx(Effect::Compressor | Effect::Reverb | Effect::Delay) => {
             unreachable!("its family has the size")
         }
     };
@@ -891,8 +887,6 @@ struct Panel {
     title_width: Pixels,
     spectrum: Option<Entity<SpectrumView>>,
     curves: eq::Curves,
-    /// Beats in a minute where the song is, for times that are notes.
-    tempo: f64,
     /// The band of an EQ whose other knobs are shown, from 0 on.
     band: usize,
 
@@ -1093,7 +1087,6 @@ impl Panel {
             title_width: px(0.),
             spectrum,
             curves,
-            tempo: 120.,
             band: 2,
             parameters,
             numbers,

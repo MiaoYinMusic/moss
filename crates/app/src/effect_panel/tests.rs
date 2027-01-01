@@ -303,11 +303,12 @@ fn logarithmic_frequency_and_pixel_round_trip() {
 fn discrete_controls_and_title_buttons(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, Effect::Delay);
     let mut events = cx.events(&view);
-    click(cx, "knob-0");
-    assert_eq!(events.try_recv().unwrap(), turn(0, 0., true));
     click(cx, "knob-1");
     click(cx, "option-20");
     assert_eq!(events.try_recv().unwrap(), turn(1, 20., true));
+    // Without Sync, the Time in milliseconds takes the place of the note.
+    click(cx, "knob-0");
+    assert_eq!(events.try_recv().unwrap(), turn(0, 0., true));
     click(cx, "effect-power");
     assert_eq!(
         events.try_recv().unwrap(),

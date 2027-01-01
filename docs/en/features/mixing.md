@@ -123,6 +123,10 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but doe
 
 **Click Presets in the panel and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%.
 
+**The panel draws each echo as a wall.** From left to right is the time, with the bars of the song below, and the height is how loud the echo is. From the front to the back of a wall are the lows and the highs, so you see what Low Cut, High Cut and Character take away each time it comes round. The bright line over the walls shows how the echoes fade, and the grey bar on the left is the dry sound. When left and right are not the same, each has a lane of its own. While the song plays, a wall lights up when you hear its echo, **Delay Level** says how loud the echoes are without the dry sound, and in gold you see how far Ducking turns them down.
+
+**Pull the grips in the picture**, or turn the knobs below, which are the same settings. They are Time, Right Time, Wet at the first wall, Feedback at a later one, Low Cut and High Cut. With Sync on, a time goes from note to note. During a pull a grey line stays where the echoes were before. Escape gives the old value back.
+
 | Character | What becomes of an echo |
 | --- | --- |
 | Digital | It stays as it is |
@@ -136,7 +140,7 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but doe
 - **Diffusion** washes the echoes, until they become a room.
 - **Ducking** turns the echoes down while something plays, by up to this many decibels, and Ducking Release says how soon they come back. It needs no side chain and no threshold.
 - **Input** says how much of the sound goes into the echo. To throw a single word, draw Input at 0% and raise it to 100% on that word. Its echoes ring on.
-- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
+- **Freeze** repeats the last sounds in the echo without an end, and you can play over them. The panel then says Held and draws the loop up to the right edge, and the knobs that do nothing to it are pale. A new Time does not make the loop longer. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
 
 Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
 

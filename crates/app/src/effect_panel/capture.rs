@@ -378,7 +378,6 @@ pub(super) fn example(effect: Effect, cx: &mut Context<Panels>) -> Panels {
             (702, 4.),
             (800, 1.),
         ]),
-        Effect::Delay => BTreeMap::from([(3, 66.), (4, 1.), (5, 20.), (11, 65.)]),
         _ => BTreeMap::new(),
     };
     let automated = BTreeSet::from([if effect == Effect::Eq { 502 } else { 2 }]);

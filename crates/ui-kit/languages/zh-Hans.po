@@ -2005,6 +2005,9 @@ msgctxt "search"
 msgid "Delay"
 msgstr "延迟"
 
+msgid "Delay Level"
+msgstr "延迟电平"
+
 msgid "Delay is in ticks, with 960 ticks per quarter note."
 msgstr "延迟以音位为单位，每个四分音符有 960 个音位。"
 
@@ -5045,9 +5048,6 @@ msgstr "移动 {n} 个速度点"
 
 msgid "Move {n} Tracks"
 msgstr "移动 {n} 个轨道"
-
-msgid "Movement"
-msgstr "运动"
 
 msgid "Movement in a bass without mud"
 msgstr "让贝斯动起来，又不浑浊"
@@ -9314,9 +9314,6 @@ msgstr "超时"
 msgid "Timed out. Check the licence and choose Scan Again."
 msgstr "超时。请检查授权，然后选取“重新扫描”。"
 
-msgid "Timing"
-msgstr "时序"
-
 msgctxt "preset"
 msgid "Tin Roof"
 msgstr "铁皮屋顶"
@@ -12003,12 +12000,6 @@ msgstr "因为 {computer} 太忙，录音中有 {seconds} 秒没有声音。请�
 
 msgid "{source} to {target}"
 msgstr "{source} 到 {target}"
-
-msgid "{span} beats"
-msgstr "{span} 拍"
-
-msgid "{span} ms"
-msgstr "{span} ms"
 
 msgctxt "why"
 msgid "{thing} at bar {bar} has changed with the sections"
