@@ -751,7 +751,8 @@ fn a_damaged_template_leaves_no_song() {
     let whole = fs::read(&log).unwrap();
     let is_refused = || {
         let begun = rock.begin(&song, me.clone()).map(drop);
-        for error in [rock.check(), begun].map(Result::unwrap_err) {
+        let checked = rock.prepare_begin(me.clone(), None).map(drop);
+        for error in [checked, begun].map(Result::unwrap_err) {
             let error = error.to_string();
             let bin = if cfg!(windows) {
                 "Recycle Bin"
@@ -770,7 +771,7 @@ fn a_damaged_template_leaves_no_song() {
         is_refused();
     }
     fs::write(&log, &whole).unwrap();
-    rock.check().unwrap();
+    drop(rock.prepare_begin(me.clone(), None).unwrap());
     // The name is taken, by a file of somebody.
     fs::write(&song, "mine").unwrap();
     assert!(rock.begin(&song, me.clone()).is_err());

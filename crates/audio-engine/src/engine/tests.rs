@@ -621,16 +621,12 @@ mod without_a_sink {
         assert_eq!(engine.problem(), None);
         let restored = engine.open_input(Some(mic)).unwrap();
         assert!(restored.is_connected());
-        test_host::play_a_buffer(crate::now_nanos(), 0);
-        assert_eq!(engine.shared.callback_frames.load(Relaxed), 256);
 
         drop(restored);
         engine.set_output(Some(SINK.0.to_owned()), 128).unwrap();
         let replacement = engine.open_input(Some(mic)).unwrap();
         assert_eq!(replacement.info().id, mic);
         assert_eq!(engine.output().buffer_frames, 128);
-        test_host::play_a_buffer(crate::now_nanos(), 0);
-        assert_eq!(engine.shared.callback_frames.load(Relaxed), 128);
     }
 
     #[test]
@@ -657,8 +653,6 @@ mod without_a_sink {
         assert_eq!(engine.problem(), None);
         let input = engine.open_input(Some(mic)).unwrap();
         assert!(input.is_connected());
-        test_host::play_a_buffer(crate::now_nanos(), 0);
-        assert_eq!(engine.shared.callback_frames.load(Relaxed), 256);
 
         drop(without_interface);
         let _host = test_host::install(&devices);

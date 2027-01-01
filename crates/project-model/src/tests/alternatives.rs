@@ -11,7 +11,7 @@ use crate::change::MixEdit;
 use crate::project_folder::{ProjectFolder, REFUSED, read_log};
 use crate::{
     Agent, AllSongs, Alternative, ChangeId, ChangeKind, ClipTarget, ControlKind, Document,
-    EditError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
+    EditError, FolderError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
 };
 
 pub(super) fn session(index: usize) -> u64 {
