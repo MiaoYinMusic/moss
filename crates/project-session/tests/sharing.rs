@@ -5429,14 +5429,19 @@ fn nobody_goes_back_when_the_time_changes_far_from_the_server() {
                 start.elapsed() > Duration::from_millis(250)
             }));
         }
-        // What was told last begins 2 s later.
+        // What was told last begins 2 s later. Whoever returns from a rest leaves it to Ben, who
+        // plays and tells it after 1.5 s.
+        let is_rest = case == "back from a rest";
+        let time = Duration::from_millis(if is_rest { 9_000 } else { 4_500 });
         let start = Instant::now();
         moved.extend(jumps_until([&mut a, &mut b], case, |_| {
-            start.elapsed() > Duration::from_millis(4500)
+            start.elapsed() > time
         }));
-        let back = moved.into_iter().filter(|(_, from, to)| to < from);
-        wrong.extend(back.map(|it| format!("{case}: {it:?}")));
-        assert_eq!(b.follow_state().leader, Some(a.editor().me()), "{case}");
+        let is_wrong = |(nth, from, to): &(usize, f64, f64)| to < from || (is_rest && *nth == 1);
+        let moved = moved.into_iter().filter(is_wrong);
+        wrong.extend(moved.map(|it| format!("{case}: {it:?}")));
+        let leader = if is_rest { &b } else { &a }.editor().me();
+        assert_eq!(b.follow_state().leader, Some(leader), "{case}");
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }

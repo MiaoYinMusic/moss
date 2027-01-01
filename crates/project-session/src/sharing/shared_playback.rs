@@ -36,8 +36,8 @@ const PATIENCE: Duration = Duration::from_millis(200);
 const TOLD: f64 = 2_000_000.0;
 /// Minimum wait for a Play echo before starting alone.
 const NO_ANSWER: Duration = Duration::from_secs(1);
-/// Who returns with another tempo waits so long for those who play to tell it to the room. They
-/// do that after 1.5 s, and it is on its way for up to two.
+/// Who returns with another tempo, or does not play yet, waits so long for those who play to tell
+/// it to the room. They do that after 1.5 s, and it is on its way for up to two.
 const NOBODY_TELLS: Duration = Duration::from_secs(5);
 
 fn lead_time(client: &Client) -> i64 {
@@ -666,14 +666,14 @@ impl SharedPlayback {
             // Whoever comes late and does not play yet knows the place least.
             let waits_at_rest = self.start.is_some_and(|it| it.is_late && !it.plays_on);
             let patience = match is_mine {
-                _ if waits_at_rest => 3_000,
-                true => 500,
-                false => 1_500,
+                _ if waits_at_rest => NOBODY_TELLS,
+                true => Duration::from_millis(500),
+                false => Duration::from_millis(1_500),
             };
             // Far from the server, its answer to that takes longer.
             if let Some(client) = tempo_client
                 && self.pending.is_none()
-                && since > Duration::from_millis(patience)
+                && since > patience
             {
                 self.wrong_since = None;
                 self.go_on(core, client);
