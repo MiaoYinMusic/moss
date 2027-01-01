@@ -206,6 +206,7 @@ Songs from version 0.2.14 and earlier sound the same, except here:
 | Two Randomizers, or two Arpeggiators in random order, on one track no longer draw the same numbers | None |
 | Octaves above the highest key no longer leave holes, and very many echoes no longer silence a track: some are left out | None |
 | Arpeggiator with automation of Rate or Swing: now and then a note more or less where the steps move | None |
+| Without an Arpeggiator, a pitch shared by held keys or echoes keeps sounding through earlier releases and ends at the last release. The first Arpeggiator in a chain keeps shared pitches in its input chord the same way. Its steps keep their own lengths, and sustain and Latch still hold the input chord as before. In very dense passages, some new overlaps may be left out | None |
 
 **Update together.** Before using **Apply MIDI Effects to Region** with a drawn pattern, Strum or More Scales, update everyone to Moss 0.2.15 or later. Released versions through 0.2.14 that can open the song keep these settings but ignore them in playback and when writing notes with this command. An older copy can write notes where the pattern has rests and bypass the rack. Those edits reach everyone in a shared project. Updating leaves the written notes in the region. If someone changes Scale in an old version, a newer copy uses that choice when More Scales is Off.
 
