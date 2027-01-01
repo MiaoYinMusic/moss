@@ -283,9 +283,7 @@ fn border(to: f64, shown: &Shown, view: &ZoneView, set: &[Piece]) -> Turned {
     if at == 0 {
         return NEUTRAL;
     }
-    let frame = (to * FRAMES).round() as u64;
-    let near = room(set, at).map_or(view.zone.start, |(low, high)| frame.clamp(low, high));
-    let held = SliceEdit::Move(near);
+    let held = SliceEdit::Move(border_frame(to, set, at));
     let then = match shown.own::<Sounding>().cutting.goes.get() {
         true => SliceEdit::Join,
         false => held.clone(),
@@ -295,6 +293,11 @@ fn border(to: f64, shown: &Shown, view: &ZoneView, set: &[Piece]) -> Turned {
         held,
         then,
     }
+}
+
+fn border_frame(to: f64, set: &[Piece], at: usize) -> u64 {
+    let frame = (to * FRAMES).round() as u64;
+    room(set, at).map_or(set[at].1.start, |(low, high)| frame.clamp(low, high))
 }
 
 /// A hand has let go of these numbers, and what the song does not keep stays here.
@@ -309,7 +312,10 @@ pub(super) fn let_go(own: &Sounding, numbers: &BTreeMap<u16, f64>, shown: &Shown
     let before = values(shown, view);
     if let Some((settings, cut)) = cut(numbers, &before, shown, view, &set) {
         own.cutting.keep(settings, &cut, view);
-    } else if goes {
+    } else if goes
+        || (numbers[&BORDER] != before[&BORDER]
+            && border_frame(numbers[&BORDER], &set, place(&set, view.id)) != view.zone.start)
+    {
         own.cutting.is_by_hand();
     }
 }

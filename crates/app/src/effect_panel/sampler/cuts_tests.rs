@@ -188,6 +188,12 @@ fn a_border_that_comes_back_leaves_the_cut_alone(cx: &mut TestAppContext) {
     later(&stand, cx);
     assert_eq!(stand.own_value(CUT_BY, cx), BY_PARTS);
 
+    let from = grip(cx, BORDER);
+    pull(cx, from, (14., 0.));
+    cx.simulate_mouse_move(from, MouseButton::Left, Modifiers::none());
+    let_go(cx, from);
+    assert_eq!(stand.own_value(CUT_BY, cx), BY_PARTS);
+
     give(&stand, &[(CUT_BY, BY_HITS)], cx);
     let old = stand.own_value(SENSITIVITY, cx);
     stand.told();
@@ -285,6 +291,76 @@ fn each_way_cuts_the_sample(cx: &mut TestAppContext) {
     assert_eq!(first, 48);
     let (_, _, map) = cut(&[(ORDER, 1.)], cx);
     assert_eq!(map, SliceMapping::White);
+}
+
+#[gpui::test]
+fn beats_follow_the_project_tempo_while_the_sample_is_open(cx: &mut TestAppContext) {
+    let (mut stand, cx) = uncut(cx);
+    stand.change(cx, |data| data.zones[0].tempo = (120., false));
+    give(&stand, &[(CUT_BY, BY_BEATS), (DIVISION, 1.)], cx);
+    stand.told();
+    assert_eq!(stand.own_value(TEMPO, cx), 120.);
+    let slot = stand.data.slot;
+    stand
+        .panels
+        .update(cx, |panels, cx| panels.set_tempo(slot, 90., cx));
+    paint(cx);
+    assert_eq!(stand.own_value(TEMPO, cx), 90.);
+    let text = stand.read(cx, |panel, cx| {
+        panel.numbers(cx).note(TEMPO).unwrap().says.clone()
+    });
+    assert_eq!(text.as_deref(), Some("90.00"));
+    give(&stand, &[(DIVISION, 2.)], cx);
+    let told = edits(stand.told());
+    let [(id, Cut(frames, ..))] = told.as_slice() else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*id, slice(0));
+    let beat = SAMPLE_RATE * 60. / 90.;
+    let expected: Vec<_> = (1..=7)
+        .map(|n| (f64::from(n) * beat).round() as u64)
+        .collect();
+    assert_eq!(frames.as_slice(), expected.as_slice());
+}
+
+#[gpui::test]
+fn a_pulled_typed_or_stepped_border_switches_to_by_hand(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let panel = stand.panel(cx);
+    for way in ["pull", "type", "up", "down"] {
+        give(&stand, &[(CUT_BY, BY_PARTS)], cx);
+        stand.told();
+        match way {
+            "pull" => {
+                let from = grip(cx, BORDER);
+                let to = pull(cx, from, (14., 0.));
+                let_go(cx, to);
+            }
+            "type" => {
+                double(cx, "grip-60117");
+                paint(cx);
+                cx.simulate_input("1.4");
+                cx.simulate_keystrokes("enter");
+            }
+            _ => {
+                cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, BORDER, w, cx)));
+                paint(cx);
+                cx.simulate_keystrokes(way);
+            }
+        }
+        paint(cx);
+        let told = edits(stand.told());
+        assert!(
+            matches!(told[..], [(id, Move(frame))] if id == slice(4) && frame != 4 * HIT),
+            "{way}: {told:?}"
+        );
+        assert_eq!(stand.own_value(CUT_BY, cx), BY_HAND, "{way}");
+        // In this stand the song does not apply the edit.
+        panel.update(cx, |panel, cx| panel.sync_numbers(cx));
+        paint(cx);
+        give(&stand, &[(SENSITIVITY, 90.)], cx);
+        assert!(edits(stand.told()).is_empty(), "{way}");
+    }
 }
 
 /// What one sees while one turns is not written, and it is what comes then.
