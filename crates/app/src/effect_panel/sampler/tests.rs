@@ -1401,6 +1401,23 @@ fn the_field_names_the_recording_that_is_open(cx: &mut TestAppContext) {
     assert!(said(&stand, 11, cx).contains(&first));
 }
 
+/// Slices that touch have one line in the list, whatever their names, and the field says the same.
+#[gpui::test]
+fn the_field_names_the_slices_as_the_list_does(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::slices(data);
+        data.zones[1].name = "Other Break".into();
+    });
+    stand.set(cx, &[(MODE, SLICE)]);
+    stand.show(cx, example::open(2));
+    let said = homes::said(cx);
+    assert!(
+        said.contains("Dusty Break 92") && !said.contains("Other Break"),
+        "{said}"
+    );
+}
+
 #[gpui::test]
 fn without_a_sample_one_can_add_one(cx: &mut TestAppContext) {
     for layout in SIZES {
