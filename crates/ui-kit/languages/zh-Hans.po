@@ -510,6 +510,9 @@ msgstr "4月"
 msgid "Arm “{name}” with its R button first, and then record."
 msgstr "请先用“{name}”的 R 按钮启用录音，然后再录。"
 
+msgid "Arpeggiator"
+msgstr "自动琶音器"
+
 msgctxt "search"
 msgid "Arpeggiator"
 msgstr "自动琶音器"
@@ -522,6 +525,9 @@ msgstr "按演奏"
 
 msgid "As Set"
 msgstr "按设定"
+
+msgid "As Steps"
+msgstr "同步"
 
 msgctxt "preset"
 msgid "Ascending"
@@ -3344,6 +3350,9 @@ msgstr "House 和灵魂乐的和弦"
 msgid "House bass between the kicks"
 msgstr "底鼓之间的 House 贝斯"
 
+msgid "How late a chord can come and still play the step"
+msgstr "和弦最多可以迟到多久而仍然奏响这一步"
+
 msgid "How to allow real-time audio"
 msgstr "如何允许实时音频"
 
@@ -3828,6 +3837,9 @@ msgstr "LFO 4"
 msgid "LFO To"
 msgstr "LFO 目标"
 
+msgid "Lane"
+msgstr "通道"
+
 # With the English word, for whoever has chosen Chinese by mistake.
 msgid "Language"
 msgstr "语言 (Language)"
@@ -3844,6 +3856,9 @@ msgstr "上次演奏"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
+
+msgid "Latch"
+msgstr "闩锁"
 
 msgctxt "arpeggiator"
 msgid "Latch"
@@ -5270,6 +5285,9 @@ msgstr "没有输入设备"
 
 msgid "No Input Yet"
 msgstr "尚无输入"
+
+msgid "No Notes"
+msgstr "没有音符"
 
 msgid "No Output"
 msgstr "没有输出"
@@ -10058,6 +10076,9 @@ msgstr "正在 Moss 中工作"
 msgid "Works with Ducking"
 msgstr "开启闪避时生效"
 
+msgid "Works with Random, Shuffled or Chance"
+msgstr "仅对“随机”“打乱”或“几率”起作用"
+
 msgctxt "preset"
 msgid "Worn Keys"
 msgstr "旧磁带键盘"
@@ -12043,6 +12064,9 @@ msgstr "{tonic}小调"
 
 msgid "{track} selected"
 msgstr "已选择 {track}"
+
+msgid "{value} st"
+msgstr "{value} 半音"
 
 msgid "{who} and {n} other"
 msgid_plural "{who} and {n} others"
