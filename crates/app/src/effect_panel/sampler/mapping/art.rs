@@ -3,7 +3,7 @@
 use super::*;
 use drawing::{Shape, filled, rounded, rounded_line, straight};
 use gpui::{Background, FontWeight, Hsla, linear_color_stop, linear_gradient};
-use look::{DIM, GREEN, INK, signal};
+use look::{DIM, GOLD, GREEN, INK, signal};
 use moss_project_model::FileHash;
 use moss_project_session::{FileState, Peaks, sampler::layer_gain};
 use std::rc::Rc;
@@ -198,6 +198,7 @@ struct Face {
     choke: bool,
     wave_area: Rect,
     wave: Option<Columns>,
+    broken: bool,
     progress: Option<f32>,
     fades: Vec<[Pos; 2]>,
 }
@@ -240,6 +241,7 @@ impl Face {
             choke: choke != 0 && choke == zone.view.zone.choke,
             wave_area,
             wave,
+            broken: files::problem(zone.view.state).is_some(),
             progress,
             fades: fades.lines(map, zone),
         }
@@ -257,9 +259,11 @@ impl Face {
                 .flat_map(|p| [p.x, p.y])
                 .map(f64::from),
         );
-        into.push(f64::from(self.wave.is_some() as u8));
-        if let Some(wave) = &self.wave {
+        into.extend([self.wave.is_some(), self.broken].map(|yes| f64::from(u8::from(yes))));
+        if self.wave.is_some() || self.broken {
             into.extend(rect_of(self.wave_area));
+        }
+        if let Some(wave) = &self.wave {
             wave.of(into);
         }
     }
@@ -309,6 +313,10 @@ impl Face {
             );
             shapes.extend(outline(b, &wave.values, ink));
         }
+        if self.broken {
+            let area = Rect::new(self.wave_area.origin + origin, self.wave_area.size);
+            shapes.extend(broken(area, signal(on, GOLD)));
+        }
         if let Some(progress) = self.progress
             && b.size.width >= px(4.)
             && b.size.height >= px(4.)
@@ -329,6 +337,26 @@ impl Face {
         );
         shapes
     }
+}
+
+fn broken(b: Rect, ink: Hsla) -> Vec<Shape> {
+    let side = b.size.width.min(b.size.height).min(px(16.));
+    if side < px(6.) {
+        let half = b.size.width.min(px(6.)) * 0.5;
+        let ends = [-half, half].map(|x| b.center() + point(x, px(0.)));
+        return straight(&ends, 1., ink).into_iter().collect();
+    }
+    let at = |(x, y)| b.center() + point(side * x, side * y);
+    [
+        [(-0.4, -0.12), (-0.4, 0.12)],
+        [(-0.2, -0.35), (-0.2, 0.35)],
+        [(0., -0.45), (0., 0.12)],
+        [(0.13, 0.12), (0.43, 0.42)],
+        [(0.13, 0.42), (0.43, 0.12)],
+    ]
+    .into_iter()
+    .filter_map(|line| straight(&line.map(at), 1., ink))
+    .collect()
 }
 
 fn rect_of(b: Rect) -> [f64; 4] {
@@ -435,12 +463,7 @@ impl Fades {
 }
 
 /// A very thin layer may never reach full gain. The line then ends at its loudest velocity.
-pub(super) fn fade_ends(
-    velocities: (u8, u8),
-    meets: [bool; 2],
-    upper: bool,
-    width: f64,
-) -> Option<(u8, u8)> {
+fn fade_ends(velocities: (u8, u8), meets: [bool; 2], upper: bool, width: f64) -> Option<(u8, u8)> {
     let velocity = |i| if upper { 128 - i } else { i };
     let gain = |i| layer_gain(velocity(i), velocities, meets, width);
     let heard = (1..=127).find(|&i| gain(i) > 0.)?;
@@ -654,7 +677,7 @@ pub(super) fn words(shown: &Shown, view: &View, layout: Layout) -> Vec<(Frame, D
     let over = shown.own::<Sounding>().mapping.over.get();
     let (zone, is_open) = zones
         .iter()
-        .find(|zone| Some(zone.view.id) == over)
+        .find(|zone| shown.before.is_none() && Some(zone.view.id) == over)
         .map_or((&now.view, true), |zone| (zone.view, zone.chosen));
     let is_small = zones
         .iter()
@@ -664,14 +687,14 @@ pub(super) fn words(shown: &Shown, view: &View, layout: Layout) -> Vec<(Frame, D
         let pair = |ids: [u16; 2]| ids.iter().all(|id| before.get(id) != shown.values.get(id));
         pair([KEYS_LOW, KEYS_HIGH]) || pair([VELOCITY_LOW, VELOCITY_HIGH])
     });
-    if is_small || is_open && moved {
-        let top = if map.small { 53. } else { 57. };
+    // The presets leave room for the name alone.
+    let reason = files::problem(zone.state).filter(|_| !shown.is_browsing);
+    if is_small || is_open && moved || reason.is_some() {
         let right = if shown.is_browsing {
             PRESETS
         } else {
             FADE_LEFT - 12.
         };
-        let text = summary(zone);
         let face = div()
             .size_full()
             .flex()
@@ -683,8 +706,18 @@ pub(super) fn words(shown: &Shown, view: &View, layout: Layout) -> Vec<(Frame, D
             .truncate()
             .text_right()
             .text_color(rgb(INK))
-            .child(text);
-        all.push(((LINE_LEFT, top, right - LINE_LEFT, 24.), face.child(word)));
+            .child(summary(zone));
+        let reason = reason.map(|reason| {
+            div()
+                .flex_none()
+                .ml(px(4.))
+                .whitespace_nowrap()
+                .text_color(rgb(DIM))
+                .debug_selector(|| "mapping-file-reason".into())
+                .child(format!("· {reason}"))
+        });
+        let face = face.child(word).children(reason);
+        all.push(((LINE_LEFT, map.line_top(), right - LINE_LEFT, 24.), face));
     }
     all
 }
@@ -705,10 +738,12 @@ fn zone_words(
             .all(|later| !later.area.intersects(&bounds(place)))
     };
     if let Some(area) = name_place(map, zone, later) {
-        let ink = match zone.view.state {
-            FileState::Missing | FileState::Damaged | FileState::Unsupported(_) => DIM,
-            _ if lit => DARK,
-            _ => INK,
+        let ink = if files::problem(zone.view.state).is_some() {
+            DIM
+        } else if lit {
+            DARK
+        } else {
+            INK
         };
         let word = div()
             .text_size(px(11.))
@@ -797,12 +832,16 @@ fn summary(view: &ZoneView) -> String {
 pub(super) fn spoken(view: &ZoneView) -> String {
     let (low, high) = view.zone.keys;
     let (soft, hard) = view.zone.velocities;
-    t!(
+    let name = t!(
         "{name}, keys {low} to {high}, velocity {soft} to {hard}",
         name = view.name,
         low = key_name(low),
         high = key_name(high),
         soft,
         hard
-    )
+    );
+    match files::problem(view.state) {
+        Some(reason) => format!("{name} · {reason}"),
+        None => name,
+    }
 }

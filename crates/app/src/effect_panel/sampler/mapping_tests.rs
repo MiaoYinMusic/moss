@@ -7,8 +7,12 @@ use crate::effect_panel::sampler::heard::{Plays, notes};
 use crate::effect_panel::sampler::tests::{SIZES, Stand, let_go, paint, place, pull};
 use crate::effect_panel::sampler::wave_tests::made;
 use crate::effect_panel::tests::center;
+use crate::ui_tests::automation::in_each_language;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
-use moss_project_session::sampler::layer_gain;
+use moss_audio_engine::{NoteEvent, NoteKind, Transport};
+use moss_project_model::{FileHash, Sound as Recording};
+use moss_project_session::{FileState, SAMPLE_RATE};
+use std::{f64::consts::TAU, time::Instant};
 
 fn open_map(
     cx: &mut TestAppContext,
@@ -95,6 +99,36 @@ fn a_zone_is_pulled_to_another_key(cx: &mut TestAppContext) {
     let middle = zone_at(cx, 3).center();
     cx.simulate_click(middle, Modifiers::none());
     assert!(stand.told().is_empty(), "a press alone writes nothing");
+}
+
+#[gpui::test]
+fn undo_gives_back_the_zone_in_the_hand_before_it_writes(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::kit, 3);
+    let from = zone_at(cx, 3).center();
+    let before = seen(&stand, cx);
+    let to = pull(cx, from, (14., 0.));
+    assert_eq!(seen(&stand, cx).keys, (39, 39));
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::HoldZone(..)]
+    ));
+
+    // Undo asks the panels first and stops when they give something back.
+    assert!(cx.read(|cx| stand.panels.read(cx).has_hand(cx)));
+    assert!(
+        stand
+            .panels
+            .update(cx, |panels, cx| panels.give_up_hand(cx))
+    );
+    let_go(cx, to);
+    assert_eq!(seen(&stand, cx), before);
+    assert!(matches!(stand.told().as_slice(), [PanelEvent::DropZones]));
+    assert!(!cx.read(|cx| stand.panels.read(cx).has_hand(cx)));
+    assert!(
+        !stand
+            .panels
+            .update(cx, |panels, cx| panels.give_up_hand(cx))
+    );
 }
 
 #[gpui::test]
@@ -396,6 +430,82 @@ fn who_cuts_off_whom_is_seen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_broken_zone_shows_its_reason_beside_layer_fade(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::sampler::mapping::mapping_tests::a_broken_zone_shows_its_reason_beside_layer_fade";
+    if !in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let (mut stand, cx) = open_map(cx, LARGE, example::kit, 7);
+    let ink: gpui::Background = look::signal(true, look::GOLD).into();
+    assert!(picture(&stand, cx, 1).iter().all(|shape| shape.1 != ink));
+    for (state, words) in [
+        (FileState::Damaged, t!("This file cannot be read")),
+        (FileState::Missing, t!("Waiting for sample")),
+        (
+            FileState::Unsupported("Audio files can't be read on Linux yet."),
+            t!("Audio files can't be read on Linux yet."),
+        ),
+    ] {
+        stand.change(cx, |data| {
+            data.zones[6].state = state;
+            data.zones[6].name = "A very long name for the second closed hi-hat".repeat(6);
+        });
+        assert!(picture(&stand, cx, 1).iter().any(|shape| shape.1 == ink));
+        let reason = place(cx, "mapping-file-reason").unwrap();
+        let fade = place(cx, "mapping-layer-fade").unwrap();
+        let zone = zone_at(cx, 7);
+        assert!(zone.size.width < px(56.));
+        assert!(reason.right() <= fade.left() - px(11.));
+        assert!(reason.size.width > px(0.));
+        assert!(reason.size.width * 1.05 < px(FADE_LEFT - LINE_LEFT - 12.));
+        cx.simulate_accessibility_activation();
+        let tree: serde_json::Value = cx.update(|w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+            serde_json::from_str(&w.debug_a11y_tree_json().unwrap()).unwrap()
+        });
+        let mut says = tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .filter_map(|node| node["aria"]["label"].as_str());
+        let name = stand.data.zones[6].name.as_str();
+        assert!(
+            says.any(|label| label.starts_with(name) && label.ends_with(words)),
+            "{words}"
+        );
+    }
+}
+
+#[gpui::test]
+fn layer_fade_can_be_reached_without_a_zone(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(
+        cx,
+        LARGE,
+        |data| {
+            data.zones.clear();
+            data.turns.clear();
+        },
+        1,
+    );
+    assert!(place(cx, "mapping-layer-fade").is_some());
+    let panel = stand.panel(cx);
+    let is_focused = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| panel.read(cx).parameters.read(cx).focused(w) == Some(LAYER_FADE))
+    };
+    let mut stops = 0;
+    while !is_focused(cx) {
+        stops += 1;
+        assert!(stops < 40, "Tab never stops at Layer Fade");
+        cx.simulate_keystrokes("tab");
+        paint(cx);
+    }
+    cx.update(|w, cx| panel.update(cx, |panel, cx| panel.search(w, cx)));
+    paint(cx);
+    assert!(place(cx, "mapping-layer-fade").is_none());
+}
+
+#[gpui::test]
 fn a_zone_shows_nothing_of_its_neighbour_in_the_same_file(cx: &mut TestAppContext) {
     let (stand, _) = open_map(cx, LARGE, example::kit, 7);
     for zone in &stand.data.zones {
@@ -409,65 +519,154 @@ fn a_zone_shows_nothing_of_its_neighbour_in_the_same_file(cx: &mut TestAppContex
     }
 }
 
-#[test]
-fn the_fades_end_where_the_engine_reaches_silence_and_full_gain() {
-    let velocities = (44, 87);
-    for width in [2., 7.5, 16., 40.] {
-        for upper in [false, true] {
-            let (silent, full) = art::fade_ends(velocities, [true, true], upper, width).unwrap();
-            let towards = |v: u8| if upper { v - 1 } else { v + 1 };
-            let gain = |v| layer_gain(v, velocities, [true, true], width);
-            assert_eq!(gain(silent), 0., "{width}, {upper}");
-            assert_eq!(gain(full), 1., "{width}, {upper}");
-            let after = gain(towards(silent));
-            let before = gain(if upper { full + 1 } else { full - 1 });
-            assert!(
-                0. < after && after < 1. && 0. < before && before < 1.,
-                "{width}, {upper}"
-            );
-        }
-    }
+fn fade_lines(stand: &Stand, cx: &VisualTestContext, picture_at: usize) -> Vec<drawing::Shape> {
+    let ink: gpui::Background = look::signal(true, 0xabc698).into();
+    picture(stand, cx, picture_at)
+        .into_iter()
+        .filter(|shape| shape.1 == ink)
+        .collect()
 }
 
 #[gpui::test]
 fn layer_fade_draws_only_where_two_zones_meet_on_a_key(cx: &mut TestAppContext) {
     let (mut stand, cx) = open_map(cx, LARGE, example::piano, 8);
-    let ink: gpui::Background = look::signal(true, 0xabc698).into();
-    let marks = |stand: &Stand, cx: &VisualTestContext| {
-        picture(stand, cx, 1)
-            .into_iter()
-            .filter(|shape| shape.1 == ink)
-            .collect::<Vec<_>>()
-    };
-    let first = marks(&stand, cx);
-    assert_eq!(first.len(), 4);
-    for shape in &first {
-        let points = drawing::places(shape);
-        let velocity = |y| (0.5 + (361. - f32::from(y)) * 127. / 264.).round() as u8;
-        let top = points
-            .iter()
-            .map(|at| at.y)
-            .reduce(|a, b| a.min(b))
-            .unwrap();
-        let foot = points
-            .iter()
-            .map(|at| at.y)
-            .reduce(|a, b| a.max(b))
-            .unwrap();
-        let mut gain = [top, foot].map(|y| layer_gain(velocity(y), (44, 87), [true; 2], 16.));
-        gain.sort_by(f64::total_cmp);
-        assert_eq!(
-            gain,
-            [0., 1.],
-            "the ends of the drawn line match the engine's gains"
-        );
-    }
+    assert_eq!(fade_lines(&stand, cx, 1).len(), 4);
     stand.change(cx, |data| data.zones[6].zone.velocities.1 -= 1);
-    assert_eq!(marks(&stand, cx).len(), 2);
+    assert_eq!(fade_lines(&stand, cx, 1).len(), 2);
     stand.change(cx, |data| {
         data.values.insert(LAYER_FADE, 0.);
     });
-    assert!(marks(&stand, cx).is_empty());
+    assert!(fade_lines(&stand, cx, 1).is_empty());
+}
+
+#[gpui::test]
+fn the_fades_end_where_the_sampler_renders_silence_and_full_gain(cx: &mut TestAppContext) {
+    const TONES: [f64; 2] = [400., 700.];
+    const BLOCK: usize = 480;
+    let (stand, cx) = open_map(
+        cx,
+        LARGE,
+        |data| {
+            example::kit(data);
+            data.zones.truncate(2);
+            data.values.extend([(LAYER_FADE, 16.), (VELOCITY, 0.)]);
+            for (i, zone) in data.zones.iter_mut().enumerate() {
+                let (samples, peaks) =
+                    example::sound(0.1, |t, _| 0.25 * (TAU * TONES[i] * t).sin());
+                zone.zone = Zone::new(FileHash([i as u8 + 1; 32]), samples.len() as u64 / 2);
+                zone.zone.keys = (60, 60);
+                zone.zone.velocities = [(1, 64), (65, 127)][i];
+                zone.samples = Some(samples);
+                zone.peaks = Some(peaks);
+            }
+        },
+        1,
+    );
+    let samples: Vec<_> = stand
+        .data
+        .zones
+        .iter()
+        .map(|view| {
+            (
+                Recording::new(view.id, view.zone),
+                view.samples.clone().unwrap(),
+            )
+        })
+        .collect();
+    let knobs: Vec<_> = stand
+        .data
+        .values
+        .iter()
+        .map(|(&id, &value)| (id, value))
+        .collect();
+    let render = |velocity: u8| {
+        let (mut sampler, _) =
+            moss_project_session::sampler::create(SAMPLE_RATE, &knobs, samples.clone());
+        let event = [NoteEvent {
+            offset: 0,
+            key: 60,
+            kind: NoteKind::On {
+                velocity: f32::from(velocity) / 127.,
+            },
+        }];
+        let mut transport = Transport {
+            playing: false,
+            bpm: 120.,
+            position_beats: 0.,
+            time_signature: (4, 4),
+            bar_start_beats: 0.,
+            bar: 0,
+            position_samples: 0,
+            continuous_samples: 0,
+            loop_beats: None,
+        };
+        let mut left = [0.; BLOCK];
+        for block in 0..4 {
+            left.fill(0.);
+            let events = if block == 0 { &event[..] } else { &[] };
+            sampler.process(
+                &transport,
+                events,
+                Instant::now(),
+                &mut left,
+                &mut [0.; BLOCK],
+            );
+            transport.position_samples += BLOCK as i64;
+        }
+        TONES.map(|hz| {
+            let (sin, cos) = left
+                .iter()
+                .enumerate()
+                .fold((0., 0.), |(sin, cos), (i, &x)| {
+                    let (s, c) = (TAU * hz * i as f64 / SAMPLE_RATE).sin_cos();
+                    (sin + f64::from(x) * s, cos + f64::from(x) * c)
+                });
+            2. * sin.hypot(cos) / BLOCK as f64
+        })
+    };
+    let reference = [render(1)[0], render(127)[1]];
+    assert!(reference.iter().all(|&gain| gain > 0.1));
+    let heard = |v| {
+        let [soft, hard] = render(v);
+        [soft / reference[0], hard / reference[1]]
+    };
+    let map = Map {
+        lowest: 36,
+        small: false,
+    };
+    let velocity = |y| (0.5 + (map.foot() - f32::from(y)) / map.step()).round() as u8;
+    for (layer, picture_at) in [(0, 1), (1, 0)] {
+        let lines: Vec<_> = fade_lines(&stand, cx, picture_at)
+            .iter()
+            .map(|shape| {
+                let mut ends: Vec<_> = drawing::places(shape)
+                    .into_iter()
+                    .map(|at| velocity(at.y))
+                    .collect();
+                ends.sort_unstable();
+                (*ends.first().unwrap(), *ends.last().unwrap())
+            })
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0], lines[1]);
+        let (low, high) = lines[0];
+        let [full, silent] = if layer == 0 { [low, high] } else { [high, low] };
+        assert!((heard(full)[layer] - 1.).abs() < 0.003, "{layer} at {full}");
+        assert!(heard(silent)[layer] < 0.003, "{layer} at {silent}");
+        let middle = heard(u8::midpoint(low, high)).map(|gain| gain * gain);
+        assert!(
+            middle.iter().all(|power| (power - 0.5).abs() < 0.04),
+            "{middle:?}"
+        );
+        assert!((middle.iter().sum::<f64>() - 1.).abs() < 0.003);
+        for just_inside in [low + 1, high - 1] {
+            let gain = heard(just_inside)[layer];
+            assert!(
+                gain > 0.01 && gain < 0.99,
+                "{layer} at {just_inside}: {gain}"
+            );
+        }
+    }
 }
 
 #[gpui::test]
@@ -503,6 +702,36 @@ fn the_keyboard_plays_the_key_and_velocity_under_the_pointer(cx: &mut TestAppCon
             [PanelEvent::Release(_, 38)]
         ));
     }
+}
+
+#[gpui::test]
+fn a_released_key_needs_a_new_press_to_play_again(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::piano, 8);
+    let b = place(cx, "mapping-keys").unwrap();
+    let key = |x| point(b.left() + px(x), b.bottom() - px(2.));
+    let (c, d) = (key(12.), key(36.));
+    let button = MouseButton::Left;
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(c, button, none);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Play(_, 36, _)]
+    ));
+    let panel = stand.panel(cx);
+    cx.update(|w, cx| panel.update(cx, |panel, cx| panel.search(w, cx)));
+    paint(cx);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Release(_, 36)]
+    ));
+    cx.simulate_mouse_move(d, button, none);
+    let_go(cx, d);
+    assert!(stand.told().is_empty());
+    cx.simulate_click(d, none);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Play(_, 38, _), PanelEvent::Release(_, 38)]
+    ));
 }
 
 #[gpui::test]

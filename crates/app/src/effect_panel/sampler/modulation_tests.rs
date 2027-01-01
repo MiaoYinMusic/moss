@@ -221,6 +221,39 @@ fn delete_ends_a_route(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_matrix_reads_its_values_without_losing_the_phase(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.show(cx, MOD);
+    for (id, before, text, after) in [
+        (7000, -10., "±7 st", -7.),
+        (7000, -10., "7 st", -7.),
+        (7000, -10., "7", -7.),
+        (7000, 10., "-7", -7.),
+        (7000, 10., "−7 st", -7.),
+        (7000, -10., "+7", 7.),
+        (7012, 10., "−7 dB", 7.),
+        (7012, -10., "−7", -7.),
+        (7012, -10., "+7", 7.),
+        (7023, -10., "±7 %", -7.),
+        (7031, -10., "7 st", 7.),
+        (7031, 10., "−7 st", -7.),
+        (7040, 10., "-999 st", -12.),
+        (KEY_TRACK, 10., "75 %", 75.),
+    ] {
+        stand.set(cx, &[(id, before)]);
+        focus(&stand, id, cx);
+        cx.simulate_keystrokes("enter");
+        paint(cx);
+        assert!(place(cx, "text-field").is_some());
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+        paint(cx);
+        assert_eq!(stand.panel_value(id, cx), after, "{id} · {text}");
+        assert!(place(cx, "text-field").is_none());
+    }
+}
+
+#[gpui::test]
 fn key_track_is_one_number_in_two_places(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
     stand.set(cx, &[(FILTER, 0.), (KEY_TRACK, 35.)]);

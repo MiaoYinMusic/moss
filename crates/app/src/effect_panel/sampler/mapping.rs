@@ -165,6 +165,10 @@ impl Map {
         if self.small { 87. } else { 97. }
     }
 
+    fn line_top(self) -> f32 {
+        if self.small { 53. } else { 57. }
+    }
+
     fn foot(self) -> f32 {
         if self.small { 238. } else { 361. }
     }
@@ -296,7 +300,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         cursor: None,
         play: sounding(cx),
     };
-    let keyboard = parts::placed(map.keyboard()).child(keys.sliding(wide));
+    let keyboard = parts::placed(map.keyboard()).child(keys.sliding(wide, cx));
     let wheel = cx.listener(move |panel, event: &ScrollEvent, _, cx| {
         let delta = event.delta.pixel_delta(px(20.));
         let by = if delta.x == px(0.) && event.modifiers.shift {
@@ -326,16 +330,20 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         }
     });
     let all = places(map, &panel.data, now.as_ref());
-    let stage = parts::placed((0., 0., layout.width, layout.height)).on_scroll(wheel);
-    let top = if map.small { 53. } else { 57. };
-    let tools = zone::tools(panel, top, cx);
+    let stage = parts::placed((0., 0., layout.width, layout.height))
+        .on_scroll(wheel)
+        .when(!panel.is_browsing(), |stage| {
+            let fade = look::narrow_datum(panel.parameters.read(cx), LAYER_FADE);
+            stage.child(
+                parts::placed((FADE_LEFT, map.line_top(), 100., 24.))
+                    .debug_selector(|| "mapping-layer-fade".into())
+                    .child(fade),
+            )
+        })
+        .child(zone::tools(panel, map.line_top(), cx));
     let Some(now) = &now else {
-        return stage.child(tools).child(keyboard);
+        return stage.child(keyboard);
     };
-    let params = panel.parameters.read(cx);
-    let fade = parts::placed((FADE_LEFT, top, 100., 24.))
-        .debug_selector(|| "mapping-layer-fade".into())
-        .child(look::narrow_datum(params, LAYER_FADE));
     let (x, y, w, h) = map.field();
     let field = parts::placed((x, y, w.min(right - x), h)).id(FIELD);
     let field = zone_stop(panel, field, now, cx)
@@ -349,12 +357,9 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
                 .copied()
                 .filter_map(|zone| zone_body(cx, map, zone, right)),
         );
-    let stage = stage
-        .when(!panel.is_browsing(), |stage| stage.child(fade))
-        .child(tools)
-        .child(field);
     let chosen = all.iter().find(|zone| zone.chosen).copied();
     stage
+        .child(field)
         .child(keyboard)
         .children(arrows(panel, map, right, cx))
         .child(grips(panel.numbers(cx), map, chosen, now, right, layout))

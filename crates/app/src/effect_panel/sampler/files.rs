@@ -15,6 +15,15 @@ const BESIDE_PRESETS: f32 = 446.;
 /// The ground of the stage over the wave, of which one sees a quarter then.
 const COVER: u32 = 0x131615bf;
 
+pub(super) fn problem(state: FileState) -> Option<&'static str> {
+    match state {
+        FileState::Missing => Some(t!("Waiting for sample")),
+        FileState::Damaged => Some(t!("This file cannot be read")),
+        FileState::Unsupported(why) => Some(words::text("", why)),
+        _ => None,
+    }
+}
+
 pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let rows = Rows::of(layout);
     let right = if panel.is_browsing() {
@@ -67,12 +76,12 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
     let (says, words) = match view.state {
         FileState::Missing => {
             let says = missing();
-            (says.into(), vec![strong(says), small(name.clone())])
+            (says.clone(), vec![strong(says), small(name.clone())])
         }
         // The file can be fine, and another one would not be read either.
-        FileState::Unsupported(why) => unreadable(unsupported(why), name),
+        FileState::Unsupported(why) => unreadable(words::text("", why), name),
         FileState::Damaged => {
-            let (says, mut words) = unreadable(damaged(), name);
+            let (says, mut words) = unreadable(t!("This file cannot be read"), name);
             words.push(div().flex_none().child(replace(panel, view.id, cx)));
             (says, words)
         }
@@ -93,16 +102,9 @@ pub(super) fn waiting(view: &ZoneView) -> (String, f32) {
     }
 }
 
-pub(super) fn missing() -> &'static str {
-    t!("Waiting for sample · This zone is silent")
-}
-
-pub(super) fn damaged() -> &'static str {
-    t!("This file cannot be read")
-}
-
-pub(super) fn unsupported(why: &'static str) -> &'static str {
-    words::text("", why)
+pub(super) fn missing() -> String {
+    let reason = t!("Waiting for sample");
+    t!("{reason} · This zone is silent", reason)
 }
 
 pub(super) fn replace(panel: &Panel, id: ZoneId, cx: &Context<Panel>) -> gpui::Stateful<Div> {

@@ -181,6 +181,22 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ),
     ("effect-sampler-mapping-kit", MAP_KIT),
     (
+        "effect-sampler-mapping-broken",
+        on_the_map(|panels, mut data, cx| {
+            example::kit(&mut data);
+            broken(&mut data, 6, 10);
+            show(panels, data, "Whole Hits", example::mapped(7), cx);
+        }),
+    ),
+    (
+        "effect-sampler-mapping-broken-piano",
+        on_the_map(|panels, mut data, cx| {
+            example::piano(&mut data);
+            broken(&mut data, 7, 9);
+            show(panels, data, "Velocity Piano", example::mapped(8), cx);
+        }),
+    ),
+    (
         "effect-sampler-small-mapping-kit",
         FamilyCapture {
             layout: LOW_PAGE,
@@ -687,6 +703,13 @@ fn pull_the_loop(panels: &Entity<Panels>, is_done: bool, w: &mut Window, cx: &mu
 fn map_piano(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     example::piano(&mut data);
     show(panels, data, "Velocity Piano", example::mapped(8), cx);
+}
+
+fn broken(data: &mut PanelData, damaged: usize, missing: usize) {
+    for (index, state) in [(damaged, FileState::Damaged), (missing, FileState::Missing)] {
+        let zone = &mut data.zones[index];
+        (zone.samples, zone.peaks, zone.state) = (None, None, state);
+    }
 }
 
 /// The right side moves towards the root, and the hand stays for the picture.

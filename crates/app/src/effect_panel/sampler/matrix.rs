@@ -10,6 +10,7 @@ use gpui::{FontWeight, Hsla, Modifiers};
 use moss_project_session::sampler::{View, level_from, source_range};
 use parts::look::{DIM, INK, VIOLET, signal};
 use pull::Pull;
+use std::rc::Rc;
 use widgets::parameters::{Press, centered};
 
 const SOURCES: usize = 8;
@@ -123,14 +124,33 @@ fn full_name(source: usize, target: usize) -> String {
 
 pub(super) fn notes(shown: &Shown, notes: &mut BTreeMap<u16, Note>) {
     for cell in cells(LOW_PAGE, false) {
-        if cell.id != KEY_TRACK {
-            notes.entry(cell.id).or_default().says = Some(amount_text(
-                cell.source,
-                cell.target,
-                shown.values[&cell.id],
-            ));
+        let Cell {
+            id, source, target, ..
+        } = cell;
+        let amount = shown.values[&id];
+        let note = notes.entry(id).or_default();
+        if id != KEY_TRACK {
+            note.says = Some(amount_text(source, target, amount));
         }
+        let negative = amount < 0.;
+        note.typed = Some(Rc::new(move |text| read_amount(cell, negative, text)));
     }
+}
+
+fn read_amount(cell: Cell, negative: bool, text: &str) -> Option<f64> {
+    let p = parameter(cell.id);
+    if cell.source > RANDOM {
+        return p.parse(text);
+    }
+    let text = text.trim();
+    let sign = match text.chars().next() {
+        Some('+') => 1.,
+        Some('-' | '−') if cell.target != LEVEL => -1.,
+        _ if negative => -1.,
+        _ => 1.,
+    };
+    let text = text.strip_prefix('±').unwrap_or(text);
+    Some(p.clamp(p.parse_unclamped(text)?.abs() * sign))
 }
 
 /// Where a source holds its target now, if the sound says that and can move there.

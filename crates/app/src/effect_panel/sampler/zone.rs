@@ -206,9 +206,10 @@ fn wave_button(panel: &Panel, open: &ZoneView, cx: &Context<Panel>) -> Div {
     let damaged = open.state == FileState::Damaged;
     let button_wide = if damaged { wide - 173. } else { wide };
     let status = waiting.then(|| match open.state {
-        FileState::Missing => files::missing().into(),
-        FileState::Unsupported(why) => files::unsupported(why).into(),
-        FileState::Damaged => files::damaged().into(),
+        FileState::Missing => files::missing(),
+        FileState::Unsupported(_) | FileState::Damaged => {
+            files::problem(open.state).unwrap_or_default().into()
+        }
         _ => {
             let (says, part) = files::waiting(open);
             format!("{says} · {:.0} %", part.clamp(0., 1.) * 100.)

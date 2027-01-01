@@ -359,11 +359,11 @@ struct Finger {
 }
 
 #[derive(IntoElement)]
-struct Sliding(Touch, f32);
+struct Sliding(Touch, f32, gpui::WeakEntity<Panel>);
 
 impl RenderOnce for Sliding {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        self.0.element(Some(self.1), w, cx)
+        self.0.element(Some((self.1, self.2)), w, cx)
     }
 }
 
@@ -375,11 +375,16 @@ impl RenderOnce for Touch {
 
 impl Touch {
     /// A piano that can be played by moving a finger from one key to the next.
-    pub fn sliding(self, wide: f32) -> impl IntoElement {
-        Sliding(self, wide)
+    pub fn sliding(self, wide: f32, cx: &Context<Panel>) -> impl IntoElement + use<> {
+        Sliding(self, wide, cx.weak_entity())
     }
 
-    fn element(self, sliding: Option<f32>, w: &mut Window, cx: &mut App) -> Stateful<Div> {
+    fn element(
+        self,
+        sliding: Option<(f32, gpui::WeakEntity<Panel>)>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         let Self { id, keys, play, .. } = self;
         let last = play.clone();
         let finger = w.use_keyed_state(id, cx, move |_, cx| {
@@ -395,10 +400,11 @@ impl Touch {
         let edges = [(finger.read(cx).over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
         let seen = place.clone();
+        let wide = sliding.as_ref().map(|(wide, _)| *wide);
         // As the keyboard below is drawn for this display.
         let key_at = move |at: Pos, w: &Window| {
             let b = seen.get();
-            if sliding.is_some_and(|wide| at.x >= b.left() + px(wide)) {
+            if wide.is_some_and(|wide| at.x >= b.left() + px(wide)) {
                 return None;
             }
             made_for(w.scale_factor(), || keys.at(b, at))
@@ -420,6 +426,12 @@ impl Touch {
             let Some(down) = hand.read(cx).down else {
                 return;
             };
+            if let Some((_, owner)) = &sliding
+                && owner.upgrade().and_then(|panel| panel.read(cx).sounding) != Some(down)
+            {
+                hand.update(cx, |finger, _| finger.down = None);
+                return;
+            }
             if let Some(at) = at {
                 if sliding.is_some()
                     && let Some((key, depth)) = next_at(at, w)
