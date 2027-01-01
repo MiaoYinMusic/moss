@@ -5,7 +5,7 @@ use crate::effect_panel::tests::name_in_focus;
 use family::tests::Whole;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use midi::bench::held;
-use moss_project_model::{DrawnSteps, TICKS_PER_WHOLE};
+use moss_project_model::{DrawnSteps, TICKS_PER_WHOLE, UndoScope};
 use pattern::{between, column_at, value_at};
 
 type Hands<'a> = midi::desk::Hands<'a, Arpeggio>;
@@ -109,7 +109,7 @@ fn a_fast_stroke_leaves_no_step_out(cx: &mut TestAppContext) {
         chain.plays(&[held(60, 0., 8.), held(64, 0., 8.)], 2 * TICKS_PER_WHOLE)
     };
     let drawn = notes(&hands);
-    hands.undo();
+    hands.undo(UndoScope::Edits);
     assert_ne!(notes(&hands), drawn);
     let steps = DrawnSteps {
         slot: hands.slot,
@@ -162,7 +162,7 @@ fn a_stroke_is_one_step_and_escape_none(cx: &mut TestAppContext) {
     }
     assert_eq!(hands.lane(VELOCITY, 8), [100, 100, 30, 45, 60, 47, 33, 20]);
     assert_eq!(hands.history(), before + 1);
-    hands.undo();
+    hands.undo(UndoScope::Edits);
     assert_eq!(hands.lane(VELOCITY, 16), [100; 16]);
 }
 
@@ -189,12 +189,12 @@ fn the_first_cell_decides_for_the_whole_wipe(cx: &mut TestAppContext) {
     hands.move_to(last);
     hands.up(last);
     assert_eq!(hands.kinds(8), ".....xxx");
-    hands.undo();
+    hands.undo(UndoScope::Edits);
     hands.down(second, Modifiers::none());
     hands.move_to(last);
     hands.up(last);
     assert_eq!(hands.kinds(8), "xxxxxxxx");
-    hands.undo();
+    hands.undo(UndoScope::Edits);
     // A click alone.
     hands.down(second, Modifiers::none());
     hands.up(second);
@@ -328,7 +328,7 @@ fn the_keys_change_one_step_after_the_other(cx: &mut TestAppContext) {
     assert_eq!(hands.history(), before + 4, "each press is one step");
     hands.press("delete");
     assert_eq!(hands.lane(VELOCITY, 4), [100, 102, 90, 100]);
-    hands.undo();
+    hands.undo(UndoScope::Edits);
     assert_eq!(hands.lane(VELOCITY, 4), [99, 102, 90, 100]);
 
     // Return takes a number, and says no to what is none.

@@ -6,7 +6,7 @@ use crate::effect_panel::tests::name_in_focus;
 use family::tests::Whole;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use midi::bench::held;
-use moss_project_model::{MidiChain, SlotId};
+use moss_project_model::{MidiChain, SlotId, UndoScope};
 use parts::notes::Look;
 use pictures::{marks_above, marks_below};
 
@@ -118,7 +118,7 @@ fn a_field_a_grip_and_an_agent_write_the_same(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &[]);
     hands.click_below(70);
     let clicked = hands.own(|own| own.stroke.clone());
-    hands.undo();
+    hands.undo(UndoScope::Everything);
     let slot = hands.slot;
     hands
         .desk
@@ -193,7 +193,7 @@ fn a_chord_for_a_key_is_one_step(cx: &mut TestAppContext) {
         assert_eq!(hands.lit(), sounds);
         assert_eq!(hands.sounds(62), sounds);
     }
-    hands.undo();
+    hands.undo(UndoScope::Edits);
     assert_eq!(hands.of_key(62), [62, 69, 72]);
     assert_eq!(hands.voices(), [0., 4., 7., OFF, OFF, OFF]);
 }
@@ -207,7 +207,7 @@ fn a_factory_preset_leaves_the_chords_of_the_keys(cx: &mut TestAppContext) {
         .position(|preset| preset.name == "Slow Harp");
     let slot = hands.slot;
     hands.desk.rig.load_preset(slot, harp.unwrap()).unwrap();
-    hands.settle();
+    hands.read_song();
     assert_eq!(hands.of_key(62), [62, 65, 69]);
     assert_eq!(hands.voices(), [0., 4., 7., 11., 14., 19.]);
     let hint = |hands: &Hands| hands.with_shown(|_, shown| has_the_voices_of_its_preset(shown));
@@ -224,11 +224,11 @@ fn the_two_grips_turn_strum_and_velocity_tilt(cx: &mut TestAppContext) {
         let place = |hands: &mut Hands| hands.cx.debug_bounds(name).expect(name).center();
         let from = place(&mut hands);
         let to = from + point(px(by.0), px(by.1));
-        let old = Numbers(&hands.fields()).get(id);
+        let seen = |hands: &Hands| hands.with_shown(|_, shown| Numbers(shown.values).get(id));
+        let old = seen(&hands);
         hands.down(from, Modifiers::none());
         hands.move_to(to);
-        let fields = hands.fields();
-        let new = Numbers(&fields).get(id);
+        let new = seen(&hands);
         assert_ne!(new, old, "{name}");
         let now = place(&mut hands);
         let (off, free) = match name {
@@ -318,6 +318,8 @@ fn one_builds_a_chord_with_the_keys_alone(cx: &mut TestAppContext) {
     tab_to("Output, D3", cx);
     assert_eq!(name_in_focus(cx), "Output, D3, sounds, Voice 1");
     cx.simulate_keystrokes("up enter");
+    // The second one brings the answer of the player.
+    frame(cx);
     frame(cx);
     let voices = |cx: &VisualTestContext| {
         let fields = fields(cx, whole.slot);

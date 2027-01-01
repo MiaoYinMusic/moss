@@ -62,9 +62,12 @@ impl<'a, A: Alive> Desk<'a, A> {
 
     /// A second later, when all that glides has arrived.
     pub fn rest(&mut self) {
-        let clock = self.cx.executor();
-        clock.advance_clock(std::time::Duration::from_secs(1));
-        self.paint();
+        for _ in 0..3 {
+            let clock = self.cx.executor();
+            clock.advance_clock(std::time::Duration::from_secs(1));
+            self.cx.update(|w, cx| w.simulate_next_frame(cx));
+            self.paint();
+        }
     }
 
     pub fn set(&mut self, own: &[(u16, f64)]) {
@@ -129,6 +132,8 @@ impl<'a, A: Alive> Hands<'a, A> {
         let slot = slot.unwrap();
         prepare(&mut desk, slot);
         desk.open(slot, family, cx);
+        // As in Moss, the first picture already shows what is heard.
+        cx.update(|cx| desk.effects.frame(&desk.rig, cx));
         let panels = desk.effects.panels.clone();
         let (_, cx) = cx.add_window_view(|w, _| {
             w.activate_window();
@@ -161,6 +166,13 @@ impl<'a, A: Alive> Hands<'a, A> {
             w.refresh();
             w.draw(cx).clear(cx);
         });
+    }
+
+    /// The song has changed without this window.
+    pub fn read_song(&mut self) {
+        let data = crate::presenters::effects::panel(&self.desk.rig, self.slot);
+        (self.cx).update(|_, cx| self.desk.effects.answered(data, cx));
+        self.settle();
     }
 
     /// This place of the frames of the layout, in the window.
@@ -200,8 +212,9 @@ impl<'a, A: Alive> Hands<'a, A> {
         self.desk.rig.editor().history_len()
     }
 
-    pub fn undo(&mut self) {
-        self.desk.rig.undo(UndoScope::Everything).unwrap();
+    /// What Cmd-Z does, or what the History window does: that one takes single knobs back, too.
+    pub fn undo(&mut self, scope: UndoScope) {
+        self.desk.rig.undo(scope).unwrap();
         self.settle();
     }
 

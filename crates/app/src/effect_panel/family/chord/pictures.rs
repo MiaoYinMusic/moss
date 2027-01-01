@@ -104,7 +104,7 @@ impl Plot {
         let numbers = Numbers(shown.heard);
         let ms = 60_000. / (shown.song.bpm.max(1.) * TICKS_PER_QUARTER as f64);
         Self {
-            stroke: own.stroke.clone(),
+            stroke: own.now(numbers).into_owned(),
             per_tick: PLOT.2 * ms as f32 / shown.scale(TIME),
             is_down: numbers.get(DIRECTION) == HIGH_TO_LOW,
             tilt: numbers.get(TILT) as f32,
@@ -481,7 +481,7 @@ pub(super) fn names_on_keys(own: &Chords, shown: &Shown) -> Vec<(Frame, Div)> {
         let is_same = is_left(other) == left && !(keys.from..=last).contains(&other);
         // Both stand on this side: the lower one before the higher one.
         let inner = if is_same && left != is_low { 52. } else { 0. };
-        let name = crate::piano_roll::key_name(key);
+        let name = key_name(key);
         let (x, says) = match left {
             true => (ABOVE.0 + inner, format!("← {name}")),
             false => (KEYS_RIGHT - 49. - inner, format!("{name} →")),
@@ -517,19 +517,18 @@ pub(super) fn names_in_plot(own: &Chords, shown: &Shown) -> Vec<(Frame, Div)> {
             .child(says)
     };
     let (left, _, wide, _) = PLOT;
-    if own.stroke.tones.is_empty() {
-        let none = text(t!("No Voices").into()).justify_center();
-        let none = none.text_color(rgb(DIM));
-        return vec![((left, ONE_ROW - 8., wide, 16.), none)];
-    }
     let tones = own.stroke.tones.iter().enumerate();
     let mut names: Vec<_> = tones
         .map(|(n, tone)| {
-            let name = text(crate::piano_roll::key_name(tone.key)).justify_end();
+            let name = text(key_name(tone.key)).justify_end();
             let at = (left - 38., plot.y(n) - 8., 30., 16.);
             (at, name.text_color(rgb(INK)))
         })
         .collect();
+    if names.is_empty() {
+        let none = text(t!("No Voices").into()).justify_center();
+        names.push(((left, ONE_ROW - 8., wide, 16.), none.text_color(rgb(DIM))));
+    }
     let span = f64::from(shown.scale(TIME));
     names.extend([0., 0.5, 1.].map(|part| {
         let time = (span * part).round();

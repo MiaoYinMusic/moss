@@ -12,13 +12,16 @@ use midi::says_keys;
 use moss_effects::{Kind, Parameter, Unit};
 use moss_project_model::{MidiEffect, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, chord_start};
 use own::{Own, Turned};
-use parts::notes::{Keys, Touch, example_key, range_card, range_grips, range_picture, ticks_note};
+use parts::notes::{
+    Keys, Touch, example_key, key_name, range_card, range_grips, range_picture, ticks_note,
+};
 use parts::strikes::{Down, State, Strikes};
 use parts::tags::{self, Side, names};
 use parts::{Frame, placed};
 use pictures::{ABOVE, BELOW};
 use pull::Pull;
 use sketch::{Ink, Sketch};
+use std::borrow::Cow;
 use std::rc::Rc;
 use stroke::{Numbers, Refused, Stroke, click, moved};
 
@@ -35,7 +38,7 @@ mod tests;
 
 const MODE: u16 = 3010;
 const VOICES: [u16; 6] = [3011, 3012, 3013, 3014, 3015, 3016];
-const STRUM: u16 = 4256;
+pub(super) const STRUM: u16 = 4256;
 const DIRECTION: u16 = 4257;
 const TILT: u16 = 4258;
 const VOICING: u16 = 4259;
@@ -178,6 +181,16 @@ impl Chords {
             (State::Playing, Some(key)) => (key, State::Playing),
             (State::LastPlayed, Some(key)) if !self.is_chosen => (key, State::LastPlayed),
             _ => (opened, State::Example),
+        }
+    }
+
+    /// What the open key plays with these numbers. A hand is ahead of the last news by a picture.
+    fn now(&self, numbers: Numbers) -> Cow<'_, Stroke> {
+        match &self.of {
+            Some((_, heard)) if heard != numbers.0 => {
+                Cow::Owned(Stroke::of(numbers, self.stroke.key))
+            }
+            _ => Cow::Borrowed(&self.stroke),
         }
     }
 
@@ -331,7 +344,7 @@ impl Chords {
         let is_empty = numbers.voices(key).iter().all(Option::is_none);
         match (numbers.is_per_key(), is_empty) {
             (true, true) => {
-                let key = crate::piano_roll::key_name(key);
+                let key = key_name(key);
                 Some(t!("No chord on {key}, it is silent", key))
             }
             (true, false) => None,
@@ -350,7 +363,8 @@ impl Chords {
         let ends = self.stroke.tones.iter();
         let ends = ends.map(|tone| pictures::middle(self.keys(), tone.key));
         let (least, most) = ends.fold((key, key), |(least, most), x| (least.min(x), most.max(x)));
-        let is_right = least - left < left + wide - most;
+        let has_lines = !self.stroke.tones.is_empty();
+        let is_right = has_lines && least - left < left + wide - most;
         let word = div()
             .px(px(5.))
             .rounded(px(3.))
@@ -435,7 +449,7 @@ fn interval(semitones: f64) -> String {
         0. => "0".into(),
         _ => format!("{semitones:+}").replace('-', "−"),
     };
-    t!("{value} st", value)
+    format!("{value} {}", t!("st" as short))
 }
 
 fn read_interval(text: &str) -> Option<f64> {
@@ -502,8 +516,8 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
     let is_per_key = params.value(MODE) == 1.;
     let voice = |n: usize| {
         let field = match is_per_key {
-            true => look::datum(panel.numbers(cx), OF_KEY[n]),
-            false => look::datum(params, VOICES[n]),
+            true => look::narrow_datum(panel.numbers(cx), OF_KEY[n]),
+            false => look::narrow_datum(params, VOICES[n]),
         };
         placed((24. + 92.5 * n as f32, 302., 88.5, 24.)).child(field)
     };
@@ -586,7 +600,7 @@ fn subject(panel: &Panel, cx: &App) -> u8 {
 
 fn above(panel: &Panel, cx: &Context<Panel>) -> Div {
     let key = subject(panel, cx);
-    let name = [t!("Input"), &crate::piano_roll::key_name(key)].join(t!(", " as list));
+    let name = [t!("Input"), &key_name(key)].join(t!(", " as list));
     let touch = Touch {
         id: "touch-above",
         keys: panel.own::<Chords>(cx).keys(),
@@ -646,15 +660,15 @@ fn cursor(panel: &Panel, cx: &App) -> u8 {
 fn below(panel: &Panel, cx: &Context<Panel>) -> Div {
     let own = panel.own::<Chords>(cx);
     let at = cursor(panel, cx);
-    let voice = with_heard(panel, cx, |numbers| {
-        let change = click(numbers, &own.stroke, at).ok().flatten();
-        change
-            .filter(|(_, to)| to.is_none())
-            .map(|(voice, _)| voice)
+    let (voice, sounds) = with_heard(panel, cx, |numbers| {
+        let stroke = own.now(numbers);
+        let change = click(numbers, &stroke, at).ok().flatten();
+        let goes = change.filter(|(_, to)| to.is_none());
+        (goes.map(|(voice, _)| voice), stroke.has(at))
     });
     let voice = voice.map(|n| crate::widgets::parameters::name_of(&OF_KEYS[n]).to_owned());
-    let sounds = own.stroke.has(at).then(|| t!("sounds").to_owned());
-    let name = [t!("Output").to_owned(), crate::piano_roll::key_name(at)];
+    let sounds = sounds.then(|| t!("sounds").to_owned());
+    let name = [t!("Output").to_owned(), key_name(at)];
     let name: Vec<_> = name.into_iter().chain(sounds).chain(voice).collect();
     let touch = Touch {
         id: "touch-below",
@@ -702,7 +716,8 @@ fn type_below(panel: &mut Panel, e: &KeyDownEvent, cx: &mut Context<Panel>) {
     let deletes = is_plain && matches!(e.keystroke.key.as_str(), "backspace" | "delete");
     match Press::of(e, cx) {
         _ if deletes => {
-            if panel.own::<Chords>(cx).stroke.has(at) {
+            let own = panel.own::<Chords>(cx);
+            if with_heard(panel, cx, |numbers| own.now(numbers).has(at)) {
                 press_below(panel, at, cx);
             }
         }

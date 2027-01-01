@@ -246,3 +246,54 @@ fn only_what_has_changed_is_drawn_again(cx: &mut TestAppContext) {
     let changed: Vec<_> = (0..8).filter(|n| before[*n] != after[*n]).collect();
     assert_eq!(changed, [5], "{before:?} {after:?}");
 }
+
+/// On a display with one pixel for a point a line of less than that can fall between two.
+#[gpui::test]
+fn with_one_pixel_for_a_point_nothing_is_lost(cx: &mut TestAppContext) {
+    static ANNA: Family = Family {
+        notes: |shown| {
+            let mut notes = notes(shown);
+            for id in [STRUM, TILT].into_iter().chain(RANGE) {
+                notes.entry(id).or_default().hand = Some("Anna".into());
+            }
+            notes
+        },
+        ..CHORD
+    };
+    let mut own = two_keys();
+    // The softest notes have the thinnest bars.
+    own.extend([
+        (STRUM, 300.),
+        (TILT, -100.),
+        (RANGE[0], 40.),
+        (RANGE[1], 80.),
+    ]);
+    let mut desk = Desk::open(cx, (MidiEffect::Chord, &ANNA), &own);
+    let window = desk.cx.update(|w, _| w.window_handle());
+    desk.cx.simulate_window_scale_factor_change(window, 1.);
+    desk.bench.notes = vec![held(60, 0., 4.)];
+    desk.play_to(1.);
+    desk.rest();
+    assert_eq!(desk.cx.update(|w, _| w.scale_factor()), 1.);
+    desk.cx.read(|cx| {
+        let panel = desk.panel.read(cx);
+        let (_, live) = panel.family.as_ref().unwrap();
+        let live = live.read(cx);
+        let pictures = pictures::all(panel.own(cx), &live.shown());
+        for (n, picture) in pictures.iter().enumerate() {
+            let shapes = (picture.draw)(live.kept.bounds(n).unwrap());
+            assert!(!shapes.is_empty(), "{n}");
+            for (path, _) in &shapes {
+                let size = path.bounds.size;
+                assert!(
+                    size.width >= px(1.) && size.height >= px(1.),
+                    "{n}: {size:?}"
+                );
+            }
+        }
+    });
+    for grip in ["strum", "tilt", "line-grip-4261", "line-grip-4262"] {
+        let size = desk.cx.debug_bounds(grip).expect(grip).size;
+        assert!(size.width >= px(1.) && size.height >= px(1.), "{grip}");
+    }
+}
