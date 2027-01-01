@@ -6,6 +6,8 @@ use super::*;
 use live::{Alive, Shown};
 
 pub(super) mod delay;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod eq;
 pub(super) mod gesture;
 pub(super) mod live;
 pub(super) mod own;
@@ -114,7 +116,6 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const PLAIN: Self = Self::new(820., [292., 124., 0.], BrowserAt::Below);
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]

@@ -93,6 +93,9 @@ msgctxt "attack"
 msgid "A"
 msgstr "起音"
 
+msgid "A 6 dB/oct cut has no Q"
+msgstr "斜率为 6 dB/oct 的截频没有 Q"
+
 msgid "A change of somebody else is damaged, so this copy gets nothing more from the others. Whoever has the complete project can choose Save As, and share the new copy."
 msgstr "其他人的一项更改已损坏，所以这个副本不会再收到其他人的内容。请让有完整项目的人选取“保存为…”，然后共享新的副本。"
 
@@ -158,6 +161,9 @@ msgstr "每个音从新的位置开始"
 msgid "A new, sparse rhythm from a full one"
 msgstr "从密集的节奏里得到稀疏的新节奏"
 
+msgid "A notch has no Gain"
+msgstr "陷波没有增益"
+
 msgid "A plain start for a pattern of your own"
 msgstr "从这里画自己的音型"
 
@@ -220,6 +226,9 @@ msgstr "现在有一个子轨道把声音送到堆栈之外。请检查路由，
 
 msgid "A tail that climbs in octaves"
 msgstr "一个八度一个八度往上升的尾音"
+
+msgid "A tilt has no Q"
+msgstr "倾斜没有 Q"
 
 msgid "A track has room for 8 effects. Remove one, or use another track."
 msgstr "一个轨道最多放 8 个效果。请移除一个，或使用其他轨道。"
@@ -338,6 +347,9 @@ msgstr "已添加 {address}。要共享项目，请在项目窗口中点按“�
 
 msgid "Added {address}. To use it, choose it above."
 msgstr "已添加 {address}。要使用它，请在上方选取。"
+
+msgid "After"
+msgstr "处理后"
 
 msgid "After installing a plug-in, scan for new plug-ins."
 msgstr "安装插件后，请扫描新插件。"
@@ -679,6 +691,9 @@ msgstr "带通 12"
 msgid "Band Pass 24"
 msgstr "带通 24"
 
+msgid "Band {n}"
+msgstr "频段 {n}"
+
 msgid "Bar"
 msgstr "小节"
 
@@ -772,6 +787,12 @@ msgstr "每小节的拍数和一拍的音符时值：7/8"
 
 msgid "Beats per minute, from 20 to 400"
 msgstr "每分钟的拍数，从 20 到 400"
+
+msgid "Before"
+msgstr "处理前"
+
+msgid "Before and After"
+msgstr "处理前后"
 
 msgid "Bell"
 msgstr "钟形"
@@ -2427,6 +2448,9 @@ msgstr "旧唱片箱"
 
 msgid "Dynamics"
 msgstr "动态"
+
+msgid "Dynamics work with bells and shelves"
+msgstr "动态适用于钟形和搁架"
 
 msgid "EQ"
 msgstr "均衡器"
@@ -6347,6 +6371,9 @@ msgstr "推子后"
 msgid "Post Pan"
 msgstr "后声像"
 
+msgid "Power for {band}"
+msgstr "{band} 开关"
+
 msgid "Pre Fader"
 msgstr "推子前"
 
@@ -7169,6 +7196,10 @@ msgctxt "amount"
 msgid "Scale"
 msgstr "缩放"
 
+msgctxt "eq"
+msgid "Scale"
+msgstr "刻度"
+
 msgid "Scale Quantize"
 msgstr "音阶量化"
 
@@ -7402,6 +7433,12 @@ msgstr "设置服务器…"
 
 msgid "Set Vibrato to 0"
 msgstr "将颤音设定为 0"
+
+msgid "Set a Range to use Side Chain"
+msgstr "设置范围后即可使用侧链"
+
+msgid "Set from Sound"
+msgstr "根据声音设定"
 
 msgid "Set to Original Pitch"
 msgstr "设定为原始音高"
@@ -10651,6 +10688,9 @@ msgstr "载入时崩溃（{how}）"
 msgid "cut inside a note, away from its edges"
 msgstr "请在音符内部拆分，不要太靠近边缘"
 
+msgid "dB/oct"
+msgstr "dB/oct"
+
 msgctxt "why"
 msgid "damaged message"
 msgstr "消息已损坏"
@@ -11656,6 +11696,9 @@ msgctxt "who"
 msgid "{agent}, for {who},"
 msgstr "{who} 的 {agent}"
 
+msgid "{band}, {kind}"
+msgstr "{band}，{kind}"
+
 msgid "{bpm} BPM   at  {position}"
 msgstr "{bpm} BPM  ·  位于  {position}"
 
@@ -12141,6 +12184,9 @@ msgstr "{why}请再试一次。如果还不行，请将这个插件旁通。"
 
 msgid "{why}. Try again, or choose the plug-in again to start without them."
 msgstr "{why}。请再试一次，或重新选取这个插件，不用这些设置启动。"
+
+msgid "±{db} dB"
+msgstr "±{db} dB"
 
 msgctxt "quoted"
 msgid "‘{name}’"

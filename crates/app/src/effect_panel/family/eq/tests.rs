@@ -1,0 +1,693 @@
+//! The EQ's fixed controls and the sound that reaches its window.
+
+use super::live::Heard;
+use super::*;
+use crate::effect_panel::dynamics::bench::Bench;
+use crate::effect_panel::family::ask_tests::Desk;
+use crate::effect_panel::family::example::tests::open_example;
+use crate::effect_panel::tests::{click, double};
+use crate::presenters::effects::{self, Effects};
+use gpui::{TestAppContext, VisualTestContext};
+use homes::Look;
+use moss_project_model::UndoScope;
+use std::cell::RefCell;
+use std::f32::consts::TAU;
+use std::time::{Duration, Instant};
+
+const DEVICE: Face = Face::Fx(Effect::Eq);
+const SLOT: u128 = 7;
+const BAND: EqBand = EqBand::of(5);
+
+static BELLS: [(u16, f64); 8] = kinds(0.);
+static CUTS: [(u16, f64); 8] = kinds(3.);
+
+const fn kinds(kind: f64) -> [(u16, f64); 8] {
+    let mut values = [(0, 0.); 8];
+    let mut i = 0;
+    while i < BANDS.len() {
+        values[i] = (BANDS[i].kind, kind);
+        i += 1;
+    }
+    values
+}
+
+fn looks() -> Vec<Look> {
+    [&BELLS[..], &CUTS[..]]
+        .into_iter()
+        .flat_map(|values| {
+            (1..=8).map(move |n| Look {
+                open: Open {
+                    chosen: Some(n),
+                    ..Open::default()
+                },
+                values,
+            })
+        })
+        .collect()
+}
+
+fn paint(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+    });
+}
+
+fn open(cx: &mut TestAppContext) -> (Entity<Panels>, Entity<Panel>, &mut VisualTestContext) {
+    let (panels, cx) = open_example(cx, DEVICE, &EQ);
+    let panel = cx.read(|cx| panels.read(cx).get(SLOT).unwrap().panel.clone());
+    paint(cx);
+    (panels, panel, cx)
+}
+
+fn set(panels: &Entity<Panels>, values: &[(u16, f64)], cx: &mut VisualTestContext) {
+    panels.update(cx, |p, cx| {
+        p.set_values(SLOT, &values.iter().copied().collect(), cx)
+    });
+    paint(cx);
+}
+
+fn turn(slot: u128, id: u16, value: f64) -> PanelEvent {
+    PanelEvent::Turn {
+        slot,
+        knobs: vec![(id, value)],
+        finished: true,
+    }
+}
+
+#[gpui::test]
+fn every_number_of_the_eq_has_one_place(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::family::eq::tests::every_number_of_the_eq_has_one_place";
+    homes::every_number_has_one_home(TEST, DEVICE, &EQ, &looks(), cx);
+}
+
+#[gpui::test]
+fn nothing_vanishes_without_retina(cx: &mut TestAppContext) {
+    static KINDS: [[(u16, f64); 1]; 7] = [
+        [(BAND.kind, 0.)],
+        [(BAND.kind, 1.)],
+        [(BAND.kind, 2.)],
+        [(BAND.kind, 3.)],
+        [(BAND.kind, 4.)],
+        [(BAND.kind, 5.)],
+        [(BAND.kind, 6.)],
+    ];
+    static CHANNELS: [[(u16, f64); 1]; 5] = [
+        [(BAND.channels, 0.)],
+        [(BAND.channels, 1.)],
+        [(BAND.channels, 2.)],
+        [(BAND.channels, 3.)],
+        [(BAND.channels, 4.)],
+    ];
+    let mut looks = looks();
+    for values in KINDS.iter().chain(&CHANNELS) {
+        looks.push(Look {
+            values,
+            ..Look::default()
+        });
+    }
+    homes::nothing_vanishes_without_retina(DEVICE, &EQ, &looks, cx);
+}
+
+#[gpui::test]
+fn another_band_moves_no_control(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    set(&panels, &BELLS, cx);
+    let fixed = [
+        "effect-power",
+        "effect-close",
+        "side-chain",
+        "preset-name",
+        "preset-previous",
+        "preset-next",
+        "analyzer",
+        "scale",
+        "card-band-power",
+        "solo",
+        "set-from-sound",
+        "knob-0",
+        "knob-1",
+        "knob-2",
+    ];
+    let stage = fixed
+        .into_iter()
+        .map(str::to_owned)
+        .chain((1..=8).map(|n| format!("band-{n}")))
+        .chain(BANDS.map(|band| format!("knob-{}", band.on)))
+        .collect::<Vec<_>>();
+    let bounds = |cx: &mut VisualTestContext, band: EqBand| {
+        let knobs = [
+            band.kind,
+            band.channels,
+            band.frequency,
+            band.q,
+            band.range,
+            band.threshold,
+            band.attack,
+            band.release,
+        ];
+        stage
+            .iter()
+            .cloned()
+            .chain(knobs.map(|id| format!("knob-{id}")))
+            .map(|key| {
+                let key: &'static str = key.leak();
+                cx.debug_bounds(key)
+                    .unwrap_or_else(|| panic!("missing {key}"))
+            })
+            .collect::<Vec<_>>()
+    };
+    let expected = bounds(cx, BAND);
+    let gain = cx.debug_bounds("knob-502").unwrap();
+    for kind in 0..=6 {
+        for (i, band) in BANDS.into_iter().enumerate() {
+            set(&panels, &[(band.kind, f64::from(kind))], cx);
+            click(cx, format!("band-{}", i + 1).leak());
+            paint(cx);
+            assert_eq!(bounds(cx, band), expected, "band {}, type {kind}", i + 1);
+            if EqType::of(f64::from(kind)).is_cut() {
+                assert!(
+                    cx.debug_bounds(format!("knob-{}", band.gain).leak())
+                        .is_none()
+                );
+                for item in 0..6 {
+                    let tab = cx
+                        .debug_bounds(format!("tab-{}-{item}", band.slope).leak())
+                        .unwrap();
+                    assert!(gain.contains(&tab.origin) && gain.contains(&tab.bottom_right()));
+                }
+            } else {
+                assert_eq!(
+                    cx.debug_bounds(format!("knob-{}", band.gain).leak()),
+                    Some(gain),
+                );
+                assert!(
+                    cx.debug_bounds(format!("tab-{}-0", band.slope).leak())
+                        .is_none()
+                );
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_new_type_brings_its_usual_q_in_one_step(cx: &mut TestAppContext) {
+    let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+    let slot = desk
+        .rig
+        .insert_effect(desk.track, Effect::Eq, None)
+        .unwrap();
+    desk.rig.turn_knobs(slot, &[(BAND.q, Some(4.))]).unwrap();
+    let data = effects::panel(&desk.rig, slot).unwrap();
+    let history = desk.rig.editor().history_len();
+    let (panels, cx) = cx.add_window_view(|_, cx| {
+        let mut panels = Panels::default();
+        panels.open_as(data, Some(&EQ), cx);
+        panels
+    });
+    cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+    paint(cx);
+    let mut events = cx.events(&panels);
+    click(cx, "knob-505");
+    paint(cx);
+    click(cx, "option-5");
+    let event = events.try_recv().unwrap();
+    assert_eq!(event, turn(slot.raw(), BAND.kind, 5.));
+    assert!(events.try_recv().is_err());
+    Effects::event(&mut desk.rig, &event).unwrap();
+    assert_eq!(desk.rig.setting(slot, BAND.kind), Some(5.));
+    assert_eq!(desk.rig.setting(slot, BAND.q), Some(10.));
+    assert_eq!(desk.rig.editor().history_len(), history + 1);
+    desk.rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(desk.rig.setting(slot, BAND.kind), Some(0.));
+    assert_eq!(desk.rig.setting(slot, BAND.q), Some(4.));
+}
+
+#[gpui::test]
+fn a_dim_number_can_still_be_turned(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    set(&panels, &[(BAND.kind, 5.)], cx);
+    cx.read(|cx| {
+        let params = panel.read(cx).parameters.read(cx);
+        assert!(look::is_quiet(params, BAND.gain));
+        assert!(look::is_quiet(params, BAND.threshold));
+    });
+    let mut events = cx.events(&panels);
+    double(cx, "knob-502");
+    cx.simulate_input("4");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(events.try_recv().unwrap(), turn(SLOT, BAND.gain, 4.));
+
+    set(&panels, &[(BAND.kind, 0.), (BAND.range, 0.)], cx);
+    cx.read(|cx| {
+        let params = panel.read(cx).parameters.read(cx);
+        for id in [BAND.range, BAND.threshold, BAND.attack, BAND.release] {
+            assert!(!look::is_quiet(params, id));
+        }
+    });
+}
+
+#[gpui::test]
+fn each_slope_button_writes_its_own_number(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    set(&panels, &CUTS, cx);
+    let mut events = cx.events(&panels);
+    let slopes = [0.2, 0., 0.4, 1., 1.4, 2.];
+    for (i, band) in BANDS.into_iter().enumerate() {
+        click(cx, format!("band-{}", i + 1).leak());
+        paint(cx);
+        for (item, value) in slopes.into_iter().enumerate() {
+            set(&panels, &[(band.slope, slopes[(item + 1) % 6])], cx);
+            click(cx, format!("tab-{}-{item}", band.slope).leak());
+            assert_eq!(events.try_recv().unwrap(), turn(SLOT, band.slope, value));
+        }
+    }
+}
+
+#[gpui::test]
+fn the_power_in_the_card_and_the_one_in_the_strip_are_one_number(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    for (i, band) in BANDS.into_iter().enumerate() {
+        click(cx, format!("band-{}", i + 1).leak());
+        set(&panels, &[(band.on, 0.)], cx);
+        click(cx, "card-band-power");
+        assert_eq!(events.try_recv().unwrap(), turn(SLOT, band.on, 1.));
+        set(&panels, &[(band.on, 1.)], cx);
+        click(cx, format!("knob-{}", band.on).leak());
+        assert_eq!(events.try_recv().unwrap(), turn(SLOT, band.on, 0.));
+        assert_eq!(
+            cx.read(|cx| panel.read(cx).parameters.read(cx).homes()[&band.on]),
+            1,
+        );
+    }
+}
+
+#[gpui::test]
+fn a_source_without_a_range_says_what_is_missing(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    assert!(cx.debug_bounds("side-chain-hint").is_none());
+    let mut data = cx.read(|cx| panel.read(cx).data.clone());
+    data.side_chain = Some("Kick".into());
+    panels.update(cx, |p, cx| p.set_data(vec![data], cx));
+    paint(cx);
+    let has_hint = |cx: &mut VisualTestContext| cx.debug_bounds("side-chain-hint").is_some();
+    assert!(has_hint(cx));
+    set(&panels, &[(BAND.range, -6.), (BAND.on, 0.)], cx);
+    assert!(has_hint(cx));
+    set(&panels, &[(BAND.on, 1.)], cx);
+    assert!(!has_hint(cx));
+    set(&panels, &[(AMOUNT, 0.)], cx);
+    assert!(has_hint(cx));
+    set(&panels, &[(AMOUNT, 100.), (BAND.kind, 5.)], cx);
+    assert!(has_hint(cx));
+    set(&panels, &[(BANDS[3].range, -6.)], cx);
+    assert!(!has_hint(cx));
+}
+
+#[gpui::test]
+fn auto_gain_says_what_the_heard_curve_gives(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    assert!(cx.debug_bounds("also-1").is_none());
+    set(&panels, &[(AUTO_GAIN, 1.)], cx);
+    assert!(cx.debug_bounds("also-1").is_some());
+    let heard = BTreeMap::from([(BAND.gain, 12.)]);
+    panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+    paint(cx);
+    cx.read(|cx| {
+        let panel = panel.read(cx);
+        let live = panel.family.as_ref().unwrap().1.read(cx);
+        let shown = live.shown();
+        assert_eq!(shown.values[&BAND.gain], 0.);
+        let compensation = plot::curve(shown.heard, shown.song.rate).auto_gain();
+        assert!(compensation < -0.1);
+        let text = decibels((compensation * 10.).round() / 10.);
+        assert_eq!(
+            panel
+                .parameters
+                .read(cx)
+                .note(AUTO_GAIN)
+                .and_then(|note| note.also.as_deref()),
+            Some(text.as_str()),
+        );
+    });
+    set(&panels, &[(AUTO_GAIN, 0.)], cx);
+    assert!(cx.debug_bounds("also-1").is_none());
+}
+
+#[gpui::test]
+fn one_sees_whose_hand_is_on_a_number(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    let hand = [((SLOT, BAND.frequency), "Anna".into())].into();
+    panels.update(cx, |p, cx| p.set_hands(hand, cx));
+    paint(cx);
+    assert!(cx.debug_bounds("hand-501").is_some());
+    assert!(cx.debug_bounds("hand-dot").is_none());
+    let frequency = t!(
+        "{group} {name}",
+        group = t!("Band 5"),
+        name = t!("Frequency")
+    );
+    assert!(homes::said(cx).contains(&frequency));
+    click(cx, "band-1");
+    paint(cx);
+    assert!(cx.debug_bounds("hand-501").is_none());
+    let dot = cx.debug_bounds("hand-dot").unwrap();
+    assert!(cx.debug_bounds("band-5").unwrap().contains(&dot.center()));
+    assert!(homes::said(cx).contains(t!("Somebody else is in there")));
+}
+
+#[gpui::test]
+fn analyzer_and_scale_survive_escape_without_editing_the_song(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let data = cx.read(|cx| panel.read(cx).data.clone());
+    let mut events = cx.events(&panels);
+    for (key, item) in [("analyzer", "option-1"), ("scale", "option-2")] {
+        click(cx, key);
+        paint(cx);
+        click(cx, item);
+        paint(cx);
+    }
+    let read = |cx: &VisualTestContext, panel: &Entity<Panel>| {
+        cx.read(|cx| {
+            let panel = panel.read(cx);
+            let own = panel.own::<Eq>(cx);
+            (own.analyzer, own.scale, panel.data.values.clone())
+        })
+    };
+    click(cx, "analyzer");
+    paint(cx);
+    panels.update(cx, |p, cx| assert!(p.escape(cx)));
+    paint(cx);
+    assert!(!cx.read(|cx| panels.read(cx).has_menu(cx)));
+    let expected = (Analyzer::Before, 24, data.values.clone());
+    assert_eq!(read(cx, &panel), expected);
+    panels.update(cx, |p, cx| {
+        assert!(p.escape(cx));
+        assert!(p.get(SLOT).is_none());
+        p.open_as(data, Some(&EQ), cx);
+    });
+    let reopened = cx.read(|cx| panels.read(cx).get(SLOT).unwrap().panel.clone());
+    assert_eq!(read(cx, &reopened), expected);
+    assert!(events.try_recv().is_err());
+}
+
+#[derive(Default)]
+struct SoundAt {
+    before: Vec<f32>,
+    after: Vec<f32>,
+    bands: Option<[(f32, f32); 8]>,
+    asked: RefCell<Vec<&'static str>>,
+}
+
+impl Ask for SoundAt {
+    fn output(&self, into: &mut [f32]) -> usize {
+        self.asked.borrow_mut().push("output");
+        into[..self.after.len()].copy_from_slice(&self.after);
+        self.after.len()
+    }
+
+    fn input(&self, into: &mut [f32]) -> usize {
+        self.asked.borrow_mut().push("input");
+        into[..self.before.len()].copy_from_slice(&self.before);
+        self.before.len()
+    }
+
+    fn bands(&self) -> Option<[(f32, f32); 8]> {
+        self.asked.borrow_mut().push("bands");
+        self.bands
+    }
+}
+
+fn sine(hz: f32) -> Vec<f32> {
+    (0..4096_u16)
+        .map(|n| 0.5 * (TAU * hz * f32::from(n) / 48_000.).sin())
+        .collect()
+}
+
+fn news<'a>(heard: &'a BTreeMap<u16, f64>, ask: &'a dyn Ask) -> News<'a> {
+    let mut news = News::quiet(heard);
+    news.song.rate = 48_000.;
+    News { ask, ..news }
+}
+
+#[test]
+fn the_two_spectra_show_their_own_sound() {
+    let ask = SoundAt {
+        before: sine(375.),
+        after: sine(1500.),
+        ..SoundAt::default()
+    };
+    let mut heard = Heard::default();
+    let values = BTreeMap::new();
+    assert!(heard.levels().is_none());
+    assert!(heard.hear(&news(&values, &ask), Analyzer::Both));
+    assert!(heard.is_live());
+    assert_eq!(*ask.asked.borrow(), ["output", "input", "bands"]);
+    let peak = |db: &[f32]| {
+        assert_eq!(db.len(), 451);
+        let (i, level) = db
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.total_cmp(b.1))
+            .unwrap();
+        assert!(*level > -10.);
+        20. * 1000_f64.powf(i as f64 / 450.)
+    };
+    let [before, after] = heard.levels().unwrap();
+    assert!((peak(before) / 375. - 1.).abs() < 0.02);
+    assert!((peak(after) / 1500. - 1.).abs() < 0.02);
+}
+
+#[test]
+fn the_analyzer_asks_only_for_the_spectra_it_shows() {
+    let ask = SoundAt::default();
+    let mut heard = Heard::default();
+    let values = BTreeMap::new();
+    for (analyzer, calls) in [
+        (Analyzer::Off, &["bands"][..]),
+        (Analyzer::Before, &["input", "bands"][..]),
+        (Analyzer::After, &["output", "bands"][..]),
+    ] {
+        assert!(!heard.hear(&news(&values, &ask), analyzer));
+        assert_eq!(ask.asked.take(), calls);
+        assert!(heard.levels().is_none());
+        assert!(!heard.is_live());
+    }
+}
+
+#[test]
+fn the_last_sound_stays_dim_until_new_sound_comes_in() {
+    let mut ask = SoundAt {
+        after: sine(375.),
+        ..SoundAt::default()
+    };
+    let mut heard = Heard::default();
+    let values = BTreeMap::new();
+    let begin = Instant::now();
+    let listen = |heard: &mut Heard, ask: &SoundAt, is_playing, frame: u64| {
+        let mut news = news(&values, ask);
+        news.now = begin + Duration::from_millis(frame * 40);
+        news.song.is_playing = is_playing;
+        heard.hear(&news, Analyzer::After)
+    };
+    assert!(listen(&mut heard, &ask, true, 0));
+    assert!(heard.is_live());
+    let after = heard.levels().unwrap()[1].to_vec();
+    // A large block of sound can be four pictures long.
+    for frame in 1..4 {
+        assert!(!listen(&mut heard, &ask, false, frame));
+        assert!(heard.is_live());
+    }
+    assert!(listen(&mut heard, &ask, false, 4));
+    assert!(!heard.is_live());
+    for frame in 5..15 {
+        assert!(!listen(&mut heard, &ask, false, frame));
+        assert_eq!(heard.levels().unwrap()[1], after);
+    }
+    ask.after = vec![0.001; 4096];
+    assert!(!listen(&mut heard, &ask, false, 15));
+    assert!(!heard.is_live());
+    ask.after = sine(1500.);
+    assert!(listen(&mut heard, &ask, false, 16));
+    assert!(heard.is_live());
+    assert_ne!(heard.levels().unwrap()[1], after);
+}
+
+#[test]
+fn a_playing_spectrum_falls_during_silence() {
+    let mut ask = SoundAt {
+        after: vec![0.; 4096],
+        ..SoundAt::default()
+    };
+    let mut heard = Heard::default();
+    let values = BTreeMap::new();
+    let begin = Instant::now();
+    let listen = |heard: &mut Heard, ask: &SoundAt, elapsed: Duration| {
+        let mut news = news(&values, ask);
+        news.now = begin + elapsed;
+        news.song.is_playing = true;
+        heard.hear(&news, Analyzer::After)
+    };
+    listen(&mut heard, &ask, Duration::ZERO);
+    ask.after = sine(375.);
+    assert!(listen(&mut heard, &ask, Duration::from_millis(40)));
+    let peak = |heard: &Heard| {
+        heard.levels().unwrap()[1]
+            .iter()
+            .copied()
+            .fold(-72., f32::max)
+    };
+    let high = peak(&heard);
+    ask.after.fill(0.);
+    assert!(listen(&mut heard, &ask, Duration::from_millis(540)));
+    assert!(heard.is_live());
+    assert!((peak(&heard) - high + 12.).abs() < 0.01);
+}
+
+#[test]
+fn an_absent_detector_has_no_level() {
+    let mut heard = Heard::default();
+    assert_eq!(heard.level(4), None);
+    let mut bands = [(-120., 0.); 8];
+    bands[5] = (-29., -3.6);
+    let mut ask = SoundAt {
+        bands: Some(bands),
+        ..SoundAt::default()
+    };
+    let values = BTreeMap::new();
+    let hear = |heard: &mut Heard, ask: &SoundAt| {
+        let mut news = news(&values, ask);
+        news.song.is_playing = true;
+        heard.hear(&news, Analyzer::Off)
+    };
+    assert!(hear(&mut heard, &ask));
+    assert_eq!(heard.level(4), None);
+    assert_eq!(heard.level(5), Some(-29.));
+    assert!(!hear(&mut heard, &ask));
+    ask.bands = None;
+    assert!(hear(&mut heard, &ask));
+    assert_eq!(heard.level(5), None);
+}
+
+#[gpui::test]
+fn an_eq_behind_another_window_still_gets_news(cx: &mut TestAppContext) {
+    let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+    let insert =
+        |desk: &mut Desk, effect| desk.rig.insert_effect(desk.track, effect, None).unwrap();
+    let eq = insert(&mut desk, Effect::Eq);
+    let gain = insert(&mut desk, Effect::Gain);
+    let other = insert(&mut desk, Effect::Reverb);
+    for (slot, family) in [
+        (eq, &EQ),
+        (gain, &preview::NARROW),
+        (other, &reverb::REVERB),
+    ] {
+        desk.open(slot, family, cx);
+    }
+    let empty =
+        |desk: &Desk, cx: &TestAppContext| desk.own(eq, cx, |eq: &Eq| eq.heard.levels().is_none());
+    assert!(empty(&desk, cx));
+    desk.play();
+    for _ in 0..8 {
+        desk.frame(100, cx);
+        if !empty(&desk, cx) {
+            return;
+        }
+    }
+    panic!("the EQ behind two windows never heard sound");
+}
+
+/// The number of each picture, as `pictures` gives them.
+const AFTER: usize = 1;
+const BEFORE: usize = 2;
+const THRESHOLD: usize = 7;
+
+#[gpui::test]
+fn at_rest_nothing_is_made_again(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let live = cx.read(|cx| panel.read(cx).family.as_ref().unwrap().1.clone());
+    let mut before = [0; THRESHOLD + 1];
+    // Which pictures were made since the last time.
+    let mut made = |cx: &mut VisualTestContext| -> Vec<usize> {
+        paint(cx);
+        let kept = |n| cx.read(|cx| live.read(cx).kept.times_made(n));
+        assert_eq!(kept(before.len()), 0);
+        let now = std::array::from_fn(kept);
+        let last = std::mem::replace(&mut before, now);
+        (0..now.len()).filter(|&n| now[n] != last[n]).collect()
+    };
+    assert_eq!(made(cx).len(), THRESHOLD + 1);
+
+    let values = [(BAND.frequency, 3_200.), (BAND.range, -6.), (601, 6_000.)];
+    set(&panels, &values, cx);
+    made(cx);
+    let more = [&values[..], &[(BAND.threshold, -40.)]].concat();
+    set(&panels, &more, cx);
+    assert_eq!(made(cx), [THRESHOLD], "a Threshold moves no line");
+
+    let values = cx.read(|cx| panel.read(cx).parameters.read(cx).values().clone());
+    let mut bench = Bench::new(Effect::Eq, &values);
+    let sound = |frame: i64| [(TAU * 440. * (frame % 48_000) as f32 / 48_000.).sin() / 4.; 2];
+    let tell = |bench: &Bench, cx: &mut VisualTestContext| {
+        panels.update(cx, |p, cx| bench.tell(|news| p.hear(SLOT, news, cx)));
+    };
+    bench.play(4_800, &sound, None);
+    tell(&bench, cx);
+    assert!(made(cx).contains(&AFTER));
+    for _ in 0..3 {
+        bench.play(1_600, &sound, None);
+        tell(&bench, cx);
+        let made = made(cx);
+        let sounding = [AFTER, BEFORE, THRESHOLD];
+        assert!(made.iter().all(|n| sounding.contains(n)), "{made:?}");
+    }
+    for _ in 0..8 {
+        bench.stand(1_600, &|_| [0.; 2]);
+        tell(&bench, cx);
+    }
+    made(cx);
+    for _ in 0..10 {
+        bench.stand(1_600, &|_| [0.; 2]);
+        tell(&bench, cx);
+        assert_eq!(made(cx), [0; 0], "the song stands");
+    }
+}
+
+const POINTS: [&str; 8] = [
+    "point-1", "point-2", "point-3", "point-4", "point-5", "point-6", "point-7", "point-8",
+];
+
+fn point_of(band: usize, cx: &mut VisualTestContext) -> Point<Pixels> {
+    cx.debug_bounds(POINTS[band]).expect("a point").center()
+}
+
+#[gpui::test]
+fn a_press_on_a_point_chooses_its_band_and_writes_nothing(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    let mut events = cx.events(&panels);
+    for band in [0, 7, 3] {
+        let at = point_of(band, cx);
+        click(cx, POINTS[band]);
+        paint(cx);
+        let open = cx.read(|cx| panel.read(cx).open);
+        assert_eq!(chosen(open), BANDS[band]);
+        assert_eq!(point_of(band, cx), at, "the chosen point stays");
+    }
+    assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_point_stands_where_its_numbers_say(cx: &mut TestAppContext) {
+    let (panels, _, cx) = open(cx);
+    set(&panels, &[(BAND.frequency, 1_000.)], cx);
+    let first = point_of(4, cx);
+    set(&panels, &[(BAND.frequency, 2_000.), (BAND.gain, 6.)], cx);
+    let at = point_of(4, cx);
+    // From 1 kHz an octave to the right, and 6 dB of the 12 up to the edge.
+    let octave = 730. * 2_f32.log10() / 3.;
+    let (right, up) = (f32::from(at.x - first.x), f32::from(first.y - at.y));
+    assert!((right - octave).abs() <= 0.5, "{right}");
+    assert!((up - 44.).abs() <= 0.5, "{up}");
+}

@@ -1,0 +1,410 @@
+//! The sound that the EQ window hears, and the controls that follow it.
+
+use super::super::live::{Picture, Wants};
+use super::plot::{Curves, Plot};
+use super::*;
+use crate::effect_panel::spectrum::Spectrum;
+use drawing::Shape;
+use gpui::{FontWeight, SharedString};
+use moss_effects::EqChannels;
+use parts::Frame;
+use std::cell::RefCell;
+use std::time::{Duration, Instant};
+
+const SAMPLES: usize = 4096;
+/// As many of them end with the sound that is heard now.
+const NEWEST: usize = 480;
+/// The level at the bottom of the plot, where a spectrum ends.
+const FLOOR: f32 = -72.;
+/// The peak below which nobody plays anything.
+const SILENT: f32 = 0.001;
+/// What the engine says of a band that listens to nothing.
+const NOBODY_LISTENS: f32 = -120.;
+/// The longest time between two blocks of sound, with some room. Pictures come more often.
+const BETWEEN_BLOCKS: Duration = Duration::from_millis(150);
+/// How many dB the upper half of the plot has.
+const SCALE: &str = "scale";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Analyzer {
+    Off,
+    Before,
+    After,
+    #[default]
+    Both,
+}
+
+impl Analyzer {
+    pub(super) const ALL: [Self; 4] = [Self::Off, Self::Before, Self::After, Self::Both];
+
+    pub(super) fn name(self) -> SharedString {
+        match self {
+            Self::Off => t!("Off"),
+            Self::Before => t!("Before"),
+            Self::After => t!("After"),
+            Self::Both => t!("Before and After"),
+        }
+        .into()
+    }
+
+    pub(super) fn before(self) -> bool {
+        matches!(self, Self::Before | Self::Both)
+    }
+
+    pub(super) fn after(self) -> bool {
+        matches!(self, Self::After | Self::Both)
+    }
+}
+
+/// One side of the device: what it sounds like, and the samples of the last time.
+struct Tap {
+    spectrum: Spectrum,
+    samples: Vec<f32>,
+}
+
+impl Default for Tap {
+    fn default() -> Self {
+        let columns = plot::spaced(450).map(plot::hz).collect();
+        Self {
+            spectrum: Spectrum::new(columns, FLOOR, Some(1. / 6.)),
+            samples: Vec::new(),
+        }
+    }
+}
+
+impl Tap {
+    /// Whether sound has come in, and whether it looks different now. While the song stands, only
+    /// new samples count: the engine keeps the old ones, and an instrument can be played by hand.
+    /// A spectrum of sound that has stopped in the middle would show tones that nobody has heard.
+    fn hear(&mut self, samples: &[f32], news: &News) -> (bool, bool) {
+        let is_new = self.samples != samples;
+        if is_new {
+            self.samples = samples.to_vec();
+        }
+        let newest = &samples[samples.len().saturating_sub(NEWEST)..];
+        let is_loud = || newest.iter().any(|sample| sample.abs() > SILENT);
+        let sounds = match news.song.is_playing {
+            true => !samples.is_empty(),
+            false => is_new && is_loud(),
+        };
+        let is_other = sounds && (self.spectrum).update(samples, news.song.rate, news.now);
+        (sounds, is_other)
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Heard {
+    before: Tap,
+    after: Tap,
+    /// What each band hears and how far that moves it, in dB.
+    bands: Option<[(f32, f32); 8]>,
+    /// When sound came in for the last time.
+    sounded: Option<Instant>,
+    is_live: bool,
+}
+
+impl Heard {
+    /// The levels before and after the EQ. The last ones stay when the sound ends.
+    pub(super) fn levels(&self) -> Option<[&[f32]; 2]> {
+        let taps = [&self.before, &self.after];
+        self.sounded.map(|_| taps.map(|tap| tap.spectrum.db()))
+    }
+
+    pub(super) fn is_live(&self) -> bool {
+        self.is_live
+    }
+
+    pub(super) fn level(&self, band: usize) -> Option<f32> {
+        let (level, _) = self.bands?[band];
+        (self.is_live && level > NOBODY_LISTENS).then_some(level)
+    }
+
+    /// Whether a picture is different.
+    pub(super) fn hear(&mut self, news: &News, analyzer: Analyzer) -> bool {
+        let mut samples = [0.; SAMPLES];
+        let [mut sounds, mut is_other] = [false; 2];
+        // Right after each other, so that both are of the same moment.
+        if analyzer.after() {
+            let count = news.ask.output(&mut samples);
+            let (here, other) = self.after.hear(&samples[..count], news);
+            (sounds, is_other) = (sounds | here, is_other | other);
+        }
+        if analyzer.before() {
+            let count = news.ask.input(&mut samples);
+            let (here, other) = self.before.hear(&samples[..count], news);
+            (sounds, is_other) = (sounds | here, is_other | other);
+        }
+        if sounds {
+            self.sounded = Some(news.now);
+        }
+        let is_live = news.song.is_playing
+            || (self.sounded).is_some_and(|last| news.now.duration_since(last) < BETWEEN_BLOCKS);
+        let bands = news.ask.bands();
+        is_other |= std::mem::replace(&mut self.is_live, is_live) != is_live;
+        is_other | (std::mem::replace(&mut self.bands, bands) != bands)
+    }
+}
+
+/// What only this person sees of the EQ, and what it hears.
+pub(super) struct Eq {
+    pub(super) analyzer: Analyzer,
+    pub(super) scale: u8,
+    pub(super) heard: Heard,
+    /// The curves that are heard, and those of the knobs.
+    curves: RefCell<[Option<Rc<Curves>>; 2]>,
+}
+
+impl Default for Eq {
+    fn default() -> Self {
+        Self {
+            analyzer: Analyzer::Both,
+            scale: 12,
+            heard: Heard::default(),
+            curves: RefCell::default(),
+        }
+    }
+}
+
+impl Eq {
+    fn curves(&self, which: usize, values: &BTreeMap<u16, f64>, shown: &Shown) -> Rc<Curves> {
+        let rate = shown.song.rate;
+        let kept = &mut self.curves.borrow_mut()[which];
+        let curves = kept.get_or_insert_with(|| Rc::new(Curves::new(values, rate)));
+        Rc::make_mut(curves).update(values, rate);
+        curves.clone()
+    }
+
+    pub(super) fn heard(&self, shown: &Shown) -> Rc<Curves> {
+        self.curves(0, shown.heard, shown)
+    }
+
+    /// Where the knobs are, and so the grips.
+    pub(super) fn set(&self, shown: &Shown) -> Rc<Curves> {
+        self.curves(1, shown.values, shown)
+    }
+
+    fn level(&self, shown: &Shown) -> Option<f32> {
+        let band = chosen(shown.open);
+        let can_listen = shown.heard[&band.on] != 0. && !is_still(shown.heard[&band.kind]);
+        let level = self.heard.level(index(band));
+        level.filter(|_| shown.is_on && can_listen)
+    }
+}
+
+pub(super) fn plot(shown: &Shown) -> Plot {
+    Plot {
+        scale_db: shown.scale(SCALE).into(),
+    }
+}
+
+impl Alive for Eq {
+    fn hear(&mut self, news: &News, _: Open) -> Wants {
+        Wants::pictures(self.heard.hear(news, self.analyzer))
+    }
+
+    fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
+        vec![(SCALE, f32::from(self.scale))]
+    }
+
+    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+        vec![layout.knobs()]
+    }
+
+    fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        let (stage, on, plot) = (layout.stage(), shown.is_on, plot(shown));
+        let band = chosen(shown.open);
+        let n = index(band);
+        let [heard, set] = [self.heard(shown), self.set(shown)];
+        let scale = plot.scale_db;
+        // A rate moves the curves near its half.
+        let of = |values: &BTreeMap<u16, f64>| {
+            let numbers = values.iter().filter(|(id, _)| plot::is_in_a_line(**id));
+            let numbers = numbers.map(|(_, value)| *value);
+            numbers.chain([scale, shown.song.rate]).collect::<Vec<_>>()
+        };
+        let whole = of(shown.heard);
+        let is_moved = heard.sums != set.sums;
+
+        let is_live = self.heard.is_live();
+        let levels = self.heard.levels();
+        let side = |side: usize, is_shown: bool| {
+            let levels = levels.map(|levels| levels[side]);
+            let is_seen = |levels: &&[f32]| is_shown && levels.iter().any(|db| *db > FLOOR);
+            levels.filter(is_seen).map_or(Vec::new(), <[f32]>::to_vec)
+        };
+        let spectrum = |levels: Vec<f32>, draw: fn(Rect, &[f32], bool, bool) -> Vec<Shape>| {
+            let numbers = levels.iter().copied().map(f64::from);
+            Picture {
+                at: stage,
+                of: numbers.chain([f64::from(u8::from(is_live))]).collect(),
+                draw: Box::new(move |b| match levels.is_empty() {
+                    true => Vec::new(),
+                    false => draw(b, &levels, is_live, on),
+                }),
+            }
+        };
+        let letters = pictures::letters(&heard, plot);
+
+        // From the point of the chosen band as far as the sound can move it, and from each point
+        // that has made room to where its numbers say.
+        let own = plot::place(shown.values, &set.set, n, plot);
+        let end = set.bands[n].travel.is_some().then(|| {
+            let (gain, amount) = (shown.values[&band.gain], shown.values[&AMOUNT]);
+            (own.0, plot.y(gain * amount / 100. + set.set.range(n)))
+        });
+        let travel = end.map(|end| (n, own, end));
+        let [centres, owns] = grips::centres(&set, plot, n);
+        let leads = (0..8).map(|n| (n, centres[n], owns[n]));
+        let stems: Vec<_> = leads
+            .filter(|(_, at, own)| at != own)
+            .chain(travel)
+            .map(|(band, from, to)| {
+                let is_off = plot::state(&set.values, &set.set, band) == plot::Node::Off;
+                (color(band, on && !is_off), from, to)
+            })
+            .collect();
+
+        let (surfaces, sums) = (heard.clone(), heard.clone());
+        vec![
+            Picture {
+                at: stage,
+                of: vec![scale],
+                draw: Box::new(move |b| pictures::grid(b, plot)),
+            },
+            spectrum(side(1, self.analyzer.after()), pictures::after),
+            spectrum(side(0, self.analyzer.before()), pictures::before),
+            Picture {
+                at: stage,
+                of: [&whole[..], &[n as f64]].concat(),
+                draw: Box::new(move |b| pictures::bands(b, &surfaces, plot, n, on)),
+            },
+            Picture {
+                at: stage,
+                of: if is_moved {
+                    of(shown.values)
+                } else {
+                    Vec::new()
+                },
+                draw: Box::new(move |b| match is_moved {
+                    true => pictures::setting(b, &set, plot),
+                    false => Vec::new(),
+                }),
+            },
+            Picture {
+                at: stage,
+                of: whole,
+                draw: Box::new(move |b| {
+                    let discs = pictures::letter_discs(b, &letters);
+                    let sums = pictures::sums(b, &sums, plot, on);
+                    sums.into_iter().chain(discs).collect()
+                }),
+            },
+            Picture {
+                at: stage,
+                of: (stems.iter())
+                    .flat_map(|(ink, from, to)| [ink.h.into(), from.0, from.1, to.0, to.1])
+                    .collect(),
+                draw: Box::new(move |b| {
+                    let stem = |&(ink, from, to): &_| pictures::stem(b, [from, to], ink);
+                    stems.iter().filter_map(stem).collect()
+                }),
+            },
+            self.threshold(shown, layout),
+        ]
+    }
+
+    fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
+        let (left, top, ..) = layout.stage();
+        let plot = plot(shown);
+        let at_stage = |(x, y, w, h): Frame, word: Div| ((left + x, top + y, w, h), word);
+        let labels = pictures::labels(plot).into_iter();
+        let labels = labels.map(|label| {
+            let word = space::word(label.says);
+            let word = word.when(label.is_main, |word| word.text_color(rgb(look::INK)));
+            let word = match label.is_level {
+                true => word.text_right(),
+                false => word.text_center(),
+            };
+            at_stage(label.at, word)
+        });
+        let letters = pictures::letters(&self.heard(shown), plot).into_iter();
+        let letters = letters.map(|((x, y), channels)| {
+            let word = space::word(initial(channels).into()).text_center();
+            let word = word.text_color(rgb(look::INK)).text_size(px(10.));
+            at_stage((x as f32 - 8., y as f32 - 8., 16., 16.), word)
+        });
+
+        let level = self.level(shown);
+        let is_quiet = is_still(shown.heard[&chosen(shown.open).kind]);
+        let ink = match level {
+            Some(_) if !is_quiet => look::signal(shown.is_on, look::HELD_TEXT),
+            _ => rgb(look::DIM).into(),
+        };
+        let (x, y, w, h) = controls::detector_frame(layout);
+        let value = centered()
+            .justify_end()
+            .size_full()
+            .debug_selector(|| "detector-value".into())
+            .text_color(ink)
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .font_features(widgets::even_digits())
+            .child(level.map_or("—".into(), |level| decibels(f64::from(level).round())));
+        let value = ((x + w - 41., y, 41., h), value);
+        labels.chain(letters).chain([value]).collect()
+    }
+}
+
+impl Eq {
+    /// The face of the field for the Threshold, with what the band hears along its foot. The words
+    /// and the hand of the control lie over it.
+    fn threshold(&self, shown: &Shown, layout: Layout) -> Picture {
+        let band = chosen(shown.open);
+        let level = self.level(shown);
+        let (threshold, on) = (shown.values[&band.threshold], shown.is_on);
+        let is_quiet = is_still(shown.heard[&band.kind]);
+        Picture {
+            at: controls::threshold_frame(layout),
+            of: vec![
+                level.map_or(-120., f64::from),
+                threshold,
+                f64::from(u8::from(is_quiet)),
+            ],
+            draw: Box::new(move |b| {
+                let along = |db: f32| 160. * (1. + db / 60.).clamp(0., 1.);
+                let rail = |width, ink: Hsla| {
+                    let start = b.origin + point(px(7.), px(19.5));
+                    drawing::straight(&[start, start + point(px(width), px(0.))], 3., ink)
+                };
+                let heard = level.map(along).filter(|width| *width > 0.);
+                let at = b.origin + point(px(7. + along(threshold as f32)), px(19.));
+                let mark = Rect::centered_at(at, size(px(4.), px(8.)));
+                let ink = match is_quiet {
+                    true => Hsla::from(rgb(look::INK)).opacity(0.45),
+                    false => look::signal(on, look::INK),
+                };
+                [
+                    look::datum_ground(b, is_quiet),
+                    rail(160., rgb(0x141716).into()),
+                    heard.and_then(|width| rail(width, look::signal(on, look::GREEN))),
+                    drawing::rounded(mark, px(2.), rgb(0x121414)),
+                    drawing::rounded(mark.inset(px(1.)), px(1.), ink),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }),
+        }
+    }
+}
+
+/// What a channel is called on a small disc, in every language.
+fn initial(channels: EqChannels) -> &'static str {
+    match channels {
+        EqChannels::Stereo => "",
+        EqChannels::Left => "L",
+        EqChannels::Right => "R",
+        EqChannels::Mid => "M",
+        EqChannels::Side => "S",
+    }
+}
