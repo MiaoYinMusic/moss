@@ -667,16 +667,16 @@ pub(super) fn arcs(shown: &Shown) -> Vec<family::live::RingArc> {
             .filter_map(|source| {
                 let route = id(source, target).filter(|&id| id != KEY_TRACK)?;
                 let amount = shown.heard[&route];
-                // A note reads Start Offset when it begins, and there Fade In leaves nothing.
-                let is_late = target == START
-                    && LFOS
-                        .get(source)
-                        .is_some_and(|lfo| shown.heard[&lfo.fade_in()] > 0.);
-                if amount == 0. || is_late {
+                if amount == 0. {
                     return None;
                 }
                 let (low, high) = source_range(source);
-                let reach = [low, high].map(|end| {
+                let range = if let (START, Some(lfo)) = (target, LFOS.get(source)) {
+                    lfo.start_range(shown.heard, [low, high])
+                } else {
+                    [low, high]
+                };
+                let reach = range.map(|end| {
                     let moved = end * amount;
                     let end = if target == 1 {
                         value * 2_f64.powf(moved / 12.)

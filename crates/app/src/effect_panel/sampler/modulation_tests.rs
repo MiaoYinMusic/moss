@@ -370,11 +370,16 @@ fn nothing_on_modulation_vanishes_without_retina(cx: &mut TestAppContext) {
 
 /// Both sides of a steady sample at 0.219 seconds, and what the engine says then.
 fn render(settings: &[(u16, f64)]) -> ([f32; 2], View) {
+    render_note(settings, |_| 0.2)
+}
+
+fn render_note(settings: &[(u16, f64)], frame: impl Fn(usize) -> f32) -> ([f32; 2], View) {
     let rate = moss_project_session::SAMPLE_RATE;
     let settings = numbers(settings);
     let zone = Zone::new(FileHash([9; 32]), rate as u64);
     let sound = Recording::new(ZoneId::from_raw(2), zone);
-    let sample = (sound, vec![0.2; 2 * rate as usize].into());
+    let samples: Vec<_> = (0..rate as usize).flat_map(|i| [frame(i); 2]).collect();
+    let sample = (sound, samples.into());
     let settings: Vec<_> = settings.into_iter().collect();
     let (mut device, controls) =
         moss_project_session::sampler::create(rate, &settings, vec![sample]);
@@ -485,6 +490,40 @@ fn an_lfo_moves_the_start_only_when_a_note_begins(cx: &mut TestAppContext) {
         stand.set(cx, &[(route, 50.)]);
         hear(&stand, notes(&[(2, 1000, 0.7)]), cx);
         assert_eq!(drawn(&stand, cx)[1], count, "{route}");
+    }
+    let ramp = |i| i as f32 / 96_000.;
+    for (shape, mode, fade, reach, starts) in [
+        (0., 1., 0., None, 50.),
+        (1., 1., 0., Some([0.5, 0.25]), 25.),
+        (1., 2., 0., Some([0.5, 0.25]), 25.),
+        (1., 0., 0., Some([0.25, 0.75]), 25.),
+        (1., 1., 10., None, 50.),
+    ] {
+        let settings = [
+            (2060, shape),
+            (2064, mode),
+            (2065, fade),
+            (START_OFFSET, 50.),
+        ];
+        let heard = |route, start| {
+            let mut knobs = settings;
+            knobs[3].1 = start;
+            render_note(&[knobs.as_slice(), &[(7004, route)]].concat(), ramp).0
+        };
+        let sound = heard(25., 50.);
+        assert_eq!(sound, heard(0., starts));
+        assert_eq!(sound == heard(0., 50.), starts == 50.);
+
+        stand.set(cx, &settings);
+        stand.set(cx, &[(7004, 25.)]);
+        let drawn = stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            matrix::arcs(&shown)
+                .into_iter()
+                .find(|arc| arc.route == 7004)
+                .map(|arc| arc.reach)
+        });
+        assert_eq!(drawn, reach, "{shape} {mode} {fade}");
     }
 }
 

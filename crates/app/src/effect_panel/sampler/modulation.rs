@@ -37,8 +37,17 @@ impl Lfo {
         std::array::from_fn(|i| self.base + i as u16)
     }
 
-    pub(super) fn fade_in(self) -> u16 {
-        self.ids()[5]
+    /// Start Offset hears only the first value of an LFO that starts with the note.
+    pub(super) fn start_range(self, values: &BTreeMap<u16, f64>, full: [f64; 2]) -> [f64; 2] {
+        let [shape, _, _, _, mode, fade] = self.ids();
+        let shape = values[&shape] as usize;
+        if values[&fade] > 0. {
+            [0.; 2]
+        } else if matches!(values[&mode], 1. | 2.) && shape != RANDOM {
+            [0., 2. * lfo_value(shape, &Points::default(), 0., 0.) - 1.]
+        } else {
+            full
+        }
     }
 
     pub(super) fn rate(self, params: &Parameters) -> u16 {
