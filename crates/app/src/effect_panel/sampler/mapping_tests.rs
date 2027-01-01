@@ -195,6 +195,68 @@ fn two_zones_on_one_place_can_both_be_chosen(cx: &mut TestAppContext) {
     assert!(matches!(stand.told().as_slice(), [PanelEvent::Remove(id)] if id.raw() == 20));
 }
 
+#[gpui::test]
+fn a_zone_inside_a_larger_zone_can_be_clicked(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        data.turns.clear();
+        data.zones.truncate(3);
+        data.zones[0].zone.keys = (36, 39);
+        data.zones[1].zone.keys = (55, 62);
+        data.zones[1].zone.velocities = (40, 90);
+        data.zones[2].zone.keys = (40, 80);
+        data.zones[2].zone.velocities = (1, 127);
+    });
+    for chosen in [Some(3), None] {
+        stand.show(
+            cx,
+            Open {
+                chosen,
+                ..example::mapped(3)
+            },
+        );
+        let inside = zone_at(cx, 2).center();
+        assert!(zone_at(cx, 3).contains(&inside));
+        cx.simulate_click(inside, Modifiers::none());
+        paint(cx);
+        assert_eq!(stand.open(cx).chosen, Some(2), "{chosen:?}");
+    }
+}
+
+#[gpui::test]
+fn the_map_and_page_tabs_keep_their_arrows_beside_the_presets(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::kit, 1);
+    crate::effect_panel::tests::click(cx, "preset-name");
+    paint(cx);
+    assert!(stand.read(cx, |panel, _| panel.is_browsing()));
+    let panel = stand.panel(cx);
+    let (map, pages) = cx.read(|cx| {
+        let panel = panel.read(cx);
+        let map = panel.numbers(cx).stop_focus(FIELD, cx);
+        let pages = panel.parameters.read(cx).stop_focus(n!("Page").0, cx);
+        (map, pages)
+    });
+    let tab_to = |cx: &mut VisualTestContext, stop: gpui::FocusHandle| {
+        for _ in 0..40 {
+            if cx.update(|w, _| stop.is_focused(w)) {
+                return;
+            }
+            cx.simulate_keystrokes("tab");
+            paint(cx);
+        }
+        panic!("Tab did not reach the stop");
+    };
+    tab_to(cx, map);
+    cx.simulate_keystrokes("right");
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(2));
+
+    tab_to(cx, pages);
+    cx.simulate_keystrokes("right");
+    paint(cx);
+    assert_eq!(stand.open(cx).page, MODULATION);
+}
+
 fn many(data: &mut PanelData) {
     example::kit(data);
     let one = &data.zones[0];

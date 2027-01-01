@@ -218,6 +218,8 @@ impl PlacedZone<'_> {
     }
 }
 
+/// From the lowest: larger zones below smaller ones, but the chosen one above all that do not lie
+/// inside of it. So the mouse reaches each of them.
 fn places<'a>(map: Map, data: &'a PanelData, now: Option<&'a InHand>) -> Vec<PlacedZone<'a>> {
     let chosen = now.map(|now| now.view.id);
     let view = |view: &'a ZoneView| {
@@ -238,6 +240,15 @@ fn places<'a>(map: Map, data: &'a PanelData, now: Option<&'a InHand>) -> Vec<Pla
             stack[..=at].rotate_right(1);
         }
         let count = stack.len().min(3);
+        let area_of = |(low, high): (u8, u8)| u32::from(high) - u32::from(low) + 1;
+        let size = area_of(keys) * area_of(velocities);
+        let inside = now.is_some_and(|now| {
+            let zone = now.view.zone;
+            let contains = |(a, b), (c, d)| a <= c && d <= b;
+            contains(zone.keys, keys)
+                && contains(zone.velocities, velocities)
+                && (keys, velocities) != (zone.keys, zone.velocities)
+        });
         let x = map.x(keys.0.max(map.lowest));
         let right = map.x((keys.1 + 1).min(map.end()));
         let y = map.y(f32::from(velocities.1) + 1.);
@@ -260,8 +271,9 @@ fn places<'a>(map: Map, data: &'a PanelData, now: Option<&'a InHand>) -> Vec<Pla
             ));
             let chosen = Some(view.id) == chosen;
             let stacked = count > 1;
+            let layer = if inside { 2 } else { u8::from(chosen) };
             placed.push((
-                (chosen, first, Reverse(depth)),
+                (layer, Reverse(size), first, Reverse(depth)),
                 PlacedZone {
                     view,
                     area,

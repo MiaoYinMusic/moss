@@ -513,10 +513,10 @@ pub(super) fn pictures(shown: &Shown, view: &View, layout: Layout) -> Vec<Pictur
     );
     let lines = now.is_some();
     let on = shown.is_on;
-    let quiet = map_picture(map, &faces, lines, on, |_, face| {
-        (!face.chosen).then_some(0)
-    });
-    let chosen = map_picture(map, &faces, false, on, |_, face| face.chosen.then_some(0));
+    // A face inside the chosen one is in front of it, also in the resting picture.
+    let front = all.iter().position(|zone| zone.chosen).unwrap_or(all.len());
+    let quiet = map_picture(map, &faces, lines, on, |i, _| (i < front).then_some(0));
+    let chosen = map_picture(map, &faces, false, on, |i, _| (i >= front).then_some(0));
     // A lit rectangle sits over the resting picture. Put back any faces that lie in front of it.
     let mut in_front = BTreeSet::new();
     for (i, zone) in all.iter().enumerate() {
