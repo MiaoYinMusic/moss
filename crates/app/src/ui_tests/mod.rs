@@ -1143,6 +1143,64 @@ fn a_cycle_thinner_than_a_pixel_is_there_on_every_display(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn a_note_at_the_end_of_its_region_is_there_on_every_display(cx: &mut TestAppContext) {
+    let parts = support::Rig::without_project("window");
+    let session = Session::with_editor(demo::editor(2, 7), parts.setup()).unwrap();
+    let mut rig = Rig::with(session, parts, cx);
+    let track = rig.document.update(rig.cx, |w, cx| {
+        let track = w.edit(cx, |e| {
+            let track = e.add_track(TrackKind::Instrument, "Upbeats", None)?;
+            for i in 0..60 {
+                // So that they end everywhere between two pixels.
+                let clip = e.add_midi_clip(track, i * 337 * BAR / 100, 2 * BAR, "")?;
+                let clip = e.project().clip(clip).unwrap().clone();
+                let upbeat = moss_project_model::NewNote {
+                    start: clip.source_end - BAR / 16,
+                    length: BAR / 16,
+                    key: 60,
+                    velocity: 100,
+                    hold: Default::default(),
+                };
+                e.add_notes(clip.source, &[upbeat])?;
+            }
+            Ok(track)
+        });
+        track.unwrap()
+    });
+    let (row, ink) = rig.project(|project| {
+        let tracks = project.tracks_in_order();
+        let row = tracks.iter().position(|it| it.id == track).unwrap();
+        let ink = crate::timeline::paint::colors(tracks[row].created, None, false).wave;
+        (row, ink)
+    });
+    for scale in [1., 1.25, 1.5, 2.] {
+        let window = rig.cx.window_handle();
+        rig.cx.simulate_window_scale_factor_change(window, scale);
+        rig.cx.run_until_parked();
+        // Points for a bar.
+        for zoom in [2., 4.] {
+            rig.timeline.update(rig.cx, |timeline, cx| {
+                let extent = timeline.extent(cx);
+                let factor = timeline.viewport.ticks_per_px() * zoom / BAR as f64;
+                timeline.viewport.zoom_at(0., factor, extent);
+                timeline.viewport.pan(0., -1e6, extent);
+                cx.notify();
+            });
+            rig.cx.run_until_parked();
+            let lane = rig.timeline(|timeline| timeline.lane_bounds(row));
+            let quads = rig.cx.update(|window, _| window.painted_quads());
+            let there = quads.iter().filter(|quad| {
+                let bounds = quad.bounds.map(|v| px(v.0 / scale));
+                quad.background.as_solid() == Some(ink)
+                    && lane.contains(&bounds.center())
+                    && quad.bounds.size.width.0 >= 1.
+            });
+            assert_eq!(there.count(), 60, "at {scale}, {zoom} points for a bar");
+        }
+    }
+}
+
+#[gpui::test]
 fn shift_click_resizes_an_inactive_cycle_and_a_shaky_click_only_toggles_it(
     cx: &mut TestAppContext,
 ) {

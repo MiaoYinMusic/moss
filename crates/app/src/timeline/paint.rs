@@ -1395,6 +1395,8 @@ impl Body<'_> {
                     .intersect(&body)
                     .intersect(&self.lanes);
             if rect.size.width > px(0.) && rect.size.height > px(0.) {
+                // The end of the region can leave less than a pixel of a note.
+                let rect = editor_paint::at_least_a_pixel(p.window, rect);
                 p.rounded(rect, 1., self.ink);
             }
         }
