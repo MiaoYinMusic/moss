@@ -1,7 +1,8 @@
 //! Sounds, windows and measurements for the tests of dynamics.
 
+use super::bench::Bench;
 use super::*;
-use crate::effect_panel::family::example::tests::open_example;
+use crate::effect_panel::family::{Open, example::tests::open_example};
 use gpui::{TestAppContext, VisualTestContext};
 
 pub(super) fn values(device: Face, changes: &[(u16, f64)]) -> BTreeMap<u16, f64> {
@@ -93,4 +94,29 @@ pub(super) fn room(id: &str, cx: &mut VisualTestContext) -> f32 {
             .size
             .width,
     )
+}
+
+/// The other tests count the pictures that are made. This one is about drawing the window at all.
+#[test]
+fn a_window_asks_for_nothing_while_the_song_stands() {
+    for (effect, family) in [
+        (Effect::Compressor, &compressor::COMPRESSOR),
+        (Effect::Limiter, &limiter::LIMITER),
+        (Effect::Gate, &gate::GATE),
+        (Effect::Gain, &gain::GAIN),
+    ] {
+        let mut own = (family.live)();
+        let mut bench = Bench::new(effect, &values(Face::Fx(effect), &[]));
+        let mut hear = |bench: &Bench| bench.tell(|news| own.hear(news, Open::default()));
+        hear(&bench);
+        bench.play(4096, &tone(-6.), None);
+        assert!(hear(&bench).pictures, "{effect:?}");
+        bench.stand(1600, &tone(-6.));
+        hear(&bench);
+        for _ in 0..10 {
+            bench.stand(1600, &tone(-6.));
+            let wants = hear(&bench);
+            assert!(!wants.pictures && !wants.controls, "{effect:?}");
+        }
+    }
 }
