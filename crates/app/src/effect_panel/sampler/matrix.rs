@@ -88,7 +88,7 @@ pub(super) fn amount_text(source: usize, target: usize, amount: f64) -> String {
     };
     let value = format!("{sign}{number}");
     match target {
-        0 | 1 if (source, target) != (5, 1) => t!("{value} st", value),
+        0 | 1 if (source, target) != (5, 1) => format!("{value} {}", t!("st" as short)),
         2 => t!("{db} dB", db = value),
         _ => t!("{value} %", value),
     }

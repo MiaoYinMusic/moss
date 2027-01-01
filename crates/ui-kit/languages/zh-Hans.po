@@ -11222,7 +11222,7 @@ msgctxt "key"
 msgid "sounds"
 msgstr "发声"
 
-# In the narrow fields of the Chord, where 半音 has no room.
+# In narrow places such as the fields of the Chord, where 半音 has no room.
 msgctxt "short"
 msgid "st"
 msgstr "st"
