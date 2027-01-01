@@ -92,17 +92,17 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ),
     (
         "effect-sampler-slice-hand",
-        large(|panels, data, cx| {
-            tight_break(panels, data, 3, 3, cx);
+        large(|panels, mut data, cx| {
+            slices(&mut data);
+            for (n, key) in [(3, 40), (4, 39)] {
+                let zone = &mut data.zones[n].zone;
+                (zone.root, zone.keys) = (key, (key, key));
+            }
+            cut_break(panels, data, 3, 3, cx);
             let panel = panels.get(1).expect("the window").panel.clone();
             panel.update(cx, |panel, cx| {
-                let keys = [(3, 40), (4, 39)];
-                for (n, key) in keys {
-                    let zone = &mut panel.data.zones[n].zone;
-                    (zone.root, zone.keys) = (key, (key, key));
-                }
                 panel.selection.learn = Some(panel.data.zones[2].id);
-                panel.sync_numbers(cx);
+                cx.notify();
             });
         }),
     ),
@@ -270,6 +270,16 @@ fn tight_break(
     cx: &mut Context<Panels>,
 ) {
     slices(&mut data);
+    cut_break(panels, data, chosen, way, cx);
+}
+
+fn cut_break(
+    panels: &mut Panels,
+    data: PanelData,
+    chosen: u128,
+    way: usize,
+    cx: &mut Context<Panels>,
+) {
     show(panels, data, "Tight Break", open(chosen), cx);
     let panel = panels.get(1).expect("the window").panel.clone();
     let choose = |own: &mut live::Sounding| own.cutting.choose(way);
