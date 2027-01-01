@@ -249,8 +249,8 @@ impl Own {
             numbers.insert(id, to);
             match (self.turn)(&numbers, shown) {
                 Turned::Knobs(knobs) => knobs,
-                // They are notes, and no number of the device.
-                Turned::Chord(..) => Vec::new(),
+                // They are notes or a sample, and no number of the device.
+                Turned::Chord(..) | Turned::Zone(..) | Turned::Once(_) => Vec::new(),
             }
         };
         let (low, high) = (at(0.), at(1.));

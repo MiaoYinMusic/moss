@@ -3,6 +3,7 @@
 //! typed value and the focus of the others.
 
 use super::*;
+use moss_project_model::{Zone, ZoneId};
 
 type Numbers = BTreeMap<u16, f64>;
 
@@ -22,6 +23,10 @@ pub(in crate::effect_panel) enum Turned {
     Knobs(Vec<(u16, f64)>),
     /// This key plays these notes, as soon as the hand lets go.
     Chord(u8, Vec<u8>),
+    /// This sample is so now, which one hears while the hand still turns.
+    Zone(ZoneId, Zone),
+    /// Whatever has nothing in between, such as the way of a loop.
+    Once(PanelEvent),
 }
 
 impl Panel {
@@ -92,6 +97,10 @@ impl Panel {
                 finished,
             }),
             Turned::Chord(key, notes) => finished.then_some(PanelEvent::Chord(slot, key, notes)),
+            Turned::Zone(..) if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::DropZones),
+            Turned::Zone(id, zone) if finished => Some(PanelEvent::Zone(id, zone)),
+            Turned::Zone(id, zone) => Some(PanelEvent::HoldZone(id, zone)),
+            Turned::Once(event) => finished.then_some(event),
         }
     }
 
