@@ -322,11 +322,22 @@ fn a_cut_in_the_hand_is_only_a_picture(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hits_that_come_later_cut_the_sample_then(cx: &mut TestAppContext) {
     type Leave = fn(&mut Stand, &mut VisualTestContext);
-    let leaves: [(Leave, bool); 5] = [
+    let leaves: [(Leave, bool); 7] = [
         (|_, _| {}, true),
         (|stand, cx| stand.set(cx, &[(MODE, CLASSIC)]), false),
         (|_, cx| click(cx, "preset-name"), false),
         (|stand, cx| give(stand, &[(CUT_BY, BY_HAND)], cx), false),
+        (
+            |stand, cx| {
+                let file = moss_project_model::FileHash([9; 32]);
+                stand.change(cx, |data| data.zones[0].zone.file = file);
+            },
+            false,
+        ),
+        (
+            |stand, cx| stand.change(cx, |data| data.zones[0].state = FileState::Damaged),
+            false,
+        ),
         (
             |stand, cx| {
                 let other = |data: &mut PanelData| {
