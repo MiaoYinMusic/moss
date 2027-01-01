@@ -93,6 +93,28 @@ impl Server {
         Self::start_with_limits(folder, address, None, u64::MAX, 0)
     }
 
+    /// The server inside Moss listens on loopback and serves only projects held open by Moss.
+    pub fn start_local(folder: &Path, port: u16) -> io::Result<Self> {
+        let address = Self::parse_address(port)?;
+        let limits = ProjectLimits {
+            bytes: u64::MAX,
+            connections: Self::DEFAULT_PROJECT_CONNECTIONS,
+            changes: Self::DEFAULT_PROJECT_CHANGES,
+        };
+        fs::create_dir_all(folder)?;
+        Self::start_in(
+            folder,
+            || bind(address),
+            None,
+            limits.connections,
+            Clients {
+                hosted: Some(HashMap::new()),
+                ..Clients::default()
+            },
+            |root| limits.open(root, u64::MAX, 0),
+        )
+    }
+
     /// A key restricts creation and enables listing. Each project keeps its own secret.
     pub fn start_with_key(
         folder: impl AsRef<Path>,
@@ -183,6 +205,7 @@ impl Server {
             || bind(address),
             key,
             project.connections,
+            Clients::default(),
             |root| project.open(root, max, reserve),
         )
     }
@@ -214,6 +237,7 @@ impl Server {
             || Ok(listener),
             key,
             project.connections,
+            Clients::default(),
             |root| project.open(root, max, reserve),
         )
     }
@@ -244,6 +268,7 @@ impl Server {
         listen: impl FnOnce() -> io::Result<TcpListener>,
         key: Option<[u8; 32]>,
         project_connections: usize,
+        clients: Clients,
         open_space: impl FnOnce(&Path) -> io::Result<StorageLimits>,
     ) -> io::Result<Self> {
         let root = folder.as_ref().to_owned();
@@ -257,6 +282,7 @@ impl Server {
         let projects = Arc::new(Projects {
             project_connections: space.limited().then_some(project_connections),
             space,
+            clients: Mutex::new(clients),
             root,
             key,
             stop: stop.clone(),
@@ -299,6 +325,21 @@ impl Server {
         self.projects.upgrade()?.count_published(project)
     }
 
+    /// Lets clients join this project on the embedded server until its last host drops it.
+    pub fn host_project(&self, project: Id) -> io::Result<HostedProject> {
+        let projects = self
+            .projects
+            .upgrade()
+            .ok_or(io::ErrorKind::ConnectionAborted)?;
+        let mut clients = projects.clients.lock().expect("clients");
+        let hosted = clients.hosted.as_mut().ok_or(io::ErrorKind::Unsupported)?;
+        *hosted.entry(project).or_default() += 1;
+        Ok(HostedProject {
+            projects: self.projects.clone(),
+            project,
+        })
+    }
+
     /// Disconnects everybody from one project, and lets nobody in until the result is
     /// dropped. They try again by themselves. What they have sent is on the disk when this
     /// returns, so it can be compared with a copy that is to go on elsewhere.
@@ -314,11 +355,7 @@ impl Server {
             project,
             changes: 0,
         };
-        for (socket, id) in clients.workers() {
-            if *id == project {
-                wire::hang_up(socket);
-            }
-        }
+        clients.hang_up_project(project);
         // Each worker finishes what it is writing, and leaves the list.
         let until = Instant::now() + CLOSING;
         while clients.workers().any(|(_, id)| *id == project) {
@@ -332,6 +369,28 @@ impl Server {
         drop(clients);
         closed.changes = projects.count_changes(project)?;
         Ok(closed)
+    }
+}
+
+/// See [`Server::host_project`].
+pub struct HostedProject {
+    projects: Weak<Projects>,
+    project: Id,
+}
+
+impl Drop for HostedProject {
+    fn drop(&mut self) {
+        let Some(projects) = self.projects.upgrade() else {
+            return;
+        };
+        let mut clients = projects.clients.lock().expect("clients");
+        let hosted = clients.hosted.as_mut().expect("embedded server");
+        let count = hosted.get_mut(&self.project).expect("hosted project");
+        *count -= 1;
+        if *count == 0 {
+            hosted.remove(&self.project);
+            clients.hang_up_project(self.project);
+        }
     }
 }
 
@@ -429,6 +488,8 @@ struct Clients {
     /// Their line has ended, but a file that they have sent is still being checked. That can take
     /// minutes, and they come back at once.
     leaving: Vec<(Arc<TcpStream>, Id)>,
+    /// The embedded server needs an open owner copy. Standalone servers serve from disk.
+    hosted: Option<HashMap<Id, usize>>,
     /// See [`Server::close_project`].
     closed: HashSet<Id>,
 }
@@ -490,7 +551,12 @@ impl Clients {
             .iter()
             .position(|s| Arc::ptr_eq(s, socket))
             .ok_or(io::ErrorKind::ConnectionAborted)?;
-        if self.closed.contains(&project) {
+        if self.closed.contains(&project)
+            || self
+                .hosted
+                .as_ref()
+                .is_some_and(|hosted| !hosted.contains_key(&project))
+        {
             return Err(io::ErrorKind::ConnectionAborted.into());
         }
         if voice {
@@ -517,6 +583,14 @@ impl Clients {
         (self.active.iter())
             .chain(&self.voices)
             .chain(&self.leaving)
+    }
+
+    fn hang_up_project(&self, project: Id) {
+        for (socket, id) in self.workers() {
+            if *id == project {
+                wire::hang_up(socket);
+            }
+        }
     }
 
     /// Somebody else can have this place now.
@@ -1335,7 +1409,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         Ok(Ok(project)) => project,
         Ok(Err(reason)) => return deny(reason),
         Err(e) if storage_limits::full(&e) => return deny(storage_limits::reason(&e)),
-        // The project is moving, and they find it by themselves.
+        // Clients keep trying when a local project closes or is about to move.
         Err(e) if e.kind() == io::ErrorKind::ConnectionAborted => return Err(e),
         Err(e) => {
             failed(&e);
@@ -2435,6 +2509,7 @@ mod tests {
                 || unreachable!(),
                 None,
                 8,
+                Clients::default(),
                 |_| Err(io::Error::other("folder acquired")),
             )
             .err()
@@ -2490,7 +2565,7 @@ mod tests {
             Err(io::ErrorKind::AddrInUse.into())
         };
         let space = |root: &Path| StorageLimits::open(root, u64::MAX, 0, u64::MAX);
-        assert!(Server::start_in(&temp.0, taken, None, 8, space).is_err());
+        assert!(Server::start_in(&temp.0, taken, None, 8, Clients::default(), space).is_err());
         let again = Server::start(&temp.0, 0).map(drop);
         go_on.unwrap()();
         again.unwrap();
@@ -2508,6 +2583,7 @@ mod tests {
             || TcpListener::bind("127.0.0.1:0"),
             None,
             8,
+            Clients::default(),
             |_| Ok(space.clone()),
         )
         .unwrap();

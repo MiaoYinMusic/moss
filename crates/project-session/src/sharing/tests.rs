@@ -1924,3 +1924,99 @@ fn what_a_server_says_after_it_has_failed_does_not_end_the_sharing_on_this_mac()
     });
     assert_eq!(rig.sharing().invite, invite);
 }
+
+fn stopped_with_an_edit_on_the_server() -> (Rig, Session, moss_sharing::Invite) {
+    let mut anna = shared();
+    let old = anna.sharing().invite.clone().unwrap();
+    let mut ben = Rig::without_project("Ben");
+    ben.join(&old);
+    until([&mut anna, &mut ben], "both have the same song", |[anna, ben]| {
+        ben.sharing().status == SharingStatus::Connected
+            && ben.sharing().unsent == 0
+            && anna.editor().seen() == ben.editor().seen()
+            && anna.editor().document() == ben.editor().document()
+    });
+    let mut other = Session::create(&anna.folder().join("Other.moss"), anna.setup()).unwrap();
+    other.share().unwrap();
+
+    let seen = anna.editor().seen();
+    ben.edit(|e| e.add_track(TrackKind::Audio, "Bass", None))
+        .unwrap();
+    ben.until("the local server has Ben's edit", |ben| {
+        ben.editor().seen() > seen && ben.sharing().unsent == 0
+    });
+    anna.stop_sharing().unwrap();
+    assert_eq!(anna.editor().seen(), seen);
+    (anna, other, old.parse().unwrap())
+}
+
+fn refusing_move_destination(rig: &Rig) -> moss_sharing::Server {
+    let server = moss_sharing::Server::start_with_limits(
+        rig.folder().join("destination"),
+        0,
+        Some([7; 32]),
+        u64::MAX,
+        0,
+    )
+    .unwrap();
+    // Without the server key, creation is refused before Welcome.
+    rig.profile
+        .set_server(&server.address().to_string(), "")
+        .unwrap();
+    server
+}
+
+#[test]
+fn a_failed_move_keeps_a_stopped_project_closed_after_it_catches_up() {
+    let (mut anna, mut other, old) = stopped_with_an_edit_on_the_server();
+    let _server = refusing_move_destination(&anna);
+    anna.begin_share().unwrap();
+    assert!(anna.sharing().is_host && anna.sharing().moving);
+    anna.sharing.back_at = None;
+    anna.until("the destination has refused creation", |anna| {
+        matches!(anna.sharing().status, SharingStatus::Refused(_))
+    });
+    assert!(refusal(&anna).contains("server key"));
+    assert!(
+        anna.project()
+            .tracks_in_order()
+            .iter()
+            .any(|track| track.name == "Bass")
+    );
+    assert!(old.check(&Default::default()).is_err());
+    other.tick();
+    assert_eq!(other.sharing().status, SharingStatus::Connected);
+
+    anna.profile.choose_server("").unwrap();
+    anna.share().unwrap();
+    anna.until("Anna shares here again", |anna| {
+        anna.sharing().status == SharingStatus::Connected
+    });
+    let resumed: moss_sharing::Invite = anna.sharing().invite.as_ref().unwrap().parse().unwrap();
+    assert!(resumed == old, "another invitation");
+    assert!(old.check(&Default::default()).is_ok());
+}
+
+#[test]
+fn changing_the_destination_during_catch_up_keeps_the_project_stopped() {
+    let (mut anna, _other, old) = stopped_with_an_edit_on_the_server();
+    let _server = refusing_move_destination(&anna);
+    anna.begin_share().unwrap();
+    assert!(anna.sharing().is_host && anna.sharing().moving);
+    anna.profile.choose_server("").unwrap();
+    anna.tick();
+    assert_eq!(refusal(&anna), super::OTHER_SERVER);
+    assert!(old.check(&Default::default()).is_err());
+}
+
+#[test]
+fn closing_during_catch_up_for_a_move_keeps_the_project_stopped() {
+    let (mut anna, _other, old) = stopped_with_an_edit_on_the_server();
+    let _server = refusing_move_destination(&anna);
+    anna.begin_share().unwrap();
+    assert!(anna.sharing().is_host && anna.sharing().moving);
+    anna.close();
+    anna.open();
+    assert_eq!(anna.sharing().status, SharingStatus::NotShared);
+    assert!(old.check(&Default::default()).is_err());
+}

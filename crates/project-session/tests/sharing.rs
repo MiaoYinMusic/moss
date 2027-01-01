@@ -1108,7 +1108,7 @@ fn the_server_comes_back_on_the_same_port() {
     assert_eq!(a.notices(), [""; 0]);
 }
 
-/// The server of a closed song stops on a thread of its own. Until then one can still join.
+/// Wait for the server of a closed song to release its port.
 fn take_port(invitation: &str) -> TcpListener {
     let moss_sharing::Address::Local(port) = invitation.parse::<Invite>().unwrap().address else {
         panic!("expected local")
@@ -1260,31 +1260,66 @@ fn an_old_invitation_opens_nothing_when_nothing_is_shared_any_more() {
     }
 }
 
-/// The server inside Moss goes on for the other song, and knows this one, too. Only programs on the
-/// same computer reach it.
 #[test]
-fn an_old_invitation_still_opens_a_stopped_song_while_another_is_shared() {
+fn an_old_invitation_cannot_open_a_stopped_song_while_another_is_shared() {
     for is_trashed in [false, true] {
         let mut a = Rig::new("Anna");
         let old = share_a_lead(&mut a);
         let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
         other.share().unwrap();
         stop_or_trash(&mut a, is_trashed);
-        let mut c = come("Cleo", &old).unwrap();
-        c.until("she sees the song", |c| {
-            is_connected(c) && c.project().tracks_in_order().len() == 1
+        assert!(come("Cleo", &old).is_err(), "in the Trash: {is_trashed}");
+
+        let mut c = Rig::without_project("Cleo");
+        c.join(other.sharing().invite.as_ref().unwrap());
+        c.until("Cleo can still join the other song", |c| {
+            other.tick();
+            is_connected(c) && c.project().name() == "Other"
         });
-        assert_eq!(track_names(&c), ["Lead"]);
-        if !is_trashed {
-            add_track(&mut c, "Hers");
-            c.until("the server has it", |c| c.sharing().unsent == 0);
-            assert_eq!(track_names(&a), ["Lead"], "Anna is not connected");
-            a.share().unwrap();
-            assert!(invite(&a) == old, "another invitation");
-            agree(&mut a, &mut c);
-            assert_eq!(track_names(&a), ["Hers", "Lead"]);
+        if is_trashed {
+            fs::rename(a.folder().join("In the Trash.moss"), a.song()).unwrap();
+            a.open();
+            a.until("Anna's restored song is shared again", is_connected);
+            let mut b = come("Ben", &old).unwrap();
+            agree(&mut a, &mut b);
+            assert_eq!(track_names(&b), ["Lead"]);
         }
     }
+}
+
+#[test]
+fn a_stopped_song_stays_closed_when_another_starts_the_local_server() {
+    let mut a = Rig::new("Anna");
+    let mut old: Invite = share_a_lead(&mut a).parse().unwrap();
+    a.stop_sharing().unwrap();
+    let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
+    other.share().unwrap();
+    let active: Invite = other.sharing().invite.as_ref().unwrap().parse().unwrap();
+    assert!(active.check(&Default::default()).is_ok());
+    // The old port can be taken between listeners. Ask the new listener about the old project.
+    old.address = active.address;
+    assert!(old.check(&Default::default()).is_err());
+}
+
+#[test]
+fn an_offline_edit_waits_until_the_owner_shares_again() {
+    let (mut a, mut b) = together();
+    let old = invite(&a);
+    let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
+    other.share().unwrap();
+
+    a.stop_sharing().unwrap();
+    b.until("Ben is offline", is_offline);
+    add_track(&mut b, "Meanwhile");
+    b.until("the edit is still in Ben's copy", |b| {
+        b.editor().unsent().count() == 1
+    });
+    assert!(track_names(&a).is_empty());
+
+    a.share().unwrap();
+    assert!(invite(&a) == old, "another invitation");
+    agree(&mut a, &mut b);
+    assert_eq!(track_names(&a), ["Meanwhile"]);
 }
 
 /// The others go on there without her.
@@ -4809,7 +4844,7 @@ fn a_project_moves_while_others_work_on_it() {
 }
 
 #[test]
-fn a_stopped_project_gets_what_others_have_done_since_before_it_moves() {
+fn a_stopped_project_gets_edits_and_files_sent_before_it_stopped_when_it_moves() {
     if !moss_sharing::test_relay::available() {
         return;
     }
@@ -4818,12 +4853,13 @@ fn a_stopped_project_gets_what_others_have_done_since_before_it_moves() {
     let mut other = Session::create(&a.folder().join("Other.moss"), a.setup()).unwrap();
     other.share().unwrap();
     let old = invite(&a);
-    a.stop_sharing().unwrap();
     add_track(&mut b, "Bass");
     let file = record(&mut b, 6, 1000);
-    b.until("the server has it", |b| {
+    b.until("the server has it before Anna stops sharing", |b| {
         b.sharing().unsent == 0 && b.sharing().uploads == Some(0)
     });
+    a.stop_sharing().unwrap();
+    b.until("Ben is offline", is_offline);
     b.close();
     assert_eq!(track_names(&a), Vec::<String>::new());
     choose(&a, &relay);

@@ -48,7 +48,7 @@ use crate::plugin_ownership::Belongings;
 use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Notice, Offer, Profile, SessionError};
 use file_transfers::Files;
-use local_server::{Closed, LocalServer};
+use local_server::{Closed, Hosted, LocalServer};
 pub use presence::Hand;
 use presence::People;
 use settling::{Settling, Told};
@@ -131,8 +131,8 @@ pub(crate) struct Sharing {
     /// A new project is not shared until the first welcome.
     creating: Option<Creation>,
     moving: Option<Move>,
-    /// The server, if it runs here.
-    host: Option<Arc<LocalServer>>,
+    /// Keeps this project available on the server inside Moss.
+    host: Option<Hosted>,
     /// See [`COMING_BACK`].
     back_at: Option<Instant>,
     /// It connects again by itself after an interruption.
@@ -166,6 +166,8 @@ pub(crate) struct Sharing {
 struct Move {
     /// The server that the person has agreed to.
     to: Address,
+    /// Whether the local share was active before the move started.
+    was_shared: bool,
     listed: bool,
     without: usize,
     look_at: Instant,
@@ -324,17 +326,19 @@ impl Sharing {
             let host = LocalServer::start(&core.profile)?;
             if Address::Local(host.address()) != invite.address {
                 invite.address = host.address().into();
-                if let Some(folder) = core.editor.folder_mut() {
+                if self.moving.as_ref().is_none_or(|it| it.was_shared)
+                    && let Some(folder) = core.editor.folder_mut()
+                {
                     invite::remember(folder, &invite)?;
+                    core.notice(
+                        "Another program uses the port of this shared project, so it has a new \
+                         invitation. Send that to the others. They join with it, and choose the \
+                         copy that they have.",
+                    );
                 }
-                core.notice(
-                    "Another program uses the port of this shared project, so it has a new \
-                     invitation. Send that to the others. They join with it, and choose the \
-                     copy that they have.",
-                );
                 self.invite = Some(invite.clone());
             }
-            self.host = Some(host);
+            self.host = Some(host.host_project(invite.project)?);
             // Also if the server has not stopped: a move that has failed had closed the project.
             self.back_at = Some(Instant::now() + COMING_BACK);
         }
@@ -1011,9 +1015,11 @@ impl Sharing {
                     false => None,
                 };
                 let Some(closed) = closed else {
-                    // Others have worked on it since. First, it has to get that.
-                    self.resume(core, invite)?;
-                    return self.move_soon(core, !self.invitation_only, 0);
+                    // Catch up for the move without saving an active local share.
+                    self.move_soon(core, !self.invitation_only, 0)?;
+                    self.invite = Some(invite);
+                    self.connect(core);
+                    return Ok(());
                 };
                 from = Some(From {
                     closed,
@@ -1077,6 +1083,10 @@ impl Sharing {
         let now = Instant::now();
         self.moving = Some(Move {
             to: server.address().clone(),
+            was_shared: core
+                .editor
+                .folder()
+                .is_some_and(|folder| folder.local().invite.is_some()),
             listed,
             without,
             look_at: now,
@@ -1201,6 +1211,7 @@ impl Sharing {
         let still_wanted = self.files.still_wanted();
         *self = Self {
             previously_shared: true,
+            former: self.former.take(),
             invitation_only: !it.listed,
             ..Self::default()
         };
@@ -1208,16 +1219,27 @@ impl Sharing {
         let from = From {
             closed,
             invite: invite.clone(),
-            was_shared: true,
+            was_shared: it.was_shared,
         };
         if let Err(error) = self.create(core, CREATION, Some(from)) {
-            self.invite = Some(invite);
-            self.connect(core);
-            self.stay(core, error.to_string());
+            if it.was_shared {
+                self.invite = Some(invite);
+                self.connect(core);
+                self.stay(core, error.to_string());
+            } else {
+                self.creation_failed(core, error.to_string());
+            }
         }
     }
 
     fn stay(&mut self, core: &mut Core, reason: String) {
+        if self.moving.as_ref().is_some_and(|it| !it.was_shared) {
+            self.room.leave(core);
+            if !core.transport.recording {
+                core.restore_own_cycle();
+            }
+            return self.creation_failed(core, reason);
+        }
         self.moving = None;
         self.state.moving = false;
         self.state.not_moved = Some(reason);
@@ -1270,10 +1292,13 @@ impl Sharing {
         };
         let invite = Invite::new(address)
             .map_err(|error| SessionError::Io("The project could not be shared", error))?;
-        if host.is_some() {
-            local_server::make_room_for(&core.profile, &invite.project)?;
-        }
-        self.host = host;
+        self.host = match host {
+            Some(host) => {
+                local_server::make_room_for(&core.profile, &invite.project)?;
+                Some(host.host_project(invite.project)?)
+            }
+            None => None,
+        };
         let until = Instant::now() + timeout;
         let client = Client::create_until(
             ClientConfig {

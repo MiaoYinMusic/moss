@@ -149,6 +149,8 @@ The page must show `{"moss":1}`.
 
 If this copy of Moss hosts the project locally, choose a server, click **Share Through Server…**, then click **Share Through Server** to confirm. Moss moves the project to the server and creates a new invitation.
 
+A project you stopped sharing may briefly be shared from this Mac while Moss catches up before moving it. Sharing stays stopped if the move fails or you close the project before the new server accepts it.
+
 If you do this right after opening the project, or again right after a move that failed, Moss waits up to 6 seconds so that the others can connect again and send what they did meanwhile. If someone who is connected has made an edit that does not fit together with someone else’s, their Moss first has to take it back or make it again. That can take until they stop recording, and Moss waits up to 10 seconds for it. If they are still recording then, the project stays on this Mac. Try again when they stop. Anything that has not arrived when the project moves, such as an unfinished recording, stays only in that person’s copy.
 
 ## Invite others
@@ -156,9 +158,9 @@ If you do this right after opening the project, or again right after a move that
 - To invite someone to **one project**, click **Share**, then **Copy**, and send the invitation. The other person opens Moss, chooses **Join** and pastes it.
 - To invite someone to **the whole server**, open **Settings → Sharing** and click **Copy Link** next to the server. Anyone with this link can open the listed projects and share new ones on your server. Send it only to people you trust.
 
-**An invitation to a project keeps working** as long as the project is on the server. **Leave…** ends only the connection of your own copy, and **Move to Trash…** moves only your copy. Anyone who has the invitation can still open and edit the project on the server. Moss cannot withdraw an invitation. To go on without those who have it, choose **File → Save As…** and share the new project, which gets an invitation of its own.
+**An invitation to a project on a separate server keeps working** as long as the project is on that server. **Leave…** ends only the connection of your own copy, and **Move to Trash…** moves only your copy. Anyone who has the invitation can still open and edit the project on the server. Moss cannot withdraw an invitation. To go on without those who have it, choose **File → Save As…** and share the new project, which gets an invitation of its own.
 
-**When you share a project from your own Mac** without a server, only other windows and users on this Mac can join. **Stop Sharing…** disconnects your copy. While you share another project from this Mac, whoever has the old invitation can still open and edit the project here, as it was last shared. You get these edits when you share it again. Once you move a project from your Mac to a server, its old invitation no longer works.
+**When you share a project from your own Mac** without a server, only other windows and users on this Mac can join. Only projects you have open and shared can be joined. **Stop Sharing…** disconnects the other windows. They can keep working in their own copies. When you share the project here again, the same invitation works and offline edits sync. If another program has taken the port, Moss gives you a new invitation to send. Once you move a project from your Mac to a server, its old invitation no longer works.
 
 In **Stop Sharing?** and **Leave Shared Project?**, you can wait while Moss checks and uploads the remaining files. The count updates as files finish. When all files are ready, the warning goes away. If a check or upload fails, use **Cancel** to see the error in **Share**. If you disconnect before the files arrive, others won’t hear regions that still need files from your copy. To send the remaining files, share the project again or reopen it on the same server.
 
