@@ -220,20 +220,49 @@ impl Keys {
     pub fn names(self, at: Frame) -> Vec<(Frame, Div)> {
         let all = self.places(live::bounds(at));
         let all = all.filter(|(key, ..)| key % 12 == 0);
-        all.map(|(key, _, rect)| name_on(key, rect, 0., 0x29302e))
+        all.map(|(key, _, rect)| name_on(key, key_name(key), rect, 0., 0x29302e))
             .collect()
     }
 
     /// The same on a dark keyboard, where those that are `bright` have a name as well.
     pub fn names_on_dark(self, at: Frame, bright: &[u8]) -> Vec<(Frame, Div)> {
-        let all = self.places(live::bounds(at));
-        let names = all.filter_map(|(key, _, rect)| {
-            let is_bright = bright.contains(&key);
-            let ink = if is_bright { DARK } else { look::INK };
-            // One with an octave below 0 is a little wider than a narrow key.
-            is_named(key, is_bright).then(|| name_on(key, rect, 4., ink))
-        });
-        names.collect()
+        self.dark_names(at, bright, |key, is_bright| {
+            is_named(key, is_bright).then(|| key_name(key))
+        })
+    }
+
+    /// The names of a window with keys wide enough to name the accidentals when lit.
+    pub fn names_on_dark_with(
+        self,
+        at: Frame,
+        bright: &[u8],
+        name: impl Fn(u8) -> String,
+    ) -> Vec<(Frame, Div)> {
+        self.dark_names(at, bright, |key, is_bright| {
+            (key.is_multiple_of(12) || is_bright).then(|| name(key))
+        })
+    }
+
+    fn dark_names(
+        self,
+        at: Frame,
+        bright: &[u8],
+        name: impl Fn(u8, bool) -> Option<String>,
+    ) -> Vec<(Frame, Div)> {
+        self.places(live::bounds(at))
+            .filter_map(|(key, _, rect)| {
+                let is_bright = bright.contains(&key);
+                let ink = if is_bright { DARK } else { look::INK };
+                Some(name_on(key, name(key, is_bright)?, rect, 4., ink))
+            })
+            .collect()
+    }
+
+    /// A violet contour follows the part of the key above its neighbors.
+    pub fn hand_edge(self, b: Rect, key: u8, color: Hsla) -> Option<Shape> {
+        let mut edge = PathBuilder::fill();
+        self.outline(&mut edge, b, key, px(1.5));
+        Some((edge.build().ok()?, color.into()))
     }
 
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
@@ -456,7 +485,7 @@ fn dot_place(key: u8, is_bright: bool, b: Rect) -> Pos {
 }
 
 /// The name of a key at its foot, in this color. It can be so much wider on each side.
-fn name_on(key: u8, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
+fn name_on(key: u8, name: String, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
     let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
     let text = div()
         .size_full()
@@ -468,7 +497,7 @@ fn name_on(key: u8, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(ink))
         .debug_selector(move || format!("key-name-{key}"))
-        .child(key_name(key));
+        .child(name);
     ((x - beside, foot - 17., wide + 2. * beside, 16.), text)
 }
 

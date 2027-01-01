@@ -536,6 +536,20 @@ impl Parameters {
                     ),
             };
             let line = line
+                .when(
+                    matches!(&look, Lines::Groups(starts) if starts.contains(&i)),
+                    |d| {
+                        d.relative().child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(6.))
+                                .right(px(6.))
+                                .h(px(1.))
+                                .bg(gpui::rgba(0xffffff24)),
+                        )
+                    },
+                )
                 .rounded(px(5.))
                 .cursor_pointer()
                 .whitespace_nowrap()
@@ -655,6 +669,16 @@ impl Parameters {
     /// A face for each item of a choice, which a press chooses. The chosen one is the stop for Tab.
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
+        self.each_indexed_item(frame, id, |_, label, on| face(label, on))
+    }
+
+    /// The same, with the item index for a button that has its own picture.
+    pub fn each_indexed_item(
+        &self,
+        frame: Div,
+        id: u16,
+        face: impl Fn(usize, &'static str, bool) -> Div,
+    ) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
         if !self.is_asked() {
             self.stops.rows.borrow_mut().insert(id);
@@ -663,7 +687,7 @@ impl Parameters {
         let open = p.item(self.value(id));
         frame.children(items.iter().enumerate().map(|(i, &label)| {
             let label = text::item_of(p, label);
-            self.target(face(label, open == i), Target::Tab(id, i))
+            self.target(face(i, label, open == i), Target::Tab(id, i))
         }))
     }
 
