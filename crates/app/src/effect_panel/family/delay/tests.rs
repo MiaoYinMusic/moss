@@ -562,7 +562,11 @@ fn the_grip_of_feedback_keeps_its_echo_when_others_come() {
 }
 
 /// One moves the pointer away from a grip and sees where the grip is then.
-fn pull_grip(grip: &'static str, by: (f32, f32), cx: &mut VisualTestContext) -> (Pos, Pos) {
+pub(super) fn pull_grip(
+    grip: &'static str,
+    by: (f32, f32),
+    cx: &mut VisualTestContext,
+) -> (Pos, Pos) {
     let at = center(cx, grip);
     let to = at + point(px(by.0), px(by.1));
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
@@ -571,7 +575,7 @@ fn pull_grip(grip: &'static str, by: (f32, f32), cx: &mut VisualTestContext) -> 
     (to, center(cx, grip) - to)
 }
 
-fn let_go(at: Pos, cx: &mut VisualTestContext) {
+pub(super) fn let_go(at: Pos, cx: &mut VisualTestContext) {
     cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
     paint(cx);
 }

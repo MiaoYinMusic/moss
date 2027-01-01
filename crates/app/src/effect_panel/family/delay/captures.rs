@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Input, open_list};
+use crate::effect_panel::dynamics::bench::{Bench, drums};
 use gpui::{MouseMoveEvent, PlatformInput};
 
 const DEVICE: Face = Face::Fx(Effect::Delay);
@@ -19,7 +20,7 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ),
     ("effect-delay", LEAD),
     (
-        "effect-delay-ping",
+        "effect-delay-ping-pong",
         preset(|panels, data, cx| load(panels, data, "Drum Ping", &[], cx)),
     ),
     (
@@ -54,6 +55,8 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         },
     ),
     ("effect-delay-pulled", after(pull)),
+    ("effect-delay-sounding", preset(sounding)),
+    ("effect-delay-held", preset(held)),
     (
         "effect-delay-others",
         FamilyCapture {
@@ -116,6 +119,48 @@ fn load(
 fn off(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {
     data.bypassed = true;
     lead(panels, data, cx);
+}
+
+/// For one picture of thirty in a second.
+const PICTURE: usize = 1600;
+
+/// Drums play into it, and the echoes step back behind them.
+fn sounding(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    load(panels, data, "Lead Dotted", &[(DUCKING, 9.)], cx);
+    let mut bench = listen(panels, slot, cx);
+    // The last hit is a tenth of a second old.
+    play(panels, slot, &mut bench, 153, drums, cx);
+}
+
+/// Somebody presses Freeze, and then only the loop sounds.
+fn held(panels: &mut Panels, data: PanelData, cx: &mut Context<Panels>) {
+    let slot = data.slot;
+    load(panels, data, "Lead Dotted", &[], cx);
+    let mut bench = listen(panels, slot, cx);
+    play(panels, slot, &mut bench, 60, drums, cx);
+    bench.controls.set(FREEZE, 1.);
+    panels.set_values(slot, &[(FREEZE, 1.)].into(), cx);
+    play(panels, slot, &mut bench, 37, |_| [0.; 2], cx);
+}
+
+fn listen(panels: &Panels, slot: u128, cx: &App) -> Bench {
+    let panel = panels.get(slot).expect("the window").panel.read(cx);
+    Bench::new(Effect::Delay, panel.parameters.read(cx).values())
+}
+
+fn play(
+    panels: &mut Panels,
+    slot: u128,
+    bench: &mut Bench,
+    pictures: usize,
+    sound: impl Fn(i64) -> [f32; 2] + Copy + 'static,
+    cx: &mut App,
+) {
+    for _ in 0..pictures {
+        bench.play(PICTURE, &sound, None);
+        bench.tell(|news| panels.hear(slot, news, cx));
+    }
 }
 
 /// The widest text in each field, to see that it has room.

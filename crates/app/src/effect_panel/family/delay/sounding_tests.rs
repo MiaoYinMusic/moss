@@ -1,9 +1,9 @@
 //! What the window of the Delay shows while it sounds, against a Delay that sounds.
 
-use super::tests::{open, paint, presets, values};
+use super::tests::{let_go, open, paint, presets, pull_grip, values};
 use super::*;
 use crate::effect_panel::dynamics::bench::{self, Bench, drums};
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use moss_project_session::EffectSlice;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -580,6 +580,46 @@ fn is_as_good_as(a: &[[f32; 2]], b: &[[f32; 2]]) -> bool {
         let pairs = a.iter().flatten().zip(b[by..].iter().flatten());
         pairs.map(|(a, b)| energy(a - b)).sum::<f64>() < whole * 0.001
     })
+}
+
+/// Freeze takes the grip of Feedback away from under a hand. The hand goes on turning the number,
+/// and it ends as each pull does.
+#[gpui::test]
+fn a_pull_ends_also_if_freeze_takes_its_grip_away(cx: &mut TestAppContext) {
+    let all = clear(&[(TIME, 200.), (FEEDBACK, 60.)]);
+    for is_given_up in [false, true] {
+        let mut bench = Bench::new(Effect::Delay, &all);
+        let (panels, panel, cx) = window(&bench, cx);
+        for _ in 0..20 {
+            step(&mut bench, &panels, drums, cx);
+        }
+        let feedback = |cx: &VisualTestContext| {
+            cx.read(|cx| panel.read(cx).parameters.read(cx).value(FEEDBACK))
+        };
+        let (to, _) = pull_grip("feedback", (0., -10.), cx);
+        let pulled = feedback(cx);
+        assert!(pulled > 60.);
+        // Somebody else presses Freeze.
+        turn(&bench, &panels, FREEZE, 1., cx);
+        step(&mut bench, &panels, drums, cx);
+        step(&mut bench, &panels, drums, cx);
+        assert!(cx.debug_bounds("feedback").is_none());
+        let on = to - point(px(0.), px(5.));
+        cx.simulate_mouse_move(on, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        assert!(feedback(cx) > pulled, "the number is still in the hand");
+        let left = if is_given_up {
+            panels.update(cx, |panels, cx| assert!(panels.escape(cx)));
+            60.
+        } else {
+            feedback(cx)
+        };
+        let_go(on, cx);
+        assert!(own(&panel, cx, |_, shown| shown.before.is_none()));
+        cx.simulate_mouse_move(to, None, Modifiers::none());
+        paint(cx);
+        assert_eq!(feedback(cx), left);
+    }
 }
 
 /// A number is quiet while Freeze holds if the sound is the same without it, and only then.

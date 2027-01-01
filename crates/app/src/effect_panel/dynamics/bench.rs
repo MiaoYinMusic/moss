@@ -20,7 +20,8 @@ pub(in crate::effect_panel) struct Bench {
     /// The frame of the song that comes next.
     pub at: i64,
     is_playing: bool,
-    /// Its own clock, which goes as fast as it plays.
+    /// Its own clock, which goes as fast as it plays. It begins a minute ahead, because a window
+    /// can have heard other news with the real time before.
     now: Instant,
 }
 
@@ -35,7 +36,7 @@ impl Bench {
             bars: Bars::default(),
             at: 0,
             is_playing: false,
-            now: Instant::now(),
+            now: Instant::now() + Duration::from_secs(60),
         }
     }
 
