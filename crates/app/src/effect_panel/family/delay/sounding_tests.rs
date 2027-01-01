@@ -470,7 +470,7 @@ fn a_held_loop_is_drawn_as_it_sounds() {
         assert!(seen >= 9, "{seen}");
         // The line goes on behind the edge.
         let view = View::new(walls.span_ms, walls.lanes.into());
-        for side in view.sides() {
+        for side in view.sides(&walls) {
             let tops = pictures::tops(*side, &walls, view);
             assert!(tops.last().unwrap().0 >= walls::EDGE as f32);
             assert!(tops.iter().all(|top| (top.1 - tops[0].1).abs() < 0.01));

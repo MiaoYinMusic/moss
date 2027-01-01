@@ -145,7 +145,7 @@ pub(super) fn ground(walls: &Walls, view: View, bar: f64) -> Vec<Stroke> {
         }
         all.push(stroke(vec![(x, 183.), (x, 187.)], 1., white(0.26)));
     }
-    for &side in view.sides() {
+    for &side in view.floors() {
         let floor = view.floor(side);
         let (front, behind) = (sharp(floor), sharp(floor - back));
         all.push(stroke(vec![(start, front), (edge, front)], 1., white(0.22)));
@@ -178,7 +178,11 @@ pub(super) fn dry(high: f64, view: View, color: impl Into<Hsla>) -> Vec<Stroke> 
         let ends = [floor, floor - high].map(|y| (START as f32, y as f32));
         stroke(ends.into(), 2.5, Ink::One(color))
     };
-    view.sides().iter().filter(|_| high > 0.).map(bar).collect()
+    view.floors()
+        .iter()
+        .filter(|_| high > 0.)
+        .map(bar)
+        .collect()
 }
 
 /// The wall of one echo.
@@ -216,7 +220,7 @@ pub(super) fn walls(walls: &Walls, view: View, taken: usize) -> Vec<Wall> {
     let share = walls.share();
     let echoes = walls.echoes.iter().enumerate();
     let mut seen: Vec<_> = echoes
-        .filter(|(_, echo)| view.sides().contains(&echo.side) && view.x(echo.ms) <= EDGE)
+        .filter(|(_, echo)| view.sides(walls).contains(&echo.side) && view.x(echo.ms) <= EDGE)
         .map(|(n, echo)| (n, echo, walls.is_own(echo)))
         .collect();
     seen.sort_by_key(|(_, echo, is_own)| (echo.side, *is_own));
@@ -451,7 +455,7 @@ pub(super) fn tops(side: usize, walls: &Walls, view: View) -> Vec<Point> {
 /// `other` are those of the press, or the ones that are set while a curve lets one hear these.
 pub(super) fn falling(walls: &Walls, other: Option<&Walls>, view: View, on: bool) -> Vec<Stroke> {
     let mut all = Vec::new();
-    for &side in view.sides() {
+    for &side in view.sides(walls) {
         let line = tops(side, walls, view);
         let old = other.map_or(Vec::new(), |other| tops(side, other, view));
         if old.len() > 1 && old != line {

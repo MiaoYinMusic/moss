@@ -265,7 +265,7 @@ const CUT_WORDS: f32 = 78.;
 /// What no name covers: the walls, the lines over them, the dry sound and the words beside it.
 fn taken(walls: &Walls, view: View, dry: f64) -> Vec<Rect> {
     let mut all = Vec::new();
-    for &side in view.sides() {
+    for &side in view.sides(walls) {
         let floor = view.floor(side) as f32;
         let echoes = walls.echoes.iter().filter(|echo| echo.side == side);
         let echoes = echoes.filter(|echo| view.x(echo.ms) <= EDGE);

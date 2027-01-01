@@ -344,9 +344,19 @@ impl View {
             .min(34. - 6. * self.split)
     }
 
-    /// The sides that have a lane of their own. In the only one both sound the same.
-    pub fn sides(&self) -> &'static [usize] {
+    /// The sides that have a floor of their own.
+    pub fn floors(&self) -> &'static [usize] {
         if self.split == 0. { &[0] } else { &[0, 1] }
+    }
+
+    /// The sides whose echoes one sees. Where both sound the same, one lane says it, and where not,
+    /// both are there also before the lanes begin to part.
+    pub fn sides(&self, walls: &Walls) -> &'static [usize] {
+        if walls.lanes == 2 {
+            &[0, 1]
+        } else {
+            self.floors()
+        }
     }
 
     pub fn outline(&self, lean: f64, [low_hz, high_hz]: [f64; 2]) -> Outline {

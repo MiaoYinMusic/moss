@@ -752,6 +752,18 @@ fn lanes_split_only_if_the_pull_changes_a_time(cx: &mut TestAppContext) {
     assert_eq!(split(cx), 0.);
 }
 
+/// They would be gone for one picture, until the lanes begin to part.
+#[gpui::test]
+fn the_right_echoes_are_there_before_the_lanes_part(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx, &DELAY, &[]);
+    set(&panels, &values(&[(PING_PONG, 1.)]), cx);
+    let scene = scene(&panel, cx);
+    assert_eq!(scene.view.split, 0.);
+    let all = super::pictures::walls(&scene.heard, scene.view, 0);
+    let sides = all.iter().map(|wall| scene.heard.echoes[wall.echo].side);
+    assert!(sides.into_iter().any(|side| side == 1));
+}
+
 /// A picture is made again only when its numbers change, so they have to have all that is in it.
 #[gpui::test]
 fn what_one_turns_in_the_delay_is_drawn_again(cx: &mut TestAppContext) {
@@ -858,6 +870,34 @@ fn one_sees_what_somebody_else_holds_in_the_delay(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn each_number_of_the_delay_shows_the_hand_of_somebody_else(cx: &mut TestAppContext) {
+    static ALL: Family = Family {
+        notes: |shown| {
+            let mut notes = notes(shown);
+            for p in Effect::Delay.parameters() {
+                notes.entry(p.id).or_default().hand = Some("Ben".into());
+            }
+            notes
+        },
+        ..DELAY
+    };
+    let (panels, _, cx) = open(cx, &ALL, &[]);
+    let mut seen = std::collections::BTreeSet::new();
+    for own in [&[][..], &[(SYNC, 0.)], &[(DUAL, 1.)]] {
+        set(&panels, &values(own), cx);
+        for p in Effect::Delay.parameters() {
+            let tag: &'static str = format!("hand-{}", p.id).leak();
+            if let Some(tag) = cx.debug_bounds(tag) {
+                assert!(tag.size.width > px(20.), "{}", p.name);
+                seen.insert(p.id);
+            }
+        }
+    }
+    let all: Vec<_> = Effect::Delay.parameters().iter().map(|p| p.id).collect();
+    assert_eq!(seen.into_iter().collect::<Vec<_>>(), all);
+}
+
 /// On a display without Retina a line of less than a point can fall between two pixels.
 #[gpui::test]
 fn no_line_of_the_delay_is_thinner_than_a_pixel(cx: &mut TestAppContext) {
@@ -873,6 +913,7 @@ fn no_line_of_the_delay_is_thinner_than_a_pixel(cx: &mut TestAppContext) {
         pictures::dry(88., view, gpui::white()),
         at_rest(walls, view, &all, true),
         pictures::falling(walls, None, view, true),
+        pictures::light(walls, view, &all, &vec![0.1; walls.echoes.len()]),
     ];
     for stroke in strokes.iter().flatten() {
         assert!(stroke.width.is_none_or(|width| width >= 1.));
