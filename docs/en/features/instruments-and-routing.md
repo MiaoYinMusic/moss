@@ -212,7 +212,7 @@ Pull the handle on the curve to set Curve. Pull the handles of Maximum and Minim
 
 The first bar is the original note. The bars to its right show the echoes in time. Their height shows velocity. If Pitch changes, the echoes form a staircase. An echo left out by Chance is an outline. Before you play, the window shows an example. As you play, each echo lights up while it sounds.
 
-Pull the Interval grip under the first echo or the Repeats grip at the end of the row. Interval runs from short to long in the window. Pull the Velocity Ratio grip up or down to change how quickly the echoes fade. When the staircase is visible, pull its Pitch grip up or down.
+Pull the Interval grip under the first echo or the Repeats grip at the end of the row. In the window, Interval runs from 1/32 T to 1/4 D. Pull the Velocity Ratio grip up or down to change how quickly the echoes fade. When the staircase is visible, pull its Pitch grip up or down.
 
 ### Vary notes in the Randomizer
 

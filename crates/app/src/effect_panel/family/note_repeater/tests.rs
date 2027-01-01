@@ -128,7 +128,9 @@ fn stage_controls(desk: &mut Desk<'_>) {
 }
 
 #[gpui::test]
-fn the_list_of_interval_goes_from_short_to_long_and_stores_the_old_number(cx: &mut TestAppContext) {
+fn the_list_of_interval_begins_with_the_shortest_and_stores_the_old_number(
+    cx: &mut TestAppContext,
+) {
     let mut hands = midi::desk::Hands::<Repeater>::open(cx, (EFFECT, &REPEATER), |_, _| {});
     let knob = hands.cx.debug_bounds("knob-3041").unwrap().center();
     hands.down(knob, Modifiers::none());
