@@ -126,7 +126,7 @@ const HANDS: Family = Family {
 
 fn snare_preset(data: PanelData, changes: &[(u16, f64)]) -> PanelData {
     let changes = [&[(HYSTERESIS, 6.)], changes].concat();
-    preset(data, ("Snare", "Snare"), &changes)
+    preset(data, ("Snare", t!("Snare")), &changes)
 }
 
 fn play_snare(

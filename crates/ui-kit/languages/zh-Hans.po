@@ -3057,7 +3057,7 @@ msgid "Gentle Top"
 msgstr "柔和上限"
 
 msgid "Gets quieter in mono"
-msgstr "单声道播放时音量会变小"
+msgstr "合成单声道时音量会变小"
 
 msgid "Getting the last settings of the plug-ins…"
 msgstr "正在获取插件的最后设置…"
