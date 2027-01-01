@@ -5606,6 +5606,9 @@ mod tests {
         assert!(window.debug_bounds("answer-1").is_some());
         assert!(window.debug_bounds("answer-2").is_none());
         window.simulate_keystrokes("escape");
+        window.simulate_event(gpui::KeyUpEvent {
+            keystroke: commands::pressed_keystroke("escape"),
+        });
         cx.run_until_parked();
         wait_for_files(cx);
         assert!(window.debug_bounds("answer-2").is_some());

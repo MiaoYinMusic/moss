@@ -576,8 +576,9 @@ fn a_later_region_that_would_cover_an_original_moves_the_whole_paste(cx: &mut Te
     assert_eq!(r.playhead(), (8 * BAR) as f64);
 
     r.press("cmd-z", false);
-    let strip = r.in_seek_strip(3 * BAR);
-    r.click(strip);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+    // Following the paste can leave the gap outside the ruler.
+    r.timeline.update(r.cx, |t, cx| t.go_to(3 * BAR, cx));
     r.press("cmd-v", false);
     assert_eq!(starts(&mut r), [2 * BAR, 3 * BAR, 4 * BAR, 5 * BAR]);
 }

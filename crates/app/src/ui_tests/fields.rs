@@ -85,6 +85,7 @@ fn hold_the_keys_for_fields(says_it_repeats: bool, cx: &mut TestAppContext) {
         let mut marker = None;
         rig.edit(|e| {
             marker = Some(e.add_marker(0, "Intro").unwrap());
+            e.rename_clips(&[MIDI, DRUMS], "Beat").unwrap();
         });
         if row != 0 {
             let (_, start) = rig.clip(DRUMS);
