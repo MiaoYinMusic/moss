@@ -240,15 +240,17 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let on = !panel.data.bypassed;
     let free = usize::from(params.value(SYNC) == 0.);
     let [left, right] = TIMES.map(|ids| ids[free]);
+    // So wide that the ring keeps its distance with each word.
+    let beside = |id, name| look::switch(params, id, name).w(px(44.)).px_0();
     let dials = [
         Slot::new(left, Large)
             .wide(148.)
             .ring_left(25.)
-            .beside(look::switch(params, SYNC, n!("Sync"))),
+            .beside(beside(SYNC, n!("Sync"))),
         Slot::new(right, Middle)
             .wide(126.)
             .ring_left(24.)
-            .beside(look::switch(params, DUAL, n!("Dual"))),
+            .beside(beside(DUAL, n!("Dual"))),
         Slot::new(FEEDBACK, Large).wide(112.),
         Slot::new(DRIVE, Small).wide(77.),
         Slot::new(DIFFUSION, Small).wide(85.),
