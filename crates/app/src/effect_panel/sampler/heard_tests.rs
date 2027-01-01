@@ -239,10 +239,10 @@ fn a_file_that_arrives_takes_the_place_of_its_bar(cx: &mut TestAppContext) {
 fn an_unreadable_file_offers_another_one(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
     stand.told();
-    let id = stand.data.zones[1].id;
+    let (id, file) = (stand.data.zones[1].id, stand.data.zones[1].zone.file);
     give_state(&mut stand, FileState::Damaged, cx);
     click(cx, "replace-sample");
-    assert_eq!(stand.told(), [PanelEvent::ReplaceSample(id)]);
+    assert_eq!(stand.told(), [PanelEvent::ReplaceSample(id, file)]);
     // These can be fine, so nobody is asked to replace them.
     for state in [
         FileState::Missing,

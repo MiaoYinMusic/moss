@@ -134,6 +134,14 @@ pub(super) fn audition(panel: &mut Panel, id: ZoneId, cx: &mut Context<Panel>) {
 
 /// One line per zone or slice set, and which line contains the open zone.
 pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<&ZoneView>, usize) {
+    // One pass over the zones finds those of each file.
+    let mut files: HashMap<_, Vec<_>> = HashMap::new();
+    for view in &data.zones {
+        if is_slicing && view.turn_of.is_none() {
+            let of_file = files.entry(view.zone.file).or_default();
+            of_file.push((view.id, view.zone));
+        }
+    }
     let mut all = Vec::new();
     let mut seen = HashSet::new();
     let mut chosen = 0;
@@ -145,7 +153,7 @@ pub(super) fn listed(data: &PanelData, is_slicing: bool, first: ZoneId) -> (Vec<
             chosen = all.len();
         }
         if is_slicing && view.turn_of.is_none() {
-            for (id, _) in slice_set(view.id, cuts::file_zones(data, view.zone.file)) {
+            for (id, _) in slice_set(view.id, files[&view.zone.file].iter().copied()) {
                 seen.insert(id);
                 if id == first {
                     chosen = all.len();

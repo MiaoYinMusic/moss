@@ -165,8 +165,8 @@ pub enum PanelEvent {
     AddSamples(u128),
     /// They take turns with this sample.
     AddTurns(moss_project_model::ZoneId),
-    /// One of them comes in the place of this sample.
-    ReplaceSample(moss_project_model::ZoneId),
+    /// One file comes in the place of this one, if the sample still has it then.
+    ReplaceSample(moss_project_model::ZoneId, moss_project_model::FileHash),
     /// Moss listens to this sample, or to all of a Sampler, and then changes them. This takes its
     /// time, see [`Running`]. The same event again gives it up.
     FindLoop(moss_project_model::ZoneId),

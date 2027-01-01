@@ -1210,6 +1210,32 @@ fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
     assert_eq!(ids(&stand, true), [1, 4, 5, 6]);
 }
 
+/// Each picture of the controls makes the list, also while it is closed.
+#[gpui::test]
+fn the_list_of_many_files_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
+    let (stand, _) = Stand::new(cx, LARGE);
+    let quickest = |count: u128| {
+        let mut data = stand.data.clone();
+        let another = |n: u128| {
+            let mut view = data.zones[0].clone();
+            view.id = ZoneId::from_raw(n + 1);
+            view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            view
+        };
+        data.zones = (0..count).map(another).collect();
+        let time = |_| {
+            let begin = std::time::Instant::now();
+            let (all, _) = stage::listed(&data, true, ZoneId::from_raw(1));
+            assert_eq!(all.len() as u128, count);
+            begin.elapsed()
+        };
+        (0..8).map(time).min().unwrap()
+    };
+    // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
+    let [few, many] = [500, 8_000].map(quickest);
+    assert!(many < 100 * few, "{few:?} and {many:?}");
+}
+
 #[gpui::test]
 fn the_sample_list_plays_each_choice_until_the_next_one(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);

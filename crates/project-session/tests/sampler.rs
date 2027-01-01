@@ -418,7 +418,7 @@ fn files_take_turns_or_replace_a_sample_in_one_step() {
 
     // Another file with what was set for the keys. Its loop was in the old file.
     let files = FileImport::start_samples(&rig, vec![paths[2].clone()]);
-    finish_samples(&mut rig, files, SampleUse::Instead(first)).unwrap();
+    finish_samples(&mut rig, files, SampleUse::Instead(first, set.file)).unwrap();
     let (name, now) = names(&rig).remove(0);
     assert!(name.starts_with("Three"), "{name}");
     assert_ne!(now.zone.file, set.file);
@@ -438,6 +438,29 @@ fn files_take_turns_or_replace_a_sample_in_one_step() {
     let why = finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap_err();
     assert_eq!(why, "Choose a sample that is still in the project.");
     assert_eq!(names(&rig).len(), 0);
+}
+
+#[test]
+fn a_replacement_leaves_the_file_that_a_friend_has_chosen_meanwhile() {
+    let mut rig = Rig::new("Anna");
+    let paths = [("One.wav", 57.), ("Two.wav", 58.)].map(|(name, key)| tone(&rig, name, key, 1.));
+    load(&mut rig, SampleTarget::New, &paths[..1]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (id, old) = zones(&rig, slot)[0];
+
+    let files = FileImport::start_samples(&rig, paths[1..].to_vec());
+    let of_ben = Zone {
+        file: FileHash([7; 32]),
+        ..old
+    };
+    rig.edit(|e| e.replace_sample(id, of_ben, "Ben.wav"))
+        .unwrap();
+    let why = finish_samples(&mut rig, files, SampleUse::Instead(id, old.file)).unwrap_err();
+    assert_eq!(
+        why,
+        "Somebody has changed this sample meanwhile. Try again."
+    );
+    assert_eq!(zones(&rig, slot), [(id, of_ben)]);
 }
 
 // ---- recordings that take turns ----------------------------------------------------
