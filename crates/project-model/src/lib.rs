@@ -40,7 +40,7 @@ pub use project::stacks::StackKind;
 mod change_table;
 mod time;
 pub use project::sampler_zones::{
-    MIN_SLICE, MOST_TURNS, SliceEdit, SliceMapping, Sound, Zone, clean_slice_frames,
+    MIN_SLICE, MOST_TURNS, SliceEdit, SliceMapping, Sound, TURNS_FULL, Zone, clean_slice_frames,
     free_slice_keys, slice_mapping, slice_set,
 };
 

@@ -355,9 +355,7 @@ impl Editor {
         let (slot, _) = self.project().zone(first).ok_or(GONE)?;
         check(turn)?;
         if self.project().turns_of(first).count() + 1 >= MOST_TURNS {
-            return Err(EditError::Impossible(
-                "16 recordings already take turns here. Remove one first.",
-            ));
+            return Err(EditError::Impossible(TURNS_FULL));
         }
         self.edit(ChangeKind::Edit, "Add Round Robin", |e| {
             let id = ZoneId(e.new_id());
@@ -416,6 +414,8 @@ impl Editor {
 
 /// So many recordings can take turns, with the first.
 pub const MOST_TURNS: usize = 16;
+/// The same explanation before choosing files and when the editor refuses another recording.
+pub const TURNS_FULL: &str = "16 recordings already take turns here. Remove one first.";
 
 const GONE: EditError = EditError::Impossible("this zone was removed. Select another sample");
 
