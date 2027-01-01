@@ -51,6 +51,16 @@ impl Hands<'_> {
         let kinds = self.lane(StepLane::Kind, count).into_iter();
         kinds.map(|kind| letters[kind as usize]).collect()
     }
+
+    fn focus_pattern(&mut self) {
+        let Self { panel, cx, .. } = self;
+        cx.update(|w, cx| {
+            let params = panel.read(cx).parameters.clone();
+            let focus = params.read(cx).stop_focus(pattern::PATTERN, cx);
+            focus.focus(w, cx);
+        });
+        self.settle();
+    }
 }
 
 const VELOCITY: StepLane = StepLane::Velocity;
@@ -342,18 +352,31 @@ fn the_bracket_runs_to_32_while_16_columns_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_keys_add_history_only_when_the_step_changes(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &drawn(VELOCITY, &[90, 100]));
+    hands.focus_pattern();
+    let before = hands.history();
+
+    hands.press("enter");
+    assert!(hands.cx.debug_bounds("text-field").is_some());
+    hands.cx.simulate_keystrokes("enter");
+    hands.settle();
+    assert_eq!(hands.history(), before);
+    hands.press("right");
+    hands.press("delete");
+    assert_eq!(hands.history(), before);
+
+    hands.press("up");
+    assert_eq!(hands.lane(VELOCITY, 2), [90, 101]);
+    assert_eq!(hands.history(), before + 1);
+    hands.undo(UndoScope::Edits);
+    assert_eq!(hands.lane(VELOCITY, 2), [90, 100]);
+}
+
+#[gpui::test]
 fn the_keys_change_one_step_after_the_other(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &[]);
-    let focus = |hands: &mut Hands| {
-        let Hands { panel, cx, .. } = hands;
-        cx.update(|w, cx| {
-            let params = panel.read(cx).parameters.clone();
-            let focus = params.read(cx).stop_focus(pattern::PATTERN, cx);
-            focus.focus(w, cx);
-        });
-        hands.settle();
-    };
-    focus(&mut hands);
+    hands.focus_pattern();
     let before = hands.history();
     for name in [
         "right", "up", "up", "right", "pagedown", "left", "left", "left", "down",
@@ -380,7 +403,7 @@ fn the_keys_change_one_step_after_the_other(cx: &mut TestAppContext) {
 
     // The kinds go up and down as they are drawn, and Return opens their menu.
     hands.choose(StepLane::Kind);
-    focus(&mut hands);
+    hands.focus_pattern();
     hands.press("up");
     assert_eq!(hands.kinds(2), "Cx");
     hands.press("down");

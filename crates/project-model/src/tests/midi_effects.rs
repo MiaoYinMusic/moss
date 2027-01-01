@@ -157,6 +157,38 @@ fn two_people_draw_different_steps() {
 }
 
 #[test]
+fn only_a_changed_pattern_adds_a_step_to_history() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &[Arpeggiator]);
+    let slot = slots[0];
+    let lane = StepLane::Velocity;
+    e.turn_knobs(slot, &[(lane.id(1), Some(100.))]).unwrap();
+    let before = e.history_len();
+
+    // One step has never been written, and one stores its usual value.
+    e.set_midi_steps(&steps(slot, lane, 0, &[100, 100]))
+        .unwrap();
+    assert_eq!(e.history_len(), before);
+
+    let change = steps(slot, lane, 0, &[80, 100, 100]);
+    e.set_midi_steps(&change).unwrap();
+    assert_eq!(e.history_len(), before + 1);
+    let knobs = &e.project().slot(slot).unwrap().knobs;
+    assert_eq!(knobs.get(&lane.id(0)), Some(&80.));
+    assert!(
+        !knobs.contains_key(&lane.id(1)),
+        "the stroke writes every step"
+    );
+    assert_eq!(knobs.get(&lane.id(2)), Some(&100.));
+
+    e.set_midi_steps(&change).unwrap();
+    assert_eq!(e.history_len(), before + 1);
+    e.undo(UndoScope::Edits).unwrap();
+    let knobs = &e.project().slot(slot).unwrap().knobs;
+    assert!(!knobs.contains_key(&lane.id(0)));
+}
+
+#[test]
 fn one_undo_takes_back_a_filled_pattern() {
     let mut e = editor(0);
     let (track, slots) = keys_with(&mut e, &[Arpeggiator]);

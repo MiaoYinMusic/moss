@@ -633,6 +633,35 @@ impl Session {
 mod tests {
     use super::*;
     use crate::support::Rig;
+    use moss_project_model::StepLane;
+
+    #[test]
+    fn a_stroke_that_ends_where_it_began_leaves_nothing_held() {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let slot = rig
+            .insert_midi_effect(track, crate::MidiEffect::Arpeggiator, None)
+            .unwrap();
+        let lane = StepLane::Velocity;
+        let stroke = |value| DrawnSteps {
+            slot,
+            lane,
+            values: [(0, value)].into(),
+        };
+        let before = rig.editor().history_len();
+
+        rig.draw_midi_steps(stroke(70), false).unwrap();
+        assert_eq!(rig.midi_fields(slot)[&lane.id(0)], 70.);
+        rig.draw_midi_steps(stroke(100), false).unwrap();
+        assert!(rig.core.mix.drawn.is_some());
+        rig.draw_midi_steps(stroke(100), true).unwrap();
+        assert!(rig.core.mix.drawn.is_none());
+        assert!(!rig.midi_fields(slot).contains_key(&lane.id(0)));
+        assert_eq!(rig.editor().history_len(), before);
+        rig.close();
+    }
 
     #[test]
     fn changing_a_chord_voice_only_accepts_voices_and_limits_the_interval() {
