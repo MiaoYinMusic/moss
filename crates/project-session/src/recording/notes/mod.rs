@@ -128,8 +128,10 @@ impl HeldMidiInput {
 struct RecordedNote {
     played: NewNote,
     snapped: NewNote,
-    /// Of the cycle. The grid can move a note into the next one.
+    /// The pass of `played`, before any move across the cycle jump.
     played_in: usize,
+    /// The pass this note can start on its own.
+    take_pass: usize,
 }
 
 /// What was played between two jumps of the cycle, for a take.
@@ -667,7 +669,7 @@ impl NoteTake {
     fn passes(&self) -> Vec<Pass> {
         let mut passes = BTreeMap::<_, Pass>::new();
         for (_, note) in self.notes_at(self.now) {
-            passes.entry(note.played_in).or_default();
+            passes.entry(note.take_pass).or_default();
         }
         let has_notes = !passes.is_empty();
         for m in self.played_moves() {
@@ -792,41 +794,63 @@ impl NoteTake {
         };
         let played = note(start, end);
         let played_in = start.pass;
-        if let Some(grid) = self.grid {
-            (start, end) = self.quantized(start, end, released, grid, right);
-        } else if self.punch.is_none()
-            && self.makes_takes()
-            && released.pass > played_in
-            && end - start.tick <= DOWNBEAT
-            // As at a region edge, a late release alone belongs to the earlier pass.
-            && (released.pass > played_in + 1
-                || released.tick - self.jumps[played_in].1 > end - start.tick)
+        let snapped = self
+            .grid
+            .map_or((start, end), |grid| self.quantized(start, end, grid, right));
+        let crosses = snapped.0.pass > played_in;
+        let (start, end, take_pass) = if (crosses || self.grid.is_none())
+            && let Some((next, end, before)) = self.held_into_next_pass(stroke.start, released)
+            && (crosses || before <= DOWNBEAT)
         {
-            start.pass += 1;
-            start.tick = self.jumps[played_in].1;
-            end = if released.pass == start.pass {
-                released.tick
+            let take_pass = if before <= DOWNBEAT {
+                next.pass
             } else {
-                self.jumps[start.pass].0
+                played_in
             };
-        }
+            (next, end, take_pass)
+        } else if crosses && released.pass > played_in {
+            (start, end, played_in)
+        } else {
+            (snapped.0, snapped.1, played_in)
+        };
         let note = RecordedNote {
             played,
             snapped: note(start, end),
             played_in,
+            take_pass,
         };
         Some((start, note))
     }
 
+    fn held_into_next_pass(&self, start: Place, released: Place) -> Option<(Place, Ticks, Ticks)> {
+        if self.punch.is_some() || released.pass <= start.pass {
+            return None;
+        }
+        let &(right, left) = self.jumps.get(start.pass)?;
+        let before = right.checked_sub(start.tick)?;
+        if before < 0 {
+            return None;
+        }
+        let next = Place {
+            pass: start.pass + 1,
+            tick: left,
+        };
+        let mut end = if released.pass == next.pass {
+            released.tick
+        } else {
+            self.jumps.get(next.pass)?.0
+        };
+        if next.pass == self.room.1.pass {
+            end = end.min(self.room.1.tick);
+        }
+        // A late release belongs to the earlier pass. There must also be room for a note.
+        let after = end - left;
+        (next >= self.room.0 && next <= self.room.1 && after > before && after >= SHORTEST)
+            .then_some((next, end, before))
+    }
+
     /// Moves a note to the next line of the grid. It keeps its length.
-    fn quantized(
-        &self,
-        start: Place,
-        end: Ticks,
-        released: Place,
-        grid: Ticks,
-        right: Ticks,
-    ) -> (Place, Ticks) {
+    fn quantized(&self, start: Place, end: Ticks, grid: Ticks, right: Ticks) -> (Place, Ticks) {
         let bar = self.bars.at(start.tick);
         let into_bar = (start.tick - bar.start + grid / 2).div_euclid(grid) * grid;
         let tick = (bar.start + into_bar).min(bar.end);
@@ -836,16 +860,13 @@ impl NoteTake {
         let jump = jump.or(cycle.map(|(start, end)| (end, start)));
         // What a punch has recorded of this pass has an edge of its own, see below.
         let (place, to) = match jump.filter(|_| self.punch.is_none()) {
-            // Played a little before the first beat of the next pass.
-            Some((last, next)) if start.tick < last && tick >= last => {
-                let pass = start.pass + 1;
-                let end = match released.pass {
-                    of_release if of_release < pass => next + length,
-                    of_release if of_release == pass => released.tick,
-                    _ => self.jumps[pass].0,
-                };
-                (Place { pass, tick: next }, end)
-            }
+            Some((last, next)) if start.tick < last && tick >= last => (
+                Place {
+                    pass: start.pass + 1,
+                    tick: next,
+                },
+                next + length,
+            ),
             Some((last, _)) if end <= last => (Place { tick, ..start }, (tick + length).min(last)),
             _ => (Place { tick, ..start }, tick + length),
         };
