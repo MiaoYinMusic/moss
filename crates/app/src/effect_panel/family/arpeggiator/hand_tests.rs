@@ -2,7 +2,7 @@
 
 use super::bench::{drawn, held, rhythm};
 use super::*;
-use crate::effect_panel::tests::{center, name_in_focus};
+use crate::effect_panel::tests::name_in_focus;
 use crate::presenters::effects::Effects;
 use family::ask_tests::Desk;
 use family::tests::{Whole, key};

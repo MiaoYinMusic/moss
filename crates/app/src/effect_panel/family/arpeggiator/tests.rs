@@ -222,8 +222,7 @@ fn at_rest_the_arpeggiator_draws_nothing(cx: &mut TestAppContext) {
         let Desk {
             panels, bench, cx, ..
         } = &mut desk;
-        let is_asked = panels.update(*cx, |panels, cx| panels.hear(7, &bench.news(), cx));
-        let _ = is_asked;
+        panels.update(*cx, |panels, cx| panels.hear(7, &bench.news(), cx));
         assert_eq!(desk.cx.update(|w, cx| w.simulate_next_frame(cx)), 0);
     }
     assert_eq!(desk.made(), after);

@@ -673,8 +673,8 @@ impl Arpeggio {
         let time = now.playhead.unwrap_or(self.pass.lines[now.column]);
         let bar = |down: &Down| {
             let of_key = |bar: &&Bar| bar.key == down.key && !bar.is_left_out;
-            let bars = self.pass.bars.iter().filter(of_key);
-            let bar = bars.filter(|bar| bar.from <= time + 1e-6).next_back()?;
+            let mut bars = self.pass.bars.iter().filter(of_key);
+            let bar = bars.rfind(|bar| bar.from <= time + 1e-6)?;
             let (x, high) = (columns.x(bar.from), heights.thick() + 2.);
             let wide = columns.x(bar.to) - x;
             Some((x, heights.top(bar.key, high), wide, high))
