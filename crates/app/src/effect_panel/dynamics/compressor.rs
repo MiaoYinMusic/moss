@@ -583,7 +583,7 @@ impl Alive for Compressor {
         pictures
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         Layout::split(layout.cards(), Some(CARDS)).to_vec()
     }
 

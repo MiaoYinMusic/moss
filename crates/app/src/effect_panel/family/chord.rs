@@ -261,7 +261,7 @@ impl Alive for Chords {
         vec![(pictures::TIME, pictures::span(strum, shown.song.bpm))]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         vec![layout.knobs()]
     }
 

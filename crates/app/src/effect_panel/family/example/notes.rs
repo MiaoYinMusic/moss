@@ -97,7 +97,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 struct Notes;
 
 impl Alive for Notes {
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         let [range, _] = card_frames(layout);
         vec![range]
     }

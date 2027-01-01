@@ -25,12 +25,14 @@ impl Default for Heard {
 impl Heard {
     /// Returns whether a picture is different now.
     pub fn hear(&mut self, news: &News, open: Open) -> bool {
-        // The other pages have pictures of their own.
-        let now = (open.page == SAMPLE).then(|| news.ask.sampler()).flatten();
-        let now = now.unwrap_or(View::SILENT);
+        let now = news.ask.sampler().unwrap_or(View::SILENT);
         let old = std::mem::replace(&mut self.0, now);
-        // The LFOs go on without a note, and nothing here shows them.
-        (old.voices, old.envelopes) != (now.voices, now.envelopes)
+        match open.page {
+            // The LFOs go on without a note, and nothing here shows them.
+            SAMPLE => (old.voices, old.envelopes) != (now.voices, now.envelopes),
+            MAPPING => mapping::is_new(&old, &now),
+            _ => modulation::is_new(&old, &now),
+        }
     }
 
     /// The frame and the level of each note that plays this sample or one of its slices.

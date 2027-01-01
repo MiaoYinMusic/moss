@@ -1,5 +1,6 @@
 //! The window of the Sampler. Its first page has the sample that is open, with its loop, the knobs
-//! of its sound and four tiles. Nobody opens it yet: the pages Mapping and Modulation are empty.
+//! of its sound and four tiles. The second one has all samples on their keys, and the third one what
+//! moves the sound. Nobody opens it yet.
 
 use super::*;
 use crate::widgets::icons::Icon;
@@ -29,6 +30,8 @@ mod heard;
 #[cfg(test)]
 mod heard_tests;
 mod live;
+mod mapping;
+mod modulation;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -40,6 +43,9 @@ mod zoom;
 
 const LARGE: Layout = Layout::LARGE;
 const LOW: Layout = Layout::LOW;
+/// Those of the pages Mapping and Modulation.
+const LARGE_PAGE: Layout = Layout::LARGE_PLAIN;
+const LOW_PAGE: Layout = Layout::LOW_PLAIN;
 
 /// Until all of its pages are there, only a script of a test opens it.
 #[cfg(feature = "drive")]
@@ -56,7 +62,10 @@ pub(super) fn is_asked_for() -> bool {
 }
 
 pub(super) const SAMPLER: Family = Family {
-    sizes: |_| &[LARGE, LOW],
+    sizes: |open| match open.page {
+        SAMPLE => &[LARGE, LOW],
+        _ => &[LARGE_PAGE, LOW_PAGE],
+    },
     title,
     aside: |_| None,
     stage: stage::stage,
@@ -67,8 +76,10 @@ pub(super) const SAMPLER: Family = Family {
     own: Some(controls::OF_THE_SAMPLE),
 };
 
-/// The pages, as `Open::page`. The others are Mapping and Modulation.
+/// The pages, as `Open::page`.
 const SAMPLE: u8 = 0;
+const MAPPING: u8 = 1;
+const MODULATION: u8 = 2;
 
 const FILTER: u16 = 2000;
 const CUTOFF: u16 = 2001;
@@ -110,7 +121,7 @@ fn parameter(id: u16) -> &'static Parameter {
 }
 
 fn is_low(layout: Layout) -> bool {
-    layout == LOW
+    layout.height < LARGE.height
 }
 
 /// Whether the envelopes do something when a key goes up.
@@ -148,9 +159,14 @@ fn title(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Placed {
 }
 
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
-    if panel.open.page != SAMPLE {
-        return div();
+    match panel.open.page {
+        SAMPLE => of_the_sound(panel, layout, cx),
+        MAPPING => mapping::cards(panel, layout, cx),
+        _ => modulation::cards(panel, layout, cx),
     }
+}
+
+fn of_the_sound(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let on = !panel.data.bypassed;
     let low = is_low(layout);

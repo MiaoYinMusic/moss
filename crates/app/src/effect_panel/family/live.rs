@@ -276,7 +276,7 @@ pub(in crate::effect_panel) trait Alive: Any {
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture>;
     /// The cards that have pictures. Their faces lie below the pictures, and the controls of such
     /// a card are in a `look::open_card`.
-    fn grounds(&self, _: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, _: Layout) -> Vec<Frame> {
         Vec::new()
     }
 
@@ -598,7 +598,7 @@ impl Render for Live {
                     || frame.bottom() > browser.bottom()
             })
         };
-        let grounds = self.alive.grounds(layout).into_iter();
+        let grounds = self.alive.grounds(&shown, layout).into_iter();
         let pictures = self
             .alive
             .pictures(&shown, layout)

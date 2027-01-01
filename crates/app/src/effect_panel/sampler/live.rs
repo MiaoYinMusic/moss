@@ -82,7 +82,20 @@ impl Alive for Sounding {
         Wants::pictures(self.heard.hear(news, open))
     }
 
+    fn grounds(&self, shown: &Shown, layout: Layout) -> Vec<Frame> {
+        match shown.open.page {
+            SAMPLE => Vec::new(),
+            MAPPING => mapping::frames(layout).into(),
+            _ => modulation::frames(layout).into(),
+        }
+    }
+
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        match shown.open.page {
+            SAMPLE => {}
+            MAPPING => return mapping::pictures(shown, &self.heard.0, layout),
+            _ => return modulation::pictures(shown, &self.heard.0, layout),
+        }
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
@@ -91,6 +104,9 @@ impl Alive for Sounding {
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
+        if shown.open.page == MAPPING {
+            return mapping::words(shown, layout);
+        }
         let Some(now) = seen(shown) else {
             return Vec::new();
         };

@@ -20,8 +20,10 @@ const STILL: f32 = 0.45;
 
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let of_files = files::of_the_stage(panel, layout, cx);
-    if panel.open.page != SAMPLE {
-        return of_files;
+    match panel.open.page {
+        SAMPLE => {}
+        MAPPING => return mapping::stage(panel, layout, cx).child(of_files),
+        _ => return modulation::stage(panel, layout, cx).child(of_files),
     }
     let params = panel.parameters.read(cx);
     let low = is_low(layout);

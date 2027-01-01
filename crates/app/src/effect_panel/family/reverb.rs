@@ -487,7 +487,7 @@ impl Alive for Reverb {
         ]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         card_frames(layout).into()
     }
 
