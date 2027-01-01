@@ -1,7 +1,8 @@
 //! Flex markers through the offline engine and through a bounce.
 
 use moss_media_files::Sound;
-use moss_project_model::{Bpm, ClipId, FlexMode, FlexPoint, Loop, UndoScope};
+use moss_project_model::{Bpm, ClipId, FlexMode, FlexPoint, Loop, NewRecording, Onset, UndoScope};
+use moss_time_stretch::Transient;
 
 use super::*;
 
@@ -255,6 +256,60 @@ fn a_marker_of_an_older_moss_holds_its_hit_and_its_attack() {
         difference(attack, &heard[2 * at..2 * at + attack.len()]),
         0.
     );
+}
+
+/// Then the markers stay, and the regions play other parts of the file.
+#[test]
+fn with_flex_off_a_hit_counts_on_the_side_of_a_cut_where_it_is_heard() {
+    let mut rig = Rig::new("Anna");
+    let found = |hits: &[(u64, u64)]| Analysis {
+        transients: (hits.iter())
+            .map(|&(frame, loudest)| Transient {
+                frame,
+                loudest,
+                strength: 1.,
+            })
+            .collect(),
+        mode: FlexMode::Slicing,
+    };
+    let pieces = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Beat", None)?;
+            let recording = NewRecording {
+                file: FileHash([7; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            let clip = e.add_recording(track, recording, 0, 0, "Beat")?;
+            e.set_track_flex(track, Some(FlexMode::Slicing))?;
+            e.flex(clip, &[FlexPoint::new(9_600, 10_000)], "Move")?;
+            let pieces = e.slice_clip(clip, &[9_600])?;
+            e.set_track_flex(track, None)?;
+            Ok(pieces)
+        })
+        .unwrap();
+    let project = rig.project();
+    let heard = |piece: usize, analysis: &Analysis| {
+        let clip = project.clip(pieces[piece]).unwrap();
+        let hits: Vec<_> = analysis.hits_for(project, clip).collect();
+        let heard = project.audible_onsets(clip, &hits);
+        let frame = |onset: &Onset| onset.at * 24_000. / TICKS_PER_QUARTER as f64;
+        let frames = heard.iter().map(|onset| frame(onset).round() as i64);
+        frames.collect::<Vec<_>>()
+    };
+    let (first, _) = project
+        .flex_edges(project.clip(pieces[1]).unwrap())
+        .unwrap();
+    assert_eq!((first.frame, first.heard_at), (9_600, 10_000));
+    let cut_through = found(&[(9_800, 10_100)]);
+    assert!(heard(0, &cut_through).is_empty());
+    assert_eq!(heard(1, &cut_through), [10_100]);
+    // Behind the marker and in front of the cut.
+    let whole = found(&[(9_700, 9_900)]);
+    assert_eq!(heard(0, &whole), [9_700]);
+    assert!(heard(1, &whole).is_empty());
 }
 
 // Eight hits per second. Every nth hit comes a little early, so quantizing
