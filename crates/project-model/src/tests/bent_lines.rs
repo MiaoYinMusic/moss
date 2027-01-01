@@ -546,6 +546,70 @@ fn undo_keeps_a_bend_with_the_ride_that_wrote_it() {
     }
 }
 
+#[test]
+fn a_ride_ignores_a_point_whose_creation_was_undone() {
+    let mut band = Band::new(3);
+    let [of, _] = lanes(&mut band.editors[0]);
+    let old = band.editors[0].project().curve(of).unwrap().clone();
+    band.sync_all();
+    let point = band.editors[1]
+        .add_points(of, &[(2 * BAR + BEAT, -3.0)])
+        .unwrap()[0];
+    band.sync_all();
+    let pass = band.editors[0].begin_automation();
+
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    let carla = &mut band.editors[2];
+    carla.set_clock_correction(10);
+    carla
+        .write_automation(of, 2 * BAR..3 * BAR, &[(2 * BAR, -12.0)], 0.0)
+        .unwrap();
+    let cut = carla.history.steps.last().unwrap().change.id;
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let deletion = anna.document().entry(point.0, Field::DELETED).unwrap();
+    assert_eq!(deletion.stamp, cut);
+    let end = 3 * BAR + BEAT;
+    anna.write_ride_since(pass, of, &[(BAR, -6.0), (end - 1, -6.0)], 0.0, 1)
+        .unwrap();
+    let new = anna.project().curve(of).unwrap();
+    assert!((new.at(end as f64) - old.at(end as f64)).abs() < 1e-9);
+}
+
+#[test]
+fn a_ride_uses_a_point_when_the_other_deletion_was_undone() {
+    let mut band = Band::new(3);
+    let [of, _] = lanes(&mut band.editors[0]);
+    let old = band.editors[0].project().curve(of).unwrap().clone();
+    let point = band.editors[0].project().points(of)[1].id;
+    band.sync_all();
+    let pass = band.editors[0].begin_automation();
+
+    let ben = &mut band.editors[1];
+    ben.set_clock_correction(10);
+    ben.delete_points(of, &[point]).unwrap();
+    let carla = &mut band.editors[2];
+    carla
+        .write_automation(of, 3 * BAR..5 * BAR, &[(3 * BAR, -12.0)], 0.0)
+        .unwrap();
+    let cut = carla.history.steps.last().unwrap().change.id;
+    band.sync(2);
+    band.sync(1);
+    band.editors[1].undo(UndoScope::Edits).unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let deletion = anna.document().entry(point.0, Field::DELETED).unwrap();
+    assert_eq!(deletion.origin, cut);
+    assert_eq!(deletion.value, Value::Flag(true));
+    let end = 3 * BAR + BEAT;
+    anna.write_ride_since(pass, of, &[(BAR, -6.0), (end - 1, -6.0)], 0.0, 1)
+        .unwrap();
+    let new = anna.project().curve(of).unwrap();
+    assert!((new.at(end as f64) - old.at(end as f64)).abs() < 1e-9);
+}
+
 /// Automation that Moss has written goes with what it was written for. A line that
 /// somebody has bent since is his.
 /// Its last guard can have a bend from the start, because the line that the ride cuts goes on
