@@ -103,6 +103,12 @@ impl Bench {
         }
     }
 
+    /// What the engine does with a bypassed device.
+    #[cfg(test)]
+    pub fn silence(&mut self) {
+        self.device.silence();
+    }
+
     /// Time goes on, and the device is not asked for a sound.
     #[cfg(test)]
     pub fn wait(&mut self, time: Duration) {
@@ -161,6 +167,10 @@ impl Ask for Bench {
 
     fn latency(&self) -> u32 {
         self.controls.latency()
+    }
+
+    fn loudness(&self) -> Option<moss_effects::Loudness> {
+        self.controls.loudness()
     }
 
     fn bars(&self) -> &Bars {
@@ -242,6 +252,108 @@ pub(in crate::effect_panel) fn drums(frame: i64) -> [f32; 2] {
     })
 }
 
+/// A drum mix whose quieter stretches have a pad under them.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) fn mix(frame: i64) -> [f32; 2] {
+    const HITS: [(f64, f64); 16] = [
+        (0., -2.6),
+        (0.5, -10.),
+        (1., -3.2),
+        (1.5, -6.),
+        (2., -8.5),
+        (2.5, -4.2),
+        (3., -2.1),
+        (3.5, -11.),
+        (4., -2.8),
+        (4.5, -7.),
+        (5., -3.2),
+        (5.5, -10.),
+        (6., -4.8),
+        (6.5, -3.8),
+        (7., -2.4),
+        (7.5, -8.),
+    ];
+    let (since, level) = last(&HITS, beat_of(frame));
+    let time = frame as f64 / RATE;
+    let drum = 190. * since + 2. * (1. - (-since * 48.).exp());
+    // The sides are a quarter of a wave apart, and no wave is longer than a slice, so the line of
+    // the peaks has no ripple.
+    let tone = |turns: f64, gain: f64| {
+        let (sin, cos) = (std::f64::consts::TAU * turns).sin_cos();
+        [sin * gain, cos * gain]
+    };
+    let parts = [
+        tone(drum, fall(since, level - 1.5, 61.)),
+        tone(440. * time, 0.06),
+        tone(660. * time, 0.03),
+    ];
+    let room = fall(since, level - 26., 44.);
+    std::array::from_fn(|side| {
+        let sound = parts.iter().map(|part| part[side]).sum::<f64>();
+        (sound + room * noise(frame, side as i64)) as f32
+    })
+}
+
+/// Snare on two and four, with ghost notes and hats in the same room.
+pub(super) fn snare(frame: i64) -> [f32; 2] {
+    let beat = beat_of(frame);
+    let main = last(&[(1., -8.), (3., -7.), (5., -8.), (7., -7.)], beat);
+    let ghost = last(&[(0.5, -28.), (2.5, -30.), (4.5, -28.), (6.5, -30.)], beat);
+    let snare = fall(main.0, main.1, 105.).max(fall(ghost.0, ghost.1, 155.));
+    let hat = fall(beat.rem_euclid(0.5) * 60. / BPM, -32., 180.);
+    let room = 10_f64.powf(-58. / 20.);
+    std::array::from_fn(|side| {
+        let hiss = noise(frame, side as i64);
+        let bright = hiss - noise(frame - 1, side as i64);
+        (snare.max(room) * hiss + 0.5 * hat * bright) as f32
+    })
+}
+
+/// A bass under the kick, with a note on each beat.
+pub(super) fn bass(frame: i64) -> [f32; 2] {
+    let beat = beat_of(frame);
+    let hertz = [55., 55., 65.4, 49.][beat as usize % 4];
+    let ago = beat.fract() * 60. / BPM;
+    let phase = std::f64::consts::TAU * hertz * ago;
+    let gain = fall(ago, -8., 12.);
+    [phase.sin(), phase.cos()].map(|x| (gain * x) as f32)
+}
+
+/// A factory preset on a track, with some of its numbers changed.
+#[cfg(feature = "capture")]
+pub(super) fn preset(
+    mut data: PanelData,
+    (name, track): (&str, &str),
+    changes: &[(u16, f64)],
+) -> PanelData {
+    let mut presets = data.effect.presets().iter();
+    let preset = presets.find(|preset| preset.name == name);
+    data.sound = preset.and_then(|p| p.to_sound().ok()).expect("a preset");
+    data.sound.knobs.extend(changes.iter().copied());
+    data.values = data.sound.knobs.clone();
+    data.track = track.into();
+    data
+}
+
+/// A hand takes hold of the place that `at` finds in the window.
+#[cfg(feature = "capture")]
+pub(super) fn press(
+    panels: &Entity<Panels>,
+    at: impl FnOnce(&Panel, &Window, &App) -> Pos,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    let floating = panels.read(cx).get(1).expect("the window");
+    let origin = floating.origin.expect("the window has been placed");
+    let press = MouseDownEvent {
+        position: origin + at(floating.panel.read(cx), w, cx),
+        button: MouseButton::Left,
+        click_count: 1,
+        ..MouseDownEvent::default()
+    };
+    w.dispatch_event(gpui::PlatformInput::MouseDown(press), cx);
+}
+
 /// Two bars of a singer who comes near and goes away again.
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) fn voice(frame: i64) -> [f32; 2] {
@@ -271,4 +383,33 @@ pub(in crate::effect_panel) fn voice(frame: i64) -> [f32; 2] {
     let words = WORDS.iter().map(word);
     let all = words.fold([breath; 2], |sum, x| [sum[0] + x[0], sum[1] + x[1]]);
     all.map(|x| x as f32)
+}
+
+/// Two plucked sounds with a common middle and a little more level on the left.
+#[cfg(feature = "capture")]
+pub(super) fn guitars(frame: i64) -> [f32; 2] {
+    const PARTIALS: [f64; 12] = [6., 3., 9., 4., 18., 25., 35., 49., 68., 95., 129., 181.];
+    const PERIOD: usize = 2048;
+    static BLOCK: std::sync::OnceLock<[[f32; 2]; PERIOD]> = std::sync::OnceLock::new();
+    let block = BLOCK.get_or_init(|| {
+        let samples: [[f64; 2]; PERIOD] = std::array::from_fn(|frame| {
+            let turn = std::f64::consts::TAU * frame as f64 / PERIOD as f64;
+            let mut pair = [0.; 2];
+            for (i, partial) in PARTIALS.into_iter().enumerate() {
+                let phase = (i * i) as f64 * 1.7;
+                let amplitude = 0.91_f64.powi((i / 2) as i32);
+                pair[i % 2] += amplitude * (turn * partial + phase).sin();
+            }
+            let [mid, side] = pair;
+            let side = 0.464 * side;
+            [mid - side, mid + side]
+        });
+        let most = samples.iter().fold([0_f64; 2], |[l, r], &[a, b]| {
+            [l.max(a.abs()), r.max(b.abs())]
+        });
+        let gain = fall(0., -1.8, 0.);
+        let trim = [gain / most[0], 0.94 * gain / most[1]];
+        samples.map(|[l, r]| [(l * trim[0]) as f32, (r * trim[1]) as f32])
+    });
+    block[frame.rem_euclid(PERIOD as i64) as usize]
 }

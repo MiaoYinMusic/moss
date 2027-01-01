@@ -1611,6 +1611,10 @@ msgstr "仍要关闭吗？"
 msgid "Close the other Moss server using this folder."
 msgstr "请关闭正在使用这个文件夹的另一个 Moss 服务器。"
 
+msgctxt "gate"
+msgid "Closed"
+msgstr "已关闭"
+
 msgid "Closed Hat"
 msgstr "合音踏钹"
 
@@ -1815,6 +1819,9 @@ msgstr "珊瑚色"
 
 msgid "Correct Pitch"
 msgstr "修正音高"
+
+msgid "Correlation"
+msgstr "相关性"
 
 msgid "Could not establish TLS with {host}. The local network may be blocking the connection. Check the network and server address."
 msgstr "无法与 {host} 建立 TLS 连接。本地网络可能阻止了连接。请检查网络和服务器地址。"
@@ -2443,6 +2450,10 @@ msgstr "跟随侧链闪避"
 
 msgid "Ducking"
 msgstr "闪避"
+
+msgctxt "gate"
+msgid "Ducking"
+msgstr "闪避中"
 
 msgid "Ducking Release"
 msgstr "闪避释音"
@@ -3104,6 +3115,9 @@ msgctxt "preset"
 msgid "Gentle Top"
 msgstr "柔和上限"
 
+msgid "Gets quieter in mono"
+msgstr "合成单声道时音量会变小"
+
 msgid "Getting the last settings of the plug-ins…"
 msgstr "正在获取插件的最后设置…"
 
@@ -3280,6 +3294,9 @@ msgctxt "preset"
 msgid "Harp Sweep"
 msgstr "竖琴扫弦"
 
+msgid "Has no effect in Mono"
+msgstr "单声道时不起作用"
+
 msgctxt "preset"
 msgid "Hat Doubles"
 msgstr "踏钹加倍"
@@ -3394,6 +3411,9 @@ msgstr "稳住贝斯，不带杂音"
 
 msgid "Holds a whole mix together"
 msgstr "让整个混音更紧密"
+
+msgid "Holds at least 25 ms"
+msgstr "至少保持 25 毫秒"
 
 msgid "Hollow"
 msgstr "空心"
@@ -3585,6 +3605,9 @@ msgstr "更新乐器输出"
 msgid "Instrument bypassed."
 msgstr "乐器已旁通。"
 
+msgid "Integrated"
+msgstr "完整"
+
 msgid "Interface Size"
 msgstr "界面大小"
 
@@ -3618,8 +3641,14 @@ msgstr "参数值无效"
 msgid "Invalid settings"
 msgstr "设置无效"
 
+msgid "Invert L"
+msgstr "反转左声道"
+
 msgid "Invert Left"
 msgstr "反转左声道"
+
+msgid "Invert R"
+msgstr "反转右声道"
 
 msgid "Invert Right"
 msgstr "反转右声道"
@@ -3907,6 +3936,9 @@ msgstr "LFO 4"
 msgid "LFO To"
 msgstr "LFO 目标"
 
+msgid "LUFS"
+msgstr "LUFS"
+
 msgid "Lane"
 msgstr "通道"
 
@@ -4072,6 +4104,9 @@ msgstr "电平"
 
 msgid "Lime"
 msgstr "青柠色"
+
+msgid "Limiter"
+msgstr "Limiter"
 
 msgctxt "search"
 msgid "Limiter"
@@ -4471,6 +4506,9 @@ msgstr "用于测量电平的片段"
 msgid "Measurement cancelled."
 msgstr "测量已取消。"
 
+msgid "Measures from here"
+msgstr "从这里开始测量"
+
 msgid "Media file error: {error}"
 msgstr "媒体文件出错：{error}"
 
@@ -4675,6 +4713,9 @@ msgstr "调制（{value}）"
 
 msgid "Modulation Rate"
 msgstr "调制速率"
+
+msgid "Momentary"
+msgstr "瞬间"
 
 msgid "Monitor Anyway"
 msgstr "仍要监听"
@@ -5245,6 +5286,9 @@ msgstr "需要处理"
 
 msgid "Needs a newer Moss"
 msgstr "需要更高版本的 Moss"
+
+msgid "Needs both channels"
+msgstr "需要两个声道"
 
 msgid "Network"
 msgstr "网络"
@@ -5869,6 +5913,10 @@ msgctxt "alternatives"
 msgid "Open"
 msgstr "已打开"
 
+msgctxt "gate"
+msgid "Open"
+msgstr "已打开"
+
 msgctxt "voicing"
 msgid "Open"
 msgstr "开放"
@@ -6172,6 +6220,9 @@ msgstr "已暂停   {done} / {total} 个插件包"
 
 msgid "Peak"
 msgstr "峰值"
+
+msgid "Peak Change"
+msgstr "峰值变化"
 
 msgid "Pedal Hat"
 msgstr "踏板踏钹"
@@ -6989,6 +7040,9 @@ msgstr "报告问题…"
 msgid "Request at most 20,000 parameters at once."
 msgstr "一次最多请求 20,000 个参数。"
 
+msgid "Reset"
+msgstr "重置"
+
 msgid "Reset All"
 msgstr "全部还原"
 
@@ -7636,6 +7690,9 @@ msgstr "短促明亮的旋律"
 
 msgid "Short, clean drum loops"
 msgstr "短而干净的鼓循环"
+
+msgid "Short-Term"
+msgstr "短期"
 
 msgid "Shortens the room around drums"
 msgstr "缩短鼓周围的房间声"
@@ -9592,6 +9649,9 @@ msgstr "三连击"
 msgctxt "preset"
 msgid "Triplet Climb"
 msgstr "三连音攀升"
+
+msgid "True Peak"
+msgstr "真实峰值"
 
 msgid "True peak {peak} dBTP."
 msgstr "真峰值 {peak} dBTP。"

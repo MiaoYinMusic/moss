@@ -1425,10 +1425,18 @@ fn tab_comes_back_to_the_search(cx: &mut TestAppContext) {
 
 #[test]
 fn a_long_name_of_a_preset_is_smaller_before_it_ends_in_dots() {
-    let size = |whole| super::presets::name_size(px(whole), px(173.));
+    // How wide a name is in the usual size. A small one is a little wider than its share.
+    let size = |whole: f32| {
+        super::presets::name_size(px(173.), |size| {
+            let share = size / px(23.);
+            px(whole * share + 10. * (1. - share))
+        })
+    };
     assert_eq!(size(90.), px(23.));
     assert_eq!(size(173.), px(23.));
     // "Duck to Side Chain" of the Compressor.
     assert_eq!(size(197.), px(20.));
-    assert_eq!(size(400.), px(18.));
+    // Its share of 20 points would be just 173 wide.
+    assert_eq!(size(198.9), px(19.));
+    assert_eq!(size(400.), px(16.));
 }

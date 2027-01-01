@@ -104,7 +104,9 @@ use gpui::{
     MouseDownEvent, Pixels, Point, Size, StyleRefinement, Window, canvas, div, point, prelude::*,
     px, size,
 };
-use moss_effects::{Effect, Meters, Parameter};
+#[cfg(any(test, feature = "capture"))]
+use moss_effects::Meters;
+use moss_effects::{Effect, Parameter};
 
 use crate::project_window::layout::{BARS_HEIGHT, BELOW_TITLE_ROW};
 use crate::{widgets, widgets::theme};
@@ -112,7 +114,6 @@ use family::live::{Alive, Dots, Live};
 pub use family::live::{Ask, News, Song};
 use family::{Family, Layout};
 pub use hands::Hands;
-use paint::Monitor;
 use parts::look;
 use widgets::parameters::{Edit, Note, OwnList, Parameters, area, centered};
 use widgets::{Menus, inside};
@@ -768,15 +769,6 @@ impl Panels {
         }
     }
 
-    /// What the older monitors take in and give out now.
-    pub fn set_meters(&mut self, read: impl Fn(u128) -> Meters, cx: &mut App) {
-        for f in &self.stack {
-            if let Some(monitor) = f.panel.read(cx).monitor.clone() {
-                monitor.update(cx, |m, cx| m.update(read(f.slot), cx));
-            }
-        }
-    }
-
     /// What the notes of the open Wave Synths do now. See [`turn`].
     pub fn set_waves(
         &mut self,
@@ -816,11 +808,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Fx(Effect::Gate) => (520., 444.),
-        Face::Fx(Effect::Limiter) => (416., 336.),
-        Face::Fx(Effect::Gain) => (366., 399.),
-        Face::Instrument(Instrument::Drums)
-        | Face::Fx(Effect::Eq | Effect::Compressor | Effect::Reverb | Effect::Delay) => {
+        Face::Instrument(Instrument::Drums) | Face::Fx(_) => {
             unreachable!("its family has the size")
         }
     };
@@ -968,7 +956,6 @@ struct Panel {
     parameters: Entity<Parameters>,
     /// Those of `Family::own`.
     numbers: Option<Entity<Parameters>>,
-    monitor: Option<Entity<Monitor>>,
     /// With the pictures below its controls.
     family: Option<(&'static Family, Entity<Live>)>,
     open: family::Open,
@@ -1091,12 +1078,6 @@ impl Panel {
             cx.notify();
         })
         .detach();
-        let monitor = match data.effect {
-            Face::Fx(Effect::Gate | Effect::Gain | Effect::Limiter) if family.is_none() => {
-                Some(cx.new(|_| Monitor::new(data.effect)))
-            }
-            _ => None,
-        };
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
         let (draw, picture): (library::Draw, _) = match family {
@@ -1167,7 +1148,6 @@ impl Panel {
         let panel = Self {
             data,
             preview: None,
-            monitor,
             family,
             open,
             dots,
@@ -1412,11 +1392,8 @@ impl Panel {
             .children(
                 self.family
                     .as_ref()
-                    .map(|(_, live)| live.clone().cached(full.clone())),
+                    .map(|(_, live)| live.clone().cached(full)),
             )
-            .when_some(self.monitor.clone(), |d, m| {
-                d.child(paint::monitor_area(self.data.effect).child(m.cached(full.clone())))
-            })
     }
 
     /// What lies above the controls.

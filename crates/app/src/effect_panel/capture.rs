@@ -43,9 +43,12 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 14] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 17] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
+    dynamics::gain::captures::ROWS,
+    dynamics::gate::captures::ROWS,
+    dynamics::limiter::captures::ROWS,
     examples::captures::ROWS,
     examples::dynamics::captures::ROWS,
     examples::notes::captures::ROWS,
@@ -402,7 +405,6 @@ pub(super) const EXAMPLE_METERS: Meters = Meters {
 };
 
 pub(super) fn readings(panels: &mut Panels, cx: &mut App) {
-    panels.set_meters(|_| EXAMPLE_METERS, cx);
     let heard = BTreeMap::new();
     let news = News {
         meters: EXAMPLE_METERS,

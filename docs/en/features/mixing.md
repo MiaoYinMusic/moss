@@ -60,7 +60,7 @@ The **Presets** button in the panel header of an instrument or effect of Moss na
 
 ### Compressor, Limiter, Gate and Gain
 
-**Click Presets in the panel and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
+**Click the preset name to open the browser and choose by purpose.** Hold the pointer over one to see what it is good for. A preset sets all knobs in one step of the history. The side chain stays, and a knob with an automation curve goes on following it. The Thresholds suit a part with peaks near −6 dB. If the reduction meter hardly moves, lower the Threshold.
 
 **The panel of the Compressor shows the last eight quarters while the song plays**: in silver what comes in, in green what goes out, in gold what is taken away, and in white a side chain. When the song stops, they stay there. Beside them you see how the settings answer to one hit, as an example, and the curve with a dot at the level of now. **Max** is the greatest reduction since you have opened the panel. Click it to begin anew.
 
@@ -76,10 +76,16 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 - **Range** limits how far a Compressor turns down. **Hold** keeps the reduction for a while before Release begins.
 - **Lookahead** lets the Compressor or Gate see a hit before it comes. Moss makes up for the delay. No curve can move this knob, because every track would jump with it.
-- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers it. Everybody in the song hears both, so the Compressor says it in its picture. Click that to hear the sound again.
+- **Delta** plays only what the Compressor or Limiter takes away. That of the Limiter is never louder than its output, so it stays below the Ceiling, too. **Listen** plays what steers the Compressor or Gate. Everybody in the song hears Delta and Listen. The window shows a notice with a button to end them.
 - **Limiter**: raise Input Gain until the song is loud enough. No peak passes the Ceiling, also not between the samples, and it stays 0.1 to 0.2 dB below. With Auto Release a short peak is forgotten at once and a loud part is not. A lookahead of 6 ms is cleaner on deep bass.
 - **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
 - **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
+
+**Limiter** shows the peaks in silver and the limited signal in green. Gold shows the tips it cuts off. Pull Input Gain or Ceiling in the picture. **Max** shows the greatest reduction since you first opened the window or last clicked Max. Click it to clear the reading. Loudness shows Integrated, Short-Term, Momentary and True Peak. The measurement continues across Stop and Play until Reset. To measure the whole song, go to its beginning, click Reset, then play it through.
+
+**Gate** shows the recent signal and when the gate opens or closes. Beside it are an example of how it handles a hit and a curve with both the opening and closing thresholds. Pull Threshold, Hysteresis and Range in the pictures, or Attack, Hold and Release in the example.
+
+**Gain** shows the input and output levels. Peak Change is the highest output peak minus the highest input peak since Play, or since you opened the window. The stereo picture shows the output. Pull Balance on the rail or Stereo Width at either tip. Below the picture, a negative Correlation reading warns that the sound gets quieter in mono.
 
 A very fast Release still follows the waves of a deep bass and roughens it. Digital and VCA without Auto Release are clean from 50 ms on. Opto needs about 75 ms for 42 Hz, and the lowest string of a five-string bass is not quite clean even at 150 ms.
 

@@ -6,7 +6,6 @@ use gpui::{
     FocusHandle, InputEvent, Modifiers, MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext,
     VisualTestContext,
 };
-use std::{cell::Cell, rc::Rc};
 
 #[test]
 fn the_front_window_always_moves_and_the_two_behind_take_turns() {
@@ -309,42 +308,6 @@ fn raise_move_resize_and_reconcile(cx: &mut TestAppContext) {
         );
         assert_eq!(v.slots(), vec![7]);
     });
-}
-
-/// Of a `Monitor`. The last window that has one takes this test with it.
-#[gpui::test]
-fn only_changed_readings_notify(cx: &mut TestAppContext) {
-    let (view, cx) = setup(cx, Effect::Gain);
-    let changes = Rc::new(Cell::new(0));
-    cx.update(|_, cx| {
-        let panel = view.read(cx).get(7).unwrap().panel.clone();
-        let meter = panel.read(cx).monitor.clone().unwrap();
-        let count = changes.clone();
-        cx.observe(&meter, move |_, _| count.set(count.get() + 1))
-            .detach();
-        cx.observe(&panel, |_, _| panic!("unchanged controls notified"))
-            .detach();
-        cx.observe(&view, |_, _| panic!("unchanged stack notified"))
-            .detach();
-    });
-    for input in [0., 0.5, 1.] {
-        view.update(cx, |v, cx| {
-            v.set_data(vec![data(Effect::Gain)], cx);
-            v.set_values(7, &BTreeMap::from([(0, 0.)]), cx);
-            v.set_meters(
-                |_| Meters {
-                    input: [input; 2],
-                    output: [0.6, 0.3],
-                    level: 0.,
-                    reduction: 0.,
-                    held: false,
-                },
-                cx,
-            );
-        });
-        cx.run_until_parked();
-    }
-    assert_eq!(changes.get(), 1);
 }
 
 #[gpui::test]

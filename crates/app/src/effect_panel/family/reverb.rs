@@ -8,6 +8,7 @@ use live::{Picture, Wants};
 use look::{GREEN, Ring::*, Share, Slot, signal};
 use moss_effects::{Echoes, reverb_echoes};
 use parts::Frame;
+use parts::says::{say_off, say_short};
 use room::{Numbers, RIDGES, Room};
 use sketch::{Ink, Sketch};
 use sounding::{Crest, QUIET_WHILE_HELD, Sounding};
@@ -142,7 +143,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     }
     for id in SHORT {
         let note = notes.entry(id).or_default();
-        space::say_short(note, &all[usize::from(id)], shown.values[&id]);
+        say_short(note, &all[usize::from(id)], shown.values[&id]);
     }
     let damping = notes.entry(DAMPING).or_default();
     damping.whole_name = Some(t!("High Decay"));
@@ -159,7 +160,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     notes.entry(TYPE).or_default().lines = Lines::Signs(Rc::new(sign));
 
     for id in [DUCKING, SHIMMER] {
-        space::say_off(notes.entry(id).or_default(), 0., shown.values[&id]);
+        say_off(notes.entry(id).or_default(), 0., shown.values[&id]);
     }
     notes.entry(DUCKING_RELEASE).or_default().name = Some(t!("Release"));
 

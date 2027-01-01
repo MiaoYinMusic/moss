@@ -83,6 +83,9 @@ impl Family {
         match face {
             Face::Fx(Effect::Eq) => Some(&eq::EQ),
             Face::Fx(Effect::Compressor) => Some(&dynamics::compressor::COMPRESSOR),
+            Face::Fx(Effect::Limiter) => Some(&dynamics::limiter::LIMITER),
+            Face::Fx(Effect::Gate) => Some(&dynamics::gate::GATE),
+            Face::Fx(Effect::Gain) => Some(&dynamics::gain::GAIN),
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
             Face::Fx(Effect::Delay) => Some(&delay::DELAY),
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),

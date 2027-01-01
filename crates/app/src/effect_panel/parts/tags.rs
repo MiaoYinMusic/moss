@@ -43,6 +43,7 @@ pub(in crate::effect_panel) struct Name {
     pub side: Side,
     /// Nothing lies on the place of one, but another name can lie where a layer of sound ends.
     pub has_grip: bool,
+    pub has_leader: bool,
     /// If there is no other room, it lies over what is taken.
     pub is_needed: bool,
     /// The color of the values, such as that of the layer that they belong to.
@@ -62,6 +63,11 @@ impl Name {
 
     pub fn without_grip(mut self) -> Self {
         self.has_grip = false;
+        self
+    }
+
+    pub fn without_leader(mut self) -> Self {
+        self.has_leader = false;
         self
     }
 
@@ -170,8 +176,11 @@ pub(in crate::effect_panel) fn names(
                 }),
                 ..name
             };
-            let leader =
-                leader(&grips[index], at).map(|end| [name.at, end].map(|at| b.origin + at));
+            let leader = name
+                .has_leader
+                .then(|| leader(&grips[index], at))
+                .flatten()
+                .map(|end| [name.at, end].map(|at| b.origin + at));
             at.origin += b.origin;
             let found = |id: u16| {
                 let found = div().debug_selector(move || format!("hand-{id}"));

@@ -223,6 +223,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
         has_grip: true,
+        has_leader: true,
         is_needed: false,
         ink: INK,
         handle: None,
@@ -291,6 +292,16 @@ pub(in crate::effect_panel) fn line_grip(
         _ => (start.x, start.y - half, px(length), 2. * half),
     };
     grip(params, at, way, pull, target)
+}
+
+/// A rail with its own hit area, apart from the bar that stands on it.
+pub(in crate::effect_panel) fn grip_rail(params: &Parameters, target: Frame, pull: Pull) -> Div {
+    let tip = grip_tip(params, &pull);
+    let face = div()
+        .size_full()
+        .cursor(Way::Up.cursor())
+        .group("picture-grip");
+    placed(target).child(params.handle(face, pull.says(tip)).occlude())
 }
 
 fn grip(
@@ -410,14 +421,19 @@ impl Ring {
 }
 
 /// The marks around a large ring, and which of them are long: one for each entry of a list, else 31.
-fn marks(p: &Parameter) -> Vec<(f32, bool)> {
+/// The one at the top is short where an arc begins beside it, so that it does not look like zero.
+fn marks(p: &Parameter, zero: Option<f32>) -> Vec<(f32, bool)> {
     let (count, long) = match p.items() {
         Some(items) => (items.len(), 1),
         None => (31, 5),
     };
     let last = count.saturating_sub(1).max(1) as f32;
+    let is_zero_beside = zero.is_some_and(|zero| (zero - 0.5).abs() > 0.01);
     (0..count)
-        .map(|n| (n as f32 / last, n % long == 0))
+        .map(|n| {
+            let at = n as f32 / last;
+            (at, n % long == 0 && !(is_zero_beside && at == 0.5))
+        })
         .collect()
 }
 
@@ -441,7 +457,11 @@ pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let turned = params.note(id).is_some_and(|note| note.turned);
     let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
     let from = zero.unwrap_or(if turned { 1. } else { 0. });
-    let marks = if ring.large() { marks(p) } else { Vec::new() };
+    let marks = if ring.large() {
+        marks(p, zero)
+    } else {
+        Vec::new()
+    };
     div()
         .relative()
         .flex_none()
@@ -1052,6 +1072,17 @@ pub(in crate::effect_panel) fn sign_tabs(
     )
 }
 
+/// Tabs for short names in a small space.
+pub(in crate::effect_panel) fn compact_tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(
+        params,
+        id,
+        4.,
+        |_| None,
+        |button| button.flex_1().px(px(5.)),
+    )
+}
+
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
     tabs_of(params, id, 2., |_| None, |button| button.w(px(24.)).px_0())
@@ -1585,12 +1616,27 @@ mod tests {
     #[test]
     fn a_large_ring_has_a_mark_for_each_entry_of_a_list_and_else_31() {
         let all = Effect::Compressor.parameters();
-        let of = |id| marks(all.iter().find(|p| p.id == id).unwrap());
+        let of = |id| marks(all.iter().find(|p| p.id == id).unwrap(), None);
         assert_eq!(of(FILTER[0]), [(0., true), (0.5, true), (1., true)]);
         let all = of(FILTER[1]);
         assert_eq!(all.len(), 31);
         assert_eq!(all.iter().filter(|(_, is_long)| *is_long).count(), 7);
         assert_eq!((all[0], all[30]), ((0., true), (1., true)));
+    }
+
+    #[test]
+    fn the_mark_at_the_top_is_long_unless_zero_lies_beside_it() {
+        let top = |effect: Effect| {
+            let p = &effect.parameters()[0];
+            marks(p, arc_start(p, false))[15]
+        };
+        assert_eq!(top(Effect::Limiter), (0.5, true), "zero is at the top");
+        assert_eq!(top(Effect::Gain), (0.5, false));
+        assert_eq!(
+            top(Effect::Compressor),
+            (0.5, true),
+            "it begins at the left"
+        );
     }
 
     #[test]

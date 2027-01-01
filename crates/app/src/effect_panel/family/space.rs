@@ -5,15 +5,12 @@
 
 use super::live::Picture;
 use super::*;
-use crate::widgets::parameters::{name_of, value_of};
 use drawing::{Shape, straight};
 use gpui::{Background, FontWeight};
 use look::{GREEN, SILVER, Way, signal};
-use moss_effects::{Kind, Unit};
 use parts::Frame;
 use pull::Pull;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// The floor of a landscape, where 50 Hz is.
@@ -64,34 +61,6 @@ pub(super) fn is_on_a_bus(data: &PanelData, dry: u16) -> bool {
 
 pub(super) fn from_the_track() -> &'static str {
     t!("Dry comes from the track")
-}
-
-/// Three digits of a frequency, and no part of a per cent.
-fn short(p: &Parameter, value: f64) -> String {
-    let is_hertz = matches!(p.kind, Kind::Range { unit, .. } if unit == Unit::Hertz);
-    let step = match is_hertz {
-        true => 10_f64.powi(value.max(1.).log10().floor() as i32 - 2),
-        false => 1.,
-    };
-    value_of(p, (value / step).round() * step)
-}
-
-/// For a number of a card whose field has no room for all digits beside the name. The tip has them.
-pub(super) fn say_short(note: &mut Note, p: &Parameter, value: f64) {
-    let (exact, says) = (value_of(p, value), short(p, value));
-    if says != exact {
-        note.tip = Some(format!("{} {exact}", name_of(p)));
-        note.says = Some(says);
-    }
-}
-
-/// At `off` the number takes no part in the sound. One can type the word, too.
-pub(super) fn say_off(note: &mut Note, off: f64, value: f64) {
-    let is_off = |text: &str| text.eq_ignore_ascii_case("off") || text == t!("Off");
-    if value == off {
-        note.says = Some(t!("Off").into());
-    }
-    note.typed = Some(Rc::new(move |text| is_off(text.trim()).then_some(off)));
 }
 
 /// A small dim word on the stage.

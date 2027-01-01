@@ -9,23 +9,6 @@ use crate::widgets::words::Text;
 use gpui::{FontWeight, Stateful};
 
 impl Panel {
-    pub(super) fn side_chain(&self, cx: &Context<Self>) -> Div {
-        let name = self.data.side_chain.as_deref().unwrap_or(t!("None"));
-        let menu = div()
-            .id("side-chain")
-            .truncate()
-            .max_w(px(210.))
-            .rounded(px(4.))
-            .px(px(7.))
-            .py(px(3.))
-            .cursor_pointer()
-            .bg(theme::card())
-            .hover(|s| s.bg(theme::control_hover()))
-            .child(format!("{}   {name}  ▾", t!("Side Chain")));
-        let menu = self.side_chain_menu(menu, cx);
-        div().child(widgets::findable(menu, "side-chain", t!("Side Chain")))
-    }
-
     pub(super) fn title_side_chain(&self, layout: Layout, cx: &Context<Self>) -> (Frame, Div) {
         let label = t!("Side Chain");
         let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
@@ -44,7 +27,11 @@ impl Panel {
             .aria_value(source.to_owned())
             .tooltip(widgets::tip(source.to_owned()))
             .hover(|s| s.bg(theme::control_hover()));
-        let menu = self.side_chain_menu(menu, cx);
+        let slot = self.data.slot;
+        let menu = self.pressed(menu, "side-chain", cx, move |_, at, _, cx| {
+            cx.stop_propagation();
+            cx.emit(PanelEvent::SideChain { slot, at });
+        });
         let row = div()
             .size_full()
             .flex()
@@ -54,14 +41,6 @@ impl Panel {
             .child(div().flex_none().text_color(theme::text_dim()).child(label))
             .child(menu);
         ((layout.width - 259., 5., 200., 24.), row)
-    }
-
-    fn side_chain_menu(&self, menu: Stateful<Div>, cx: &Context<Self>) -> Stateful<Div> {
-        let slot = self.data.slot;
-        self.pressed(menu, "side-chain", cx, move |_, at, _, cx| {
-            cx.stop_propagation();
-            cx.emit(PanelEvent::SideChain { slot, at });
-        })
     }
 
     /// A button in the title or beside the name of the preset. In a family window Tab reaches it
@@ -276,10 +255,6 @@ impl Panel {
             )
             .when(!family, |header| header.children(self.preset_button(cx)))
             .children(self.wave_header(cx).into_iter().flatten())
-            .when(
-                !family && self.data.effect == Face::Fx(Effect::Gate),
-                |header| header.child(self.side_chain(cx)),
-            )
             // Before Close, because Tab goes from left to right.
             .when(!more.is_empty(), |header| {
                 header.child(
