@@ -156,15 +156,19 @@ fn undo_and_redo_give_up_a_device_pull_before_changing_the_song(cx: &mut TestApp
 /// Pulls each grip and presses Undo before the hand lets go. The song is then as before the pull,
 /// with the edit that came before it.
 fn undo_gives_up_each_grip(
-    effect: Effect,
+    device: Face,
     knobs: &[(u16, f64)],
     grips: &[(&'static str, (f32, f32))],
     cx: &mut TestAppContext,
 ) {
     let mut r = Rig::new(cx);
-    let track = TrackId::from_raw(2);
+    let (track, _) = r.clip(MIDI);
     let slot = r.document.update(r.cx, |w, cx| {
-        w.with_session(cx, |s| s.insert_effect(track, effect, None).unwrap())
+        w.with_session(cx, |s| match device {
+            Face::Fx(effect) => s.insert_effect(track, effect, None).unwrap(),
+            Face::Midi(effect) => s.insert_midi_effect(track, effect, None).unwrap(),
+            Face::Instrument(_) => unreachable!("no test pulls one here"),
+        })
     });
     r.edit(|e| {
         let knobs: Vec<_> = knobs.iter().map(|&(id, v)| (id, Some(v))).collect();
@@ -175,7 +179,7 @@ fn undo_gives_up_each_grip(
         .update(r.cx, |shell, cx| shell.open_plugin(slot, cx));
     r.frames();
     let settings = |r: &Rig| {
-        let knobs = Face::Fx(effect).parameters().iter();
+        let knobs = device.parameters().iter();
         r.cx.read(|cx| {
             let session = r.document.read(cx).session();
             let values = knobs.map(|knob| (knob.id, session.setting(slot, knob.id)));
@@ -226,13 +230,13 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_eq(cx: &mut TestAppContext) {
         ("threshold-mark", (20., 0.)),
         ("point-7", (-20., -20.)),
     ];
-    undo_gives_up_each_grip(Effect::Eq, &knobs, &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Eq), &knobs, &grips, cx);
 }
 
 #[gpui::test]
 fn undo_gives_up_a_pull_in_the_picture_of_the_limiter(cx: &mut TestAppContext) {
     let grips = [("limiter-0", (0., -20.)), ("limiter-1", (0., 20.))];
-    undo_gives_up_each_grip(Effect::Limiter, &[(0, 4.), (1, -6.)], &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Limiter), &[(0, 4.), (1, -6.)], &grips, cx);
 }
 
 #[gpui::test]
@@ -247,7 +251,7 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_gate(cx: &mut TestAppContext) {
         ("gate-3", (10., 0.)),
         ("gate-4", (10., 0.)),
     ];
-    undo_gives_up_each_grip(Effect::Gate, &knobs, &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Gate), &knobs, &grips, cx);
 }
 
 #[gpui::test]
@@ -257,7 +261,27 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_gain(cx: &mut TestAppContext) {
         ("gain-width-left", (10., 0.)),
         ("gain-width-right", (-10., 0.)),
     ];
-    undo_gives_up_each_grip(Effect::Gain, &[], &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Gain), &[], &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_transposer(cx: &mut TestAppContext) {
+    let transposer = Face::Midi(MidiEffect::Transposer);
+    undo_gives_up_each_grip(transposer, &[(3020, 7.)], &[("transpose", (-40., 0.))], cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_velocity(cx: &mut TestAppContext) {
+    let grips = [
+        ("maximum", (0., 30.)),
+        ("minimum", (0., -30.)),
+        ("curve", (0., -15.)),
+        ("center", (20., 0.)),
+        ("range-grip-4323", (20., 0.)),
+        ("range-grip-4324", (-20., 0.)),
+    ];
+    let knobs = [(3032, 20.), (3033, 110.), (4321, 50.)];
+    undo_gives_up_each_grip(Face::Midi(MidiEffect::Velocity), &knobs, &grips, cx);
 }
 
 #[gpui::test]

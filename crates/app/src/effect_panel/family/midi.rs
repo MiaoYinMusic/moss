@@ -285,6 +285,33 @@ mod tests {
         [ends(|at| at.x), ends(|at| at.y)]
     }
 
+    /// How often a picture is made does not show that a window asks to be drawn for nothing.
+    #[test]
+    fn a_window_asks_for_nothing_while_the_song_stands() {
+        use bench::{Bench, held};
+        for effect in [
+            MidiEffect::Arpeggiator,
+            MidiEffect::Chord,
+            MidiEffect::Transposer,
+            MidiEffect::Velocity,
+        ] {
+            let family = Family::of(Face::Midi(effect)).unwrap();
+            let mut own = (family.live)();
+            let mut bench = Bench::new(effect, &[]);
+            bench.notes = vec![held(60, 0., 4.)];
+            let mut hear = |bench: &Bench| own.hear(&bench.news(), Open::default());
+            hear(&bench);
+            bench.play_to(0.5);
+            assert!(hear(&bench).pictures, "{effect:?}");
+            bench.stop();
+            hear(&bench);
+            for _ in 0..10 {
+                let wants = hear(&bench);
+                assert!(!wants.pictures && !wants.controls, "{effect:?}");
+            }
+        }
+    }
+
     #[test]
     fn blocks_still_meet_on_whole_pixels_and_bars_are_equally_thick() {
         for scale in [1., 1.25, 1.5, 1.75] {
