@@ -6,7 +6,7 @@ use drawing::{Shape, filled, ringed_spot};
 use gpui::{FontWeight, rgb, rgba};
 use look::Way::{Across, Up};
 use look::{DIM, GREEN, INK, SILVER};
-use midi::{Cell, GRID, STRONG, Sheet, TEAL, between_greens, says_keys};
+use midi::{Cell, GRID, PALE, STRONG, Sheet, TEAL, between_greens, says_keys};
 use parts::tags::{Side, names};
 
 pub(super) const PLOT: Frame = (44., 86., 492., 161.);
@@ -31,7 +31,9 @@ impl Field {
     pub(super) fn new(shown: &Shown, ms: f32, limit: f32) -> Self {
         // At a press the cross must stay at the same origin as the scale.
         let own = shown.own::<Randomizer>();
-        let heard = own.latest_at_press.unwrap_or(own.latest);
+        let heard = own
+            .latest_at_press
+            .unwrap_or_else(|| own.latest_shown(own.state(shown.is_on)));
         let set = extent(shown.before.unwrap_or(shown.values));
         let zero = if [heard, set] == [0; 2] {
             (LEFT + RIGHT) / 2.
@@ -97,11 +99,15 @@ impl Field {
     }
 }
 
-fn note_top(shown: &Shown) -> f32 {
-    if number(shown.heard, PITCH) == 0 {
-        92.
-    } else {
+fn note_top(throws: &[Throw], shown: &Shown) -> f32 {
+    if number(shown.heard, PITCH) != 0
+        || throws
+            .iter()
+            .any(|throw| throw.out.is_some_and(|out| throw.pitch(out) != 0))
+    {
         118.
+    } else {
+        92.
     }
 }
 
@@ -113,27 +119,25 @@ fn column_x(n: usize) -> f32 {
     44. + 20. * n as f32
 }
 
-pub(super) fn plot(throws: &[Throw], shown: &Shown) -> Picture {
+pub(super) fn plot(throws: &[Throw], state: State, shown: &Shown) -> Picture {
     let field = Field::shown(shown);
-    let top = note_top(shown);
+    let top = note_top(throws, shown);
     let on = shown.is_on;
-    let pass = key_range(shown.heard).is_empty();
+    let example = state == State::Example;
     let amounts = AMOUNTS.map(|id| number(shown.heard, id) as f32);
     let mut of = [field.ms, field.ticks, field.limit, field.zero, top]
         .into_iter()
         .map(f64::from)
         .collect::<Vec<_>>();
     of.extend(amounts.map(f64::from));
-    of.extend([on, pass].map(|yes| f64::from(u8::from(yes))));
+    of.extend([on, example].map(|yes| f64::from(u8::from(yes))));
     for throw in throws {
-        of.extend([throw.input, throw.key].map(f64::from));
-        of.extend(throw.out.map_or([-1.; 3], |out| {
-            [
-                f64::from(out.key),
-                f64::from(out.velocity),
-                out.delay as f64,
-            ]
-        }));
+        of.extend([throw.input, u8::from(throw.passes())].map(f64::from));
+        of.extend(
+            throw
+                .out
+                .map_or([-1.; 2], |out| [f64::from(out.velocity), out.delay as f64]),
+        );
     }
     let throws = throws.to_vec();
     Picture {
@@ -142,16 +146,67 @@ pub(super) fn plot(throws: &[Throw], shown: &Shown) -> Picture {
         draw: Box::new(move |b| {
             let sheet = Sheet::new(b, PLOT, 536.);
             let mut shapes = grid(sheet, top);
-            shapes.extend(marks(sheet, &throws, field, top, pass, on));
-            if !pass {
+            shapes.extend(marks(sheet, &throws, field, top, on));
+            if !throws.last().is_some_and(|throw| throw.passes()) {
                 shapes.extend(measure(sheet));
             }
             density(&mut shapes, sheet, field, amounts, on);
             edges(&mut shapes, sheet, field, amounts, on);
             cross(&mut shapes, sheet, field);
-            for (n, (x, y)) in field.dots(&throws) {
+            let dots = if example {
+                throws.len()
+            } else {
+                throws.len().saturating_sub(1)
+            };
+            for (n, (x, y)) in field.dots(&throws[..dots]) {
                 let color = between_greens(n as f32 / 15., on);
                 shapes.extend(ringed_spot(sheet.at(x, y), 3.5, 1.5, color));
+            }
+            shapes
+        }),
+    }
+}
+
+pub(super) fn playing(
+    throws: &[Throw],
+    state: State,
+    shown: &Shown,
+    lit: impl FnOnce(Throw) -> bool,
+) -> Picture {
+    let latest = throws.last().copied().filter(|_| state != State::Example);
+    let marks = latest.and_then(|throw| {
+        let out = throw.out?;
+        let field = Field::shown(shown);
+        let x = field.x(shown_ticks(out.delay));
+        let y = field.y(f32::from(throw.change(out)));
+        let bar =
+            lit(throw).then(|| output_bar(throws.len() - 1, out, field, note_top(throws, shown)));
+        Some((x, y, bar, throw.passes()))
+    });
+    let mut of = Vec::new();
+    if let Some((x, y, bar, pass)) = marks {
+        of.extend([x, y].map(f64::from));
+        if let Some((x, y, width, height)) = bar {
+            of.extend([x, y, width, height].map(f64::from));
+            of.push(f64::from(u8::from(pass)));
+        }
+    }
+    Picture {
+        at: PLOT,
+        of,
+        draw: Box::new(move |b| {
+            let Some((x, y, bar, pass)) = marks else {
+                return Vec::new();
+            };
+            let sheet = Sheet::new(b, PLOT, 536.);
+            let color: Hsla = rgb(PALE).into();
+            let mut shapes = ringed_spot(sheet.at(x, y), 5., 1.5, color);
+            if let Some(bar) = bar {
+                if pass {
+                    shapes.extend(sheet.outline(bar, color));
+                } else {
+                    shapes.extend(sheet.bar(bar, 1., color));
+                }
             }
             shapes
         }),
@@ -184,7 +239,6 @@ pub(super) fn marks(
     throws: &[Throw],
     field: Field,
     top: f32,
-    pass: bool,
     on: bool,
 ) -> Vec<Shape> {
     let mut shapes = Vec::new();
@@ -198,17 +252,21 @@ pub(super) fn marks(
         };
         shapes.extend(sheet.bar((x + 1., y, 1.5, FLOOR - y), 0., ink));
         shapes.extend(sheet.bar((x, y - 1., 6., 2.), 1., signal(on, INK)));
-        let delay = (shown_ticks(out.delay) / field.ticks).clamp(0., 1.);
-        let y = velocity_y(out.velocity, top);
-        let bar = (x + 3. + 10. * delay, y, 6., FLOOR + 1. - y);
+        let bar = output_bar(n, out, field, top);
         let color = between_greens(n as f32 / 15., on);
-        if pass {
+        if throw.passes() {
             shapes.extend(sheet.outline(bar, color));
         } else {
             shapes.extend(sheet.column(bar, color));
         }
     }
     shapes
+}
+
+fn output_bar(n: usize, out: Out, field: Field, top: f32) -> Frame {
+    let delay = (shown_ticks(out.delay) / field.ticks).clamp(0., 1.);
+    let y = velocity_y(out.velocity, top);
+    (column_x(n) + 3. + 10. * delay, y, 6., FLOOR + 1. - y)
 }
 
 fn measure(sheet: Sheet) -> impl Iterator<Item = Shape> {
@@ -329,7 +387,7 @@ pub(super) fn card(throws: &[Throw], on: bool, (x, y, ..): Frame) -> Picture {
     }
 }
 
-fn milliseconds(value: f64) -> String {
+pub(super) fn milliseconds(value: f64) -> String {
     // The axis uses the same unit even when its scale reaches several seconds.
     let length = if value >= 100. {
         value.round()
@@ -339,29 +397,39 @@ fn milliseconds(value: f64) -> String {
     t!("{length} ms", length)
 }
 
+pub(super) fn timing_limit(setting: f64, bpm: f64) -> String {
+    let time = milliseconds(4. * setting * ms_per_tick(bpm));
+    t!("up to {time}", time)
+}
+
 fn output_count(throws: &[Throw]) -> usize {
     throws.iter().filter(|throw| throw.out.is_some()).count()
 }
 
-pub(super) fn description() -> Div {
+pub(super) fn description(state: State) -> Div {
+    let text = match state {
+        State::Example => t!("The example shows changes in timing, velocity and pitch."),
+        State::Playing | State::LastPlayed => {
+            t!("The latest played notes show changes in timing, velocity and pitch.")
+        }
+    };
     div().child(
         placed(PLOT)
             .id("randomizer-plots")
             .role(gpui::Role::Group)
-            .aria_label(t!(
-                "The example shows changes in timing, velocity and pitch."
-            )),
+            .aria_label(text),
     )
 }
 
 pub(super) fn words(
     throws: &[Throw],
     state: State,
+    keys: &[u8],
     shown: &Shown,
     layout: Layout,
 ) -> Vec<(Frame, Div)> {
     let field = Field::shown(shown);
-    let top = note_top(shown);
+    let top = note_top(throws, shown);
     let on = shown.is_on;
     let mut words = midi::velocity_words(&MARKS, 38., |v| velocity_y(v, top));
     words.extend(midi::legends(AXIS, on));
@@ -378,17 +446,19 @@ pub(super) fn words(
         }
     }
 
-    let measure = if key_range(shown.heard).is_empty() {
-        ((182., AXIS - 8., 98., 16.), label(t!("Pass Through")))
+    let measure = if throws.last().is_some_and(|throw| throw.passes()) {
+        (
+            (182., AXIS - 8., 98., 16.),
+            label(t!("Pass Through")).debug_selector(|| "randomizer-pass-through".into()),
+        )
     } else {
         let scale = milliseconds(f64::from(field.ms));
         ((200., AXIS - 8., 83., 16.), label(format!("0 … {scale}")))
     };
     words.push(measure);
-    let keys = throws.first().map(|throw| throw.key);
     words.push((
-        (269., AXIS - 9., 95., 18.),
-        says_keys(state, keys.as_slice(), 95., 1),
+        (242., AXIS - 9., 122., 18.),
+        says_keys(state, keys, 122., 2),
     ));
 
     let spread = field.limit.round() as i32;
@@ -407,7 +477,7 @@ pub(super) fn words(
             label(milliseconds(f64::from(field.ms))).text_right(),
         ),
     ]);
-    words.push(readout(throws, shown, layout));
+    words.push(readout(throws, state, shown, layout));
     words
 }
 
@@ -421,7 +491,44 @@ fn label(text: impl Into<gpui::SharedString>) -> Div {
         .child(text.into())
 }
 
-fn readout(throws: &[Throw], shown: &Shown, layout: Layout) -> (Frame, Div) {
+pub(super) fn last_numbers(last: Throw, bpm: f64) -> Option<(String, String)> {
+    let out = last.out?;
+    let ms = (f64::from(shown_ticks(out.delay)) * ms_per_tick(bpm)).round();
+    let delay = milliseconds(ms);
+    let delay = if ms > 0. { format!("+{delay}") } else { delay };
+    Some((delay, midi::signed(i32::from(last.change(out)))))
+}
+
+fn readout(throws: &[Throw], state: State, shown: &Shown, layout: Layout) -> (Frame, Div) {
+    let number = |value: String| {
+        div()
+            .flex_none()
+            .text_size(px(18.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(signal(shown.is_on, GREEN))
+            .child(value)
+    };
+    let row = div()
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap(px(8.))
+        .whitespace_nowrap();
+    let at = layout.stage_end();
+    if state != State::Example {
+        let row = match throws
+            .last()
+            .and_then(|&last| last_numbers(last, shown.song.bpm))
+        {
+            Some((delay, velocity)) => row
+                .child(number(delay))
+                .child(look::word(t!("Velocity")).flex_none())
+                .child(number(velocity)),
+            None => row.child(number("—".into())),
+        };
+        return (at, row);
+    }
     let count = output_count(throws);
     let sum: Ticks = throws
         .iter()
@@ -435,21 +542,7 @@ fn readout(throws: &[Throw], shown: &Shown, layout: Layout) -> (Frame, Div) {
     } else {
         (t!("Notes"), format!("{count} / 16"))
     };
-    let number = div()
-        .text_size(px(18.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(signal(shown.is_on, GREEN))
-        .child(value);
-    let row = div()
-        .h_full()
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(8.))
-        .whitespace_nowrap()
-        .child(look::word(name))
-        .child(number);
-    (layout.stage_end(), row)
+    (at, row.child(look::word(name)).child(number(value)))
 }
 
 pub(super) fn grips(params: &Parameters, throws: &[Throw], shown: &Shown, field: Field) -> Div {
@@ -489,7 +582,12 @@ pub(super) fn grips(params: &Parameters, throws: &[Throw], shown: &Shown, field:
             _ => Side::At(local + point(px(14.), px(16.))),
         };
         let mut tag = look::name(params, local, &[id]).side(side);
-        if tag.hand.is_some() && !tag.is_held {
+        if id == TIMING && tag.is_held {
+            tag.says[0].1 = timing_limit(f64::from(number(params.values(), id)), shown.song.bpm);
+            tag = tag
+                .needed()
+                .within(live::bounds((0., 0., canvas.2, canvas.3)));
+        } else if tag.hand.is_some() && !tag.is_held {
             // The knob says the value, and here is only room for who it is.
             tag.says[0].1.clear();
         } else if !tag.is_held {

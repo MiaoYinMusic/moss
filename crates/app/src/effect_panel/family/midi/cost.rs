@@ -1,4 +1,4 @@
-//! A chord is struck on each beat, and a hand pulls Swing, Strum, Transpose or Curve.
+//! A chord is struck on each beat, and a hand pulls one number of a MIDI effect.
 
 use super::bench::{Bench, held};
 use super::*;
@@ -42,6 +42,27 @@ pub(in crate::effect_panel::family) fn velocity() -> Case {
         sound: Sound::default(),
         pulled: (velocity::CURVE, 0., 60.),
         heard: |_| Box::new(song(MidiEffect::Velocity, &[57, 60, 64])),
+    }
+}
+
+pub(in crate::effect_panel::family) fn note_repeater() -> Case {
+    const VELOCITY_RATIO: u16 = 4352;
+    Case {
+        face: Face::Midi(MidiEffect::NoteRepeater),
+        open: Open::default(),
+        sound: Sound::default(),
+        pulled: (VELOCITY_RATIO, 80., 20.),
+        heard: |_| Box::new(song(MidiEffect::NoteRepeater, &[60])),
+    }
+}
+
+pub(in crate::effect_panel::family) fn randomizer() -> Case {
+    Case {
+        face: Face::Midi(MidiEffect::Randomizer),
+        open: Open::default(),
+        sound: Sound::default(),
+        pulled: (randomizer::TIMING, 30., 30.),
+        heard: |_| Box::new(song(MidiEffect::Randomizer, &[57, 60, 64])),
     }
 }
 

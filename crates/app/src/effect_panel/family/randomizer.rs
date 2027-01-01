@@ -1,4 +1,4 @@
-//! Randomizer shows where the example notes land and how far its four amounts can move them.
+//! Randomizer shows where notes land and how far its four amounts can move them.
 
 use super::*;
 use live::{Picture, Wants};
@@ -7,9 +7,10 @@ use moss_project_model::{
     MidiChain, MidiEffect, PlayNote, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
 };
 use parts::notes::{example_key, range_card, range_picture, ticks_note};
-use parts::strikes::State;
+use parts::strikes::{Down, State, Strikes};
 use parts::{Frame, heading, placed};
 use sketch::{Ink, Sketch};
+use std::ops::RangeInclusive;
 
 #[cfg(feature = "capture")]
 pub(in crate::effect_panel) mod captures;
@@ -23,7 +24,7 @@ const VELOCITY: u16 = 3051;
 const DELAY: u16 = 3052;
 const SEED: u16 = 3053;
 const CHANCE: u16 = 4384;
-const TIMING: u16 = 4385;
+pub(super) const TIMING: u16 = 4385;
 const TOUCH: u16 = 4386;
 const EVERY: u16 = 4387;
 const LOW: u16 = 4388;
@@ -37,11 +38,12 @@ const INPUTS: [u8; 16] = [
 const STEP: Ticks = TICKS_PER_QUARTER / 4;
 const LENGTH: Ticks = 5 * STEP / 8;
 const LATEST: Ticks = (960 + 4 * 60) * TICKS_PER_SHOWN_TICK;
+const REACH: Ticks = LATEST + LENGTH + 1;
 const TIME_SCALE: &str = "time";
 const VELOCITY_SCALE: &str = "velocity";
 
-/// Leave 202 points for the readout beside the preset controls.
-const LAYOUT: Layout = Layout::NARROW.with_preset_width(302.);
+/// Leave 210 points for the readout beside the preset controls.
+const LAYOUT: Layout = Layout::NARROW.with_preset_width(294.);
 
 pub(super) const RANDOMIZER: Family = Family {
     sizes: |_| &[LAYOUT],
@@ -59,7 +61,7 @@ fn number(values: &BTreeMap<u16, f64>, id: u16) -> i32 {
     midi::number(EFFECT, values, id)
 }
 
-fn key_range(values: &BTreeMap<u16, f64>) -> std::ops::RangeInclusive<u8> {
+fn key_range(values: &BTreeMap<u16, f64>) -> RangeInclusive<u8> {
     let [low, high] = RANGE.map(|id| number(values, id) as u8);
     low..=high
 }
@@ -95,7 +97,9 @@ fn example(values: &BTreeMap<u16, f64>) -> [PlayNote; 16] {
 struct Throw {
     input: u8,
     key: u8,
+    tick: Ticks,
     out: Option<Out>,
+    pass: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,6 +110,45 @@ struct Out {
 }
 
 impl Throw {
+    fn new(note: Down, out: Option<&PlayNote>, range: &RangeInclusive<u8>) -> Self {
+        let mut throw = Self {
+            input: note.velocity,
+            key: note.key,
+            tick: note.tick,
+            out: None,
+            pass: !range.contains(&note.key),
+        };
+        throw.take(out);
+        throw
+    }
+
+    fn take(&mut self, out: Option<&PlayNote>) {
+        self.out = out.map(|out| Out {
+            key: out.key,
+            velocity: out.velocity,
+            delay: out.start - self.tick,
+        });
+    }
+
+    fn passes(self) -> bool {
+        self.pass
+            && self
+                .out
+                .is_some_and(|out| (out.key, out.velocity, out.delay) == (self.key, self.input, 0))
+    }
+
+    fn ask(&mut self, chain: &MidiChain) {
+        let end = self.tick + LENGTH;
+        let note = PlayNote {
+            start: self.tick,
+            end,
+            key: self.key,
+            velocity: self.input,
+            hold: Default::default(),
+        };
+        self.take(chain.clone().plays(&[note], self.tick + REACH).first());
+    }
+
     fn change(self, out: Out) -> i16 {
         i16::from(out.velocity) - i16::from(self.input)
     }
@@ -122,33 +165,29 @@ struct Dice {
 
 impl Dice {
     fn new(chain: MidiChain, values: &BTreeMap<u16, f64>, mut asked: impl FnMut()) -> Self {
+        let range = key_range(values);
         let throws = example(values).map(|note| {
             // Each answer belongs to one input even if delays overtake each other.
             asked();
-            let out = chain
-                .clone()
-                .plays(std::slice::from_ref(&note), note.end + LATEST + 1)
-                .into_iter()
-                .next()
-                .filter(|out| out.key <= 127)
-                .map(|out| Out {
-                    key: out.key,
-                    velocity: out.velocity,
-                    delay: out.start - note.start,
-                });
-            Throw {
-                input: note.velocity,
+            let input = Down {
                 key: note.key,
-                out,
-            }
+                velocity: note.velocity,
+                tick: note.start,
+            };
+            let mut throw = Throw::new(input, None, &range);
+            throw.ask(&chain);
+            throw
         });
         Self { chain, throws }
     }
 }
 
-#[derive(Default)]
 struct Randomizer {
     dice: Option<Dice>,
+    chain: Option<MidiChain>,
+    strikes: Strikes,
+    played: Vec<Throw>,
+    range: RangeInclusive<u8>,
     bpm: f64,
     /// How late a note can be now, and how late it could be when a hand took a grip.
     latest: i32,
@@ -157,13 +196,76 @@ struct Randomizer {
     answers: usize,
 }
 
+impl Default for Randomizer {
+    fn default() -> Self {
+        Self {
+            dice: None,
+            chain: None,
+            strikes: Strikes::new(REACH),
+            played: Vec::with_capacity(INPUTS.len()),
+            range: 0..=127,
+            bpm: 0.,
+            latest: 0,
+            latest_at_press: None,
+            #[cfg(test)]
+            answers: 0,
+        }
+    }
+}
+
 impl Randomizer {
-    fn state(&self, _on: bool) -> State {
-        State::Example
+    fn state(&self, on: bool) -> State {
+        if on && !self.played.is_empty() {
+            self.strikes.state()
+        } else {
+            State::Example
+        }
     }
 
-    fn throws(&self, _state: State) -> &[Throw] {
-        self.dice.as_ref().map_or(&[], |dice| &dice.throws)
+    fn throws(&self, state: State) -> &[Throw] {
+        match state {
+            State::Example => self.dice.as_ref().map_or(&[], |dice| &dice.throws),
+            State::Playing | State::LastPlayed => &self.played,
+        }
+    }
+
+    fn keys(&self, state: State) -> Vec<u8> {
+        let notes = match state {
+            State::Example => {
+                return self
+                    .throws(state)
+                    .first()
+                    .map(|throw| throw.key)
+                    .into_iter()
+                    .collect();
+            }
+            State::Playing if self.strikes.held.is_empty() => &self.strikes.sounds,
+            State::Playing => &self.strikes.held,
+            State::LastPlayed => &self.strikes.chord,
+        };
+        let mut keys: Vec<_> = notes.iter().map(|note| note.key).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    fn lit(&self, throw: Throw) -> bool {
+        throw.out.is_some_and(|out| {
+            self.strikes
+                .sounds
+                .iter()
+                .any(|note| note.key == out.key && note.tick == throw.tick + out.delay)
+        })
+    }
+
+    fn latest_shown(&self, state: State) -> i32 {
+        self.throws(state)
+            .iter()
+            .filter_map(|throw| {
+                throw
+                    .out
+                    .map(|out| (out.delay / TICKS_PER_SHOWN_TICK) as i32)
+            })
+            .fold(self.latest, i32::max)
     }
 }
 
@@ -186,19 +288,28 @@ fn time_scale(extent: i32, bpm: f64) -> f32 {
 }
 
 impl Alive for Randomizer {
-    fn holding(&mut self, grip: Option<u16>, _: bool) {
-        self.latest_at_press = grip.map(|_| self.latest_at_press.unwrap_or(self.latest));
+    fn forget(&mut self) {
+        self.strikes.forget();
+        self.played.clear();
+    }
+
+    fn holding(&mut self, grip: Option<u16>, on: bool) {
+        self.latest_at_press = grip.map(|_| {
+            self.latest_at_press
+                .unwrap_or_else(|| self.latest_shown(self.state(on)))
+        });
     }
 
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let chain = news
             .ask
             .chain()
-            .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard))
-            .with_knobs(news.heard);
-        let changed = self.dice.as_ref().is_none_or(|dice| dice.chain != chain);
-        if changed {
-            let dice = Dice::new(chain, news.heard, || {
+            .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard));
+        let example = chain.clone().with_knobs(news.heard);
+        let range = key_range(news.heard);
+        let example_changed = self.dice.as_ref().is_none_or(|dice| dice.chain != example);
+        if example_changed {
+            let dice = Dice::new(example, news.heard, || {
                 #[cfg(test)]
                 {
                     self.answers += 1;
@@ -206,21 +317,51 @@ impl Alive for Randomizer {
             });
             self.dice = Some(dice);
         }
+        // Only the example follows the automation value at the playhead.
+        let edited = self.chain.as_ref() != Some(&chain);
+        if edited {
+            for throw in &mut self.played {
+                throw.ask(&chain);
+                if self.range != range {
+                    throw.pass = !range.contains(&throw.key);
+                }
+                #[cfg(test)]
+                {
+                    self.answers += 1;
+                }
+            }
+            self.chain = Some(chain);
+        }
+        self.range = range;
+        let mut struck = false;
+        let moved = self.strikes.hear_each(news, |strike, _| {
+            if self.played.len() == INPUTS.len() {
+                self.played.remove(0);
+            }
+            self.played
+                .push(Throw::new(strike.note, strike.out.first(), &self.range));
+            struck = true;
+            #[cfg(test)]
+            {
+                self.answers += 1;
+            }
+        });
         self.latest = extent(news.heard);
         let bpm = tempo(news.song.bpm);
         let tempo_changed = std::mem::replace(&mut self.bpm, bpm) != bpm;
-        let changed = changed || tempo_changed;
+        let changed = example_changed || edited || struck || tempo_changed;
         Wants {
-            pictures: changed,
+            pictures: changed || moved,
             controls: changed,
         }
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
-        let latest = both(shown).map(extent).into_iter().max().unwrap_or(0);
+        let state = self.state(shown.is_on);
+        let latest = self.latest_shown(state).max(extent(shown.values));
         let time = time_scale(latest, shown.song.bpm);
         let furthest = self
-            .throws(self.state(shown.is_on))
+            .throws(state)
             .iter()
             .filter_map(|throw| throw.out.map(|out| throw.change(out).abs()))
             .max()
@@ -240,18 +381,26 @@ impl Alive for Randomizer {
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
-        let throws = self.throws(self.state(shown.is_on));
+        let state = self.state(shown.is_on);
+        let throws = self.throws(state);
         let [keys, random] = card_frames(layout);
+        let lit = self
+            .strikes
+            .sounds
+            .iter()
+            .filter(|_| shown.is_on)
+            .map(|note| note.key);
         vec![
-            pictures::plot(throws, shown),
-            range_picture(shown, keys, RANGE, Vec::new()),
+            pictures::plot(throws, state, shown),
+            range_picture(shown, keys, RANGE, lit.collect()),
             pictures::card(throws, shown.is_on, random),
+            pictures::playing(throws, state, shown, |throw| self.lit(throw)),
         ]
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let state = self.state(shown.is_on);
-        pictures::words(self.throws(state), state, shown, layout)
+        pictures::words(self.throws(state), state, &self.keys(state), shown, layout)
     }
 }
 
@@ -287,13 +436,14 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
     let (_, live) = panel.family.as_ref().expect("the Randomizer window");
     let shown = live.read(cx).shown();
     let own = shown.own::<Randomizer>();
-    let throws = own.throws(own.state(shown.is_on));
+    let state = own.state(shown.is_on);
+    let throws = own.throws(state);
     let field = pictures::Field::new(
         &shown,
         panel.scale(TIME_SCALE, cx),
         panel.scale(VELOCITY_SCALE, cx),
     );
-    pictures::description().child(pictures::grips(
+    pictures::description(state).child(pictures::grips(
         panel.parameters.read(cx),
         throws,
         &shown,

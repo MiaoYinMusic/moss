@@ -1,14 +1,33 @@
-//! The resting factory states of Randomizer for `--capture`.
+//! The resting, playing and editing states of Randomizer for `--capture`.
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare};
-use midi::bench::Bench;
+use midi::bench::{Bench, drag, held};
 
 const MAIN: FamilyCapture =
     prepared(|panels, data, cx| show(panels, data, ("Piano Hands", &[]), cx));
 
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-randomizer", MAIN),
+    (
+        "effect-randomizer-playing",
+        prepared(|p, d, cx| play(p, d, &[], 4.1, cx)),
+    ),
+    (
+        "effect-randomizer-last-played",
+        prepared(|p, d, cx| play(p, d, &[], 6., cx)),
+    ),
+    (
+        "effect-randomizer-left-out",
+        prepared(|p, d, cx| play(p, d, &[(CHANCE, 0.), (LOW, 60.)], 4.1, cx)),
+    ),
+    (
+        "effect-randomizer-pulled",
+        FamilyCapture {
+            input: Some(pull_timing),
+            ..prepared(|p, d, cx| show(p, d, ("Piano Hands", &[(TIMING, 32.)]), cx))
+        },
+    ),
     (
         "effect-randomizer-new",
         prepared(|p, d, cx| show(p, d, ("", &[]), cx)),
@@ -86,6 +105,52 @@ fn show(
     cx: &mut Context<Panels>,
 ) {
     Bench::show(EFFECT, panels, data, numbers, cx);
+}
+
+fn play(
+    panels: &mut Panels,
+    data: PanelData,
+    own: &[(u16, f64)],
+    beat: f64,
+    cx: &mut Context<Panels>,
+) {
+    let slot = data.slot;
+    let mut bench = Bench::show(EFFECT, panels, data, ("Piano Hands", own), cx);
+    bench.notes = INPUTS
+        .into_iter()
+        .enumerate()
+        .map(|(n, velocity)| {
+            let start = n as f64 * 0.25;
+            let last = n + 1 == INPUTS.len();
+            let key = if last { 60 } else { 48 + (n % 4) as u8 };
+            let end = start + if last { 0.75 } else { 0.15 };
+            PlayNote {
+                velocity,
+                ..held(key, start, end)
+            }
+        })
+        .collect();
+    bench.play_to(beat);
+    panels.hear(slot, &bench.news(), cx);
+}
+
+fn pull_timing(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let panel = panels.read(cx).get(1).unwrap().panel.read(cx);
+    let (_, live) = panel.family.as_ref().unwrap();
+    let shown = live.read(cx).shown();
+    let field = pictures::Field::shown(&shown);
+    let from = field.grip(TIMING, number(shown.values, TIMING) as f32);
+    let to = field.grip(TIMING, 38.);
+    let mut bench = Bench::new(EFFECT, &[]);
+    bench.values.clone_from(shown.heard);
+    cx.subscribe(panels, move |panels, event, cx| {
+        if let PanelEvent::Turn { knobs, .. } = event {
+            bench.values.extend(knobs.iter().copied());
+            panels.update(cx, |panels, cx| panels.hear(1, &bench.news(), cx));
+        }
+    })
+    .detach();
+    drag(panels, &[from, to], w, cx);
 }
 
 fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {

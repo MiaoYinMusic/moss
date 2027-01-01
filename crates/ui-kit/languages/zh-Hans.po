@@ -8859,6 +8859,9 @@ msgstr "上一次的录音现在已在项目中。"
 msgid "The last recording is still being written. Try again in a moment."
 msgstr "上一次的录音仍在写入。请稍后再试。"
 
+msgid "The latest played notes show changes in timing, velocity and pitch."
+msgstr "最近弹奏的音符显示时间、力度和音高的变化。"
+
 msgid "The latest plug-in settings files and their edits may not reach the server."
 msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
 
@@ -11901,6 +11904,9 @@ msgstr "不支持的调号"
 msgctxt "event"
 msgid "unsupported time signatures"
 msgstr "不支持的拍号"
+
+msgid "up to {time}"
+msgstr "最多 {time}"
 
 msgctxt "what"
 msgid "valid CLAP audio ports"

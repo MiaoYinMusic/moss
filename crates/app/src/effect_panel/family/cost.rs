@@ -49,6 +49,8 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "chord" => midi::cost::chord(),
         "transposer" => midi::cost::transposer(),
         "velocity" => midi::cost::velocity(),
+        "note-repeater" => midi::cost::note_repeater(),
+        "randomizer" => midi::cost::randomizer(),
         "compressor" => dynamics::cost::compressor(),
         "delay" => delay::cost::delay("Lead Dotted"),
         "delay-dense" => delay::cost::delay(delay::DENSE_PRESET),
@@ -90,11 +92,16 @@ fn row(
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
     let data = |slot| preview::data(case.face, slot, case.sound.clone());
+    let family = match case.face {
+        Face::Midi(MidiEffect::NoteRepeater) => Some(&note_repeater::REPEATER),
+        Face::Midi(MidiEffect::Randomizer) => Some(&randomizer::RANDOMIZER),
+        face => Family::of(face),
+    };
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();
             for slot in 0..slots {
-                panels.open(data(slot), cx);
+                panels.open_as(data(slot), family, cx);
                 let panel = panels.get(slot).expect("a window").panel.clone();
                 panel.update(cx, |panel, cx| panel.show(case.open, cx));
             }

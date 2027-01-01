@@ -3,7 +3,7 @@
 use super::*;
 use family::{homes, homes::Look};
 use gpui::{Modifiers, MouseButton, Pixels, TestAppContext};
-use midi::bench::Bench;
+use midi::bench::{Bench, held};
 use moss_project_model::{Automated, Editor, Performance, Person, PersonId, TrackKind};
 use pictures::{Field, PLOT};
 
@@ -64,7 +64,7 @@ fn nothing_of_the_randomizer_vanishes_without_retina(cx: &mut TestAppContext) {
         desk.set(look.values);
         desk.rest();
         desk.with_shown(|own, shown| {
-            for picture in own.pictures(shown, LAYOUT) {
+            for picture in own.pictures(shown, LAYOUT).into_iter().take(3) {
                 let shapes = drawing::made_for(1., || (picture.draw)(live::bounds(picture.at)));
                 assert!(!shapes.is_empty(), "{:?}", look.values);
                 for shape in shapes {
@@ -246,7 +246,7 @@ fn with_chance_0_there_are_outlines_and_no_dots(cx: &mut TestAppContext) {
         let throws = own.throws(State::Example);
         let sheet = midi::Sheet::new(live::bounds(PLOT), PLOT, 544.);
         assert_eq!(
-            pictures::marks(sheet, throws, Field::shown(shown), 118., false, true).len(),
+            pictures::marks(sheet, throws, Field::shown(shown), 118., true).len(),
             64,
         );
         assert_eq!(Field::shown(shown).dots(throws).count(), 0);
@@ -461,4 +461,491 @@ fn the_cross_stays_at_the_press_while_a_curve_plays_a_delay(cx: &mut TestAppCont
     assert_eq!(cross(&mut desk), before);
     desk.cx
         .simulate_mouse_up(hand, gpui::MouseButton::Left, gpui::Modifiers::none());
+}
+
+#[gpui::test]
+fn the_grip_of_human_timing_stands_at_the_latest_time(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let mut events = desk.cx.events(&desk.panels);
+    for (bpm, setting) in [(60., 8.), (120., 38.), (180., 24.)] {
+        desk.bench.values.extend([(TIMING, 40.), (DELAY, 0.)]);
+        desk.panels.update(desk.cx, |panels, cx| {
+            let news = desk.bench.news();
+            let song = live::Song { bpm, ..news.song };
+            panels.set_values(7, &desk.bench.values, cx);
+            panels.hear(7, &News { song, ..news }, cx);
+        });
+        desk.rest();
+        let from = desk.cx.debug_bounds("human-timing").unwrap().center();
+        let travel = desk.with_shown(|_, shown| {
+            let field = Field::shown(shown);
+            field.x(4. * setting) - field.x(160.)
+        });
+        let to = from + point(px(travel), px(0.));
+        desk.cx
+            .simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        desk.cx
+            .simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        desk.cx
+            .simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        desk.paint();
+        let turns: Vec<_> = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                PanelEvent::Turn {
+                    knobs,
+                    finished: true,
+                    ..
+                } => Some(knobs),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(turns, [vec![(TIMING, f64::from(setting))]]);
+
+        let latest = f64::from(4. * setting) * ms_per_tick(bpm);
+        let value = ticks_note(f64::from(setting), bpm).says.unwrap();
+        let tag = pictures::timing_limit(f64::from(setting), bpm);
+        assert_eq!(
+            tag,
+            t!("up to {time}", time = pictures::milliseconds(latest))
+        );
+        if bpm == 120. {
+            assert_eq!(value, "19.8 ms");
+            assert_eq!(tag, "up to 79.2 ms");
+        }
+        assert_ne!(tag, value);
+
+        let mut bench = Bench::new(EFFECT, &[(TIMING, f64::from(setting))]);
+        bench.notes = (0..512)
+            .map(|n| {
+                let beat = f64::from(n) * 0.375;
+                held(48 + (n % 32) as u8, beat, beat + 0.125)
+            })
+            .collect();
+        let sounds = bench.sounds();
+        assert_eq!(sounds.len(), bench.notes.len());
+        let longest = sounds
+            .iter()
+            .zip(&bench.notes)
+            .map(|(out, input)| out.start - input.start)
+            .max()
+            .unwrap();
+        let max_ms = f64::from(shown_ticks(longest)) * ms_per_tick(bpm);
+        assert!(
+            max_ms <= latest && max_ms >= 0.9 * latest,
+            "{max_ms} of {latest}"
+        );
+    }
+}
+
+#[gpui::test]
+fn a_new_seed_moves_the_dots_at_once(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(AMOUNTS);
+    desk.bench.notes = example(&desk.bench.values)
+        .map(|note| PlayNote {
+            start: note.start + 2 * STEP,
+            end: note.end + 2 * STEP,
+            key: 64,
+            ..note
+        })
+        .into();
+    let dots = |desk: &Desk<'_>, state| {
+        desk.with_shown(|own, shown| {
+            Field::shown(shown)
+                .dots(own.throws(state))
+                .collect::<Vec<_>>()
+        })
+    };
+    desk.play_to(6.);
+    assert_eq!(desk.own(|own| own.state(true)), State::LastPlayed);
+    let before = [State::Example, State::LastPlayed].map(|state| dots(&desk, state));
+    assert_ne!(before[0], before[1]);
+    desk.set(&[(SEED, 903.)]);
+    let after = [State::Example, State::LastPlayed].map(|state| dots(&desk, state));
+    for (before, after) in before.into_iter().zip(after) {
+        assert_eq!(after.len(), 16);
+        assert_ne!(before, after);
+    }
+    let mut single = Bench::new(EFFECT, &[]);
+    single.values.clone_from(&desk.bench.values);
+    let expected: Vec<_> = desk
+        .bench
+        .notes
+        .iter()
+        .map(|&note| answer(&mut single, note))
+        .collect();
+    assert_eq!(
+        desk.own(|own| {
+            own.throws(State::LastPlayed)
+                .iter()
+                .map(|throw| throw.out)
+                .collect::<Vec<_>>()
+        }),
+        expected
+    );
+}
+
+#[test]
+fn delays_that_overtake_each_other_keep_their_notes() {
+    let mut bench = Bench::new(EFFECT, &[(DELAY, 960.), (VELOCITY, 39.)]);
+    let inputs: Vec<_> = (48..64)
+        .map(|key| {
+            let start = i64::from(key - 48) * TICKS_PER_SHOWN_TICK;
+            PlayNote {
+                start,
+                end: start + 4 * TICKS_PER_QUARTER,
+                key,
+                velocity: key,
+                hold: Default::default(),
+            }
+        })
+        .collect();
+    bench.notes.clone_from(&inputs);
+    let mut own = Randomizer::default();
+    own.hear(&bench.news(), Open::default());
+    bench.play_to(2.);
+    own.hear(&bench.news(), Open::default());
+    let sounds = bench.sounds();
+    assert_eq!(sounds.len(), inputs.len());
+    assert!(sounds.windows(2).any(|pair| pair[0].key > pair[1].key));
+    assert_eq!(own.state(true), State::Playing);
+    let columns = own.throws(State::Playing);
+    assert_eq!(columns.len(), 16);
+    for (column, input) in columns.iter().zip(inputs) {
+        let out = sounds.iter().find(|out| out.key == input.key).unwrap();
+        assert_eq!((column.key, column.input), (input.key, input.velocity));
+        assert_eq!(
+            column.out,
+            Some(Out {
+                key: out.key,
+                velocity: out.velocity,
+                delay: out.start - input.start,
+            })
+        );
+    }
+    assert_eq!(own.keys(State::Playing), (48..64).collect::<Vec<_>>());
+    bench.play_to(6.);
+    own.hear(&bench.news(), Open::default());
+    assert_eq!(own.state(true), State::LastPlayed);
+    assert_eq!(own.keys(State::LastPlayed), (48..64).collect::<Vec<_>>());
+}
+
+#[gpui::test]
+fn the_newest_bar_waits_for_its_own_output_start(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.bench.notes = vec![held(60, 0., 0.5), held(60, 0.5, 2.)];
+    let second = desk.bench.notes[1].start;
+    let (seed, first, newest) = (1..64)
+        .find_map(|seed| {
+            desk.bench
+                .values
+                .extend([(SEED, f64::from(seed)), (DELAY, 480.)]);
+            let sounds = desk.bench.sounds();
+            let [first, newest] = sounds.as_slice() else {
+                return None;
+            };
+            (first.start < second && second < first.end && second < newest.start)
+                .then_some((seed, *first, *newest))
+        })
+        .unwrap();
+    desk.set(&[(SEED, f64::from(seed)), (DELAY, 480.)]);
+    desk.rest();
+    desk.play_to(0.5);
+    desk.with_shown(|own, shown| {
+        let last = *own.throws(State::Playing).last().unwrap();
+        assert_eq!(last.tick, second);
+        assert!(
+            own.strikes
+                .sounds
+                .iter()
+                .any(|note| note.tick == first.start)
+        );
+        assert!(!own.lit(last));
+        let layer = &own.pictures(shown, LAYOUT)[3];
+        assert_eq!((layer.draw)(live::bounds(layer.at)).len(), 2);
+    });
+    let before = desk.made();
+    desk.play_to(newest.start as f64 / TICKS_PER_QUARTER as f64);
+    desk.with_shown(|own, shown| {
+        assert!(own.lit(*own.throws(State::Playing).last().unwrap()));
+        let layer = &own.pictures(shown, LAYOUT)[3];
+        assert_eq!((layer.draw)(live::bounds(layer.at)).len(), 3);
+    });
+    let after = desk.made();
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[3], before[3] + 1);
+}
+
+#[test]
+fn columns_keep_the_last_sixteen_inputs_including_notes_left_out() {
+    let mut bench = Bench::new(EFFECT, &[(CHANCE, 50.), (PITCH, 7.), (DELAY, 90.)]);
+    bench.notes = (0..17)
+        .map(|n| {
+            let beat = f64::from(n) * 0.5;
+            held(48 + n as u8, beat, beat + 0.125)
+        })
+        .collect();
+    let mut own = Randomizer::default();
+    own.hear(&bench.news(), Open::default());
+    bench.play_to(0.25);
+    own.hear(&bench.news(), Open::default());
+    assert_eq!(own.throws(State::LastPlayed).len(), 1);
+    bench.play_to(9.);
+    own.hear(&bench.news(), Open::default());
+    let sounds = bench.sounds();
+    let columns = own.throws(State::LastPlayed);
+    assert_eq!(columns.len(), 16);
+    let mut left_out = 0;
+    for (column, input) in columns.iter().zip(&bench.notes[1..]) {
+        let out = sounds
+            .iter()
+            .find(|out| (input.start..input.end).contains(&out.start));
+        left_out += usize::from(out.is_none());
+        assert_eq!((column.key, column.input), (input.key, input.velocity));
+        assert_eq!(
+            column.out,
+            out.map(|note| Out {
+                key: note.key,
+                velocity: note.velocity,
+                delay: note.start - input.start,
+            })
+        );
+    }
+    assert!((1..16).contains(&left_out));
+}
+
+#[test]
+fn a_moving_curve_keeps_the_old_notes_until_a_device_edit() {
+    struct WithCurve<'a> {
+        bench: &'a Bench,
+        chain: MidiChain,
+    }
+    impl live::Ask for WithCurve<'_> {
+        fn chain(&self) -> Option<MidiChain> {
+            Some(self.chain.clone())
+        }
+
+        fn lights(&self) -> Option<&moss_project_model::MidiLights> {
+            live::Ask::lights(self.bench)
+        }
+
+        fn place(&self) -> Option<usize> {
+            Some(0)
+        }
+    }
+
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: String::new(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    let slot = editor.insert_midi_effect(track, EFFECT, None).unwrap();
+    editor
+        .add_points(
+            Automated::Knob(slot, CHANCE),
+            &[(0, 1.), (TICKS_PER_QUARTER, 0.)],
+        )
+        .unwrap();
+    let mut bench = Bench::new(EFFECT, &[]);
+    bench.notes = vec![held(60, 0., 0.5)];
+    let mut own = Randomizer::default();
+    let tell = |own: &mut Randomizer, editor: &Editor, bench: &Bench| {
+        let project = editor.project();
+        let chain = project
+            .midi_chain_of(project.slot(slot).unwrap(), |_| None, None)
+            .unwrap();
+        let ask = WithCurve { bench, chain };
+        own.hear(
+            &News {
+                ask: &ask,
+                ..bench.news()
+            },
+            Open::default(),
+        )
+    };
+    tell(&mut own, &editor, &bench);
+    bench.play_to(0.25);
+    tell(&mut own, &editor, &bench);
+    let original = own.throws(State::Playing)[0].out;
+    assert!(original.is_some());
+    let answers = own.answers;
+
+    bench.play_to(1.5);
+    bench.values.insert(CHANCE, 0.);
+    tell(&mut own, &editor, &bench);
+    assert_eq!(own.state(true), State::LastPlayed);
+    assert_eq!(own.throws(State::LastPlayed)[0].out, original);
+    assert_eq!(own.answers, answers + 16);
+    assert!(
+        own.throws(State::Example)
+            .iter()
+            .all(|throw| throw.out.is_none())
+    );
+
+    editor.turn_knobs(slot, &[(SEED, Some(903.))]).unwrap();
+    tell(&mut own, &editor, &bench);
+    assert!(own.throws(State::LastPlayed)[0].out.is_some());
+}
+
+#[test]
+fn the_off_window_shows_the_example() {
+    let mut own = Randomizer::default();
+    let mut bench = Bench::new(EFFECT, &[]);
+    own.hear(&bench.news(), Open::default());
+    bench.notes = vec![held(72, 0., 2.)];
+    bench.play_to(1.);
+    own.hear(&bench.news(), Open::default());
+    assert_eq!(own.state(true), State::Playing);
+    assert_eq!(own.throws(State::Playing)[0].key, 72);
+    assert_eq!(own.state(false), State::Example);
+    assert_eq!(
+        own.throws(own.state(false))[0].key,
+        example(&bench.values)[0].key
+    );
+}
+
+#[gpui::test]
+fn only_the_note_outside_the_range_passes_through(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(LOW, 60.), (HIGH, 64.), (CHANCE, 0.)]);
+    desk.bench.notes = vec![held(60, 0., 1.), held(67, 0.5, 1.5), held(64, 2., 3.)];
+    desk.play_to(0.75);
+    assert!(desk.cx.debug_bounds("randomizer-pass-through").is_some());
+    desk.with_shown(|own, shown| {
+        let columns = own.throws(State::Playing);
+        assert!(!columns[0].passes());
+        assert!(columns[0].out.is_none());
+        assert!(columns[1].passes());
+        assert_eq!(
+            columns[1].out,
+            Some(Out {
+                key: 67,
+                velocity: 100,
+                delay: 0,
+            })
+        );
+        let sheet = midi::Sheet::new(live::bounds(PLOT), PLOT, 544.);
+        assert_eq!(
+            pictures::marks(sheet, columns, Field::shown(shown), 92., true).len(),
+            10
+        );
+    });
+    desk.play_to(2.25);
+    assert!(desk.cx.debug_bounds("randomizer-pass-through").is_none());
+}
+
+#[gpui::test]
+fn after_a_strike_at_rest_it_draws_nothing(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(CHANCE, 0.)]);
+    let before = desk.made();
+    desk.bench.notes = example(&desk.bench.values)
+        .map(|note| PlayNote {
+            velocity: 42,
+            ..note
+        })
+        .into();
+    desk.play_to(6.);
+    assert_eq!(desk.own(|own| own.state(true)), State::LastPlayed);
+    let after = desk.made();
+    assert_eq!(after[0], before[0] + 1);
+    assert_eq!(after[1..], before[1..]);
+    let answers = desk.own(|own| own.answers);
+    for _ in 0..10 {
+        desk.hear();
+        assert_eq!(desk.made(), after);
+        assert_eq!(desk.own(|own| own.answers), answers);
+    }
+}
+
+#[gpui::test]
+fn a_strike_does_not_move_a_grip_in_the_hand(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(TIMING, 10.), (TOUCH, 8.), (VELOCITY, 0.)]);
+    let heard = desk.bench.values.clone();
+    desk.bench.values.insert(VELOCITY, 127.);
+    let note = (48..80)
+        .map(|key| held(key, 0., 2.))
+        .find(|&note| {
+            answer(&mut desk.bench, note)
+                .is_some_and(|out| out.velocity.abs_diff(note.velocity) > 40)
+        })
+        .unwrap();
+    desk.bench.notes = vec![note];
+    desk.rest();
+    let grip = |desk: &mut Desk<'_>| desk.cx.debug_bounds("human-velocity").unwrap().center();
+    let field = |desk: &Desk<'_>| {
+        desk.with_shown(|_, shown| (shown.scale(VELOCITY_SCALE), Field::shown(shown).x(0.)))
+    };
+    let (before, hand) = (field(&desk), grip(&mut desk));
+    desk.cx
+        .simulate_mouse_down(hand, MouseButton::Left, Modifiers::none());
+    desk.bench.play_to(1.);
+    desk.panels.update(desk.cx, |panels, cx| {
+        let news = News {
+            heard: &heard,
+            ..desk.bench.news()
+        };
+        panels.hear(7, &news, cx);
+    });
+    desk.paint();
+    assert_eq!(desk.own(|own| own.throws(State::Playing).len()), 1);
+    assert_eq!(field(&desk), before);
+    assert_eq!(grip(&mut desk), hand);
+    desk.cx
+        .simulate_mouse_up(hand, MouseButton::Left, Modifiers::none());
+    desk.rest();
+    assert!(field(&desk).0 > 40.);
+}
+
+#[gpui::test]
+fn the_longest_played_readout_fits_in_both_languages(cx: &mut TestAppContext) {
+    const TEST: &str = concat!(
+        "effect_panel::family::randomizer::tests::",
+        "the_longest_played_readout_fits_in_both_languages",
+    );
+    if !crate::ui_tests::automation::in_each_language(TEST, &["en", "zh-Hans"]) {
+        return;
+    }
+    let desk = open(cx);
+    let last = Throw {
+        key: 60,
+        input: 127,
+        out: Some(Out {
+            key: 60,
+            velocity: 1,
+            delay: LATEST,
+        }),
+        pass: false,
+        tick: 0,
+    };
+    let (delay, velocity) = pictures::last_numbers(last, 20.).unwrap();
+    assert_eq!(delay, "+3750 ms");
+    assert_eq!(velocity, "−126");
+    desk.cx.update(|window, _| {
+        let width = |text: &str, points| {
+            let run = gpui::TextRun {
+                len: text.len(),
+                font: gpui::Font {
+                    weight: gpui::FontWeight::SEMIBOLD,
+                    ..crate::widgets::font()
+                },
+                color: theme::text(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(text.to_owned().into(), px(points), &[run], None)
+                .width
+        };
+        let label = t!("Velocity");
+        let needed = width(&delay, 18.) + width(label, 11.) + width(&velocity, 18.) + px(16.);
+        let room = px(LAYOUT.stage_end().2);
+        assert!(needed * 1.05 <= room, "{label}: {needed} of {room}");
+    });
 }
