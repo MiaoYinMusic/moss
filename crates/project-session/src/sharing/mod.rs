@@ -1511,6 +1511,10 @@ impl Sharing {
         self.invite.is_some()
     }
 
+    pub fn shared_as(&self) -> Option<moss_sharing::Id> {
+        self.invite.as_ref().map(|invite| invite.project)
+    }
+
     /// Whether what others did is probably all here. What Moss writes by itself
     /// is newer than any of it, and must not win against a person.
     pub fn is_quiet(&self) -> bool {

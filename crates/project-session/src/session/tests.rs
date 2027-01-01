@@ -136,17 +136,46 @@ fn a_copy_cannot_replace_edits_made_while_it_was_written() {
 #[test]
 fn a_copy_does_not_leave_a_share_that_began_while_it_was_written() {
     let server = TestServer::start();
+    for is_accepted in [true, false] {
+        let mut rig = Rig::new("Anna");
+        rig.use_server(&server);
+        let old = rig.song();
+        let other = TempFolder::new("copy");
+        let path = other.path().join("Copy.moss");
+        let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+
+        rig.begin_share().unwrap();
+        if is_accepted {
+            rig.share().unwrap();
+        }
+        let mut copy = write().unwrap();
+        assert!(rig.finish_save_as(&mut copy).is_err(), "{is_accepted}");
+        drop(copy);
+        assert!(!path.exists());
+        assert_eq!(rig.path(), Some(old));
+        rig.share().unwrap();
+        assert!(rig.sharing().invite.is_some());
+    }
+}
+
+#[test]
+fn a_second_copy_does_not_leave_a_share_that_began_after_the_first() {
+    let server = TestServer::start();
     let mut rig = Rig::new("Anna");
     rig.use_server(&server);
     let old = rig.song();
     let other = TempFolder::new("copy");
     let path = other.path().join("Copy.moss");
+    let shared_as = rig.shared_as();
     let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
+    let mut copy = write().unwrap();
+    assert!(!rig.finish_save_as(&mut copy).unwrap());
+    drop(copy);
 
     rig.share().unwrap();
-    let mut copy = write().unwrap();
-    assert!(rig.finish_save_as(&mut copy).is_err());
-    drop(copy);
+    let again = rig.save_as_without(&path, &BTreeSet::new(), shared_as);
+    assert!(again.is_err());
     assert!(!path.exists());
     assert_eq!(rig.path(), Some(old));
     assert!(rig.sharing().invite.is_some());
@@ -208,7 +237,7 @@ fn a_first_save_keeps_the_song_open_if_temporary_media_cannot_be_copied_by_its_h
     assert!(!path.exists());
     assert!(rig.path().is_none());
     // The second copy after an edit is as careful.
-    assert!(rig.save_as_without(&path, &BTreeSet::new()).is_err());
+    assert!(rig.save_as_without(&path, &BTreeSet::new(), None).is_err());
     assert!(!path.exists());
     assert!(rig.path().is_none());
     assert_eq!(std::fs::read(temporary).unwrap().as_slice(), b"damaged");

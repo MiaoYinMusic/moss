@@ -297,6 +297,11 @@ impl Session {
         Ok(())
     }
 
+    /// Under which number the project is shared, also if the server has not accepted it yet.
+    pub fn shared_as(&self) -> Option<moss_sharing::Id> {
+        self.sharing.shared_as()
+    }
+
     /// Whether the project is shared from this Mac, or was the last time. Then
     /// [`Session::begin_share`] takes it to the chosen server, with a new invitation.
     pub fn is_shared_from_here(&self) -> bool {

@@ -91,7 +91,7 @@ struct SavingProject {
     alternatives: Vec<ChangeId>,
     recovery: RecoveryCopy,
     unconfirmed_audio: Vec<FileHash>,
-    sharing: Option<String>,
+    shared_as: Option<moss_sharing::Id>,
     not_settled: Vec<(ChangeId, String)>,
     temporary: Option<Arc<TemporaryMedia>>,
     media: Vec<MediaStamp>,
@@ -103,7 +103,7 @@ pub struct SavedProject {
     project: WrittenProject<(Store, CopiedRecovery)>,
     path: PathBuf,
     recovery: RecoveryCopy,
-    sharing: Option<String>,
+    shared_as: Option<moss_sharing::Id>,
     not_settled: Vec<(ChangeId, String)>,
     freeze_error: Option<io::Error>,
     first_save: Option<Vec<FileHash>>,
@@ -178,7 +178,7 @@ impl SavingProject {
             project,
             path: self.path,
             recovery: self.recovery,
-            sharing: self.sharing,
+            shared_as: self.shared_as,
             not_settled: self.not_settled,
             freeze_error,
             first_save,
@@ -716,12 +716,17 @@ impl Session {
     }
 
     /// Does all of [`prepare_save_as`](Self::prepare_save_as) at once. Nobody can edit before
-    /// the copy is whole, but the caller waits for the disk.
+    /// the copy is whole, but the caller waits for the disk. `shared_as` is from when the person
+    /// has chosen Save As.
     pub fn save_as_without(
         &mut self,
         path: &Path,
         without: &BTreeSet<FileHash>,
+        shared_as: Option<moss_sharing::Id>,
     ) -> Result<(), SessionError> {
+        if self.shared_as() != shared_as {
+            return Err(SessionError::say(CHANGED_MEANWHILE));
+        }
         let plan = self.plan_save_as(path, Some(without), true)?;
         self.save_at_once(plan)
     }
@@ -814,7 +819,7 @@ impl Session {
             alternatives,
             recovery: self.recording.recovery_copy(),
             unconfirmed_audio: self.recording.unconfirmed_audio(),
-            sharing: self.sharing().invite.clone(),
+            shared_as: self.shared_as(),
             not_settled,
             temporary,
             media,
@@ -829,7 +834,7 @@ impl Session {
     pub fn finish_save_as(&mut self, copy: &mut SavedProject) -> Result<bool, SessionError> {
         self.check_recordings()?;
         // Whoever has come to the original since then would lose it without a question.
-        if self.sharing().invite != copy.sharing {
+        if self.shared_as() != copy.shared_as {
             return Err(SessionError::say(CHANGED_MEANWHILE));
         }
         if self.recording.is_waiting_for_disk(&mut self.core)
