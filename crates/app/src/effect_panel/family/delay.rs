@@ -479,6 +479,7 @@ impl Alive for Delay {
         let marks = walls::ruler(&heard, view, self.bar).into_iter();
         let marks = marks.filter(|mark| !mark.says.is_empty()).map(|mark| {
             let word = space::word(mark.says).text_center();
+            let word = word.when(mark.is_main, |word| word.text_color(gpui::rgb(look::DIM)));
             let at = view.x(mark.ms) as f32;
             ((x + at - 30., y + 189., 60., 16.), word)
         });

@@ -177,7 +177,7 @@ fn pull(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
     w.draw(cx).clear(cx);
     w.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
-            position: at + point(px(0.), px(-24.)),
+            position: at + point(px(0.), px(-32.)),
             pressed_button: Some(MouseButton::Left),
             ..MouseMoveEvent::default()
         }),
