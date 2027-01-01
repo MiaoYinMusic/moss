@@ -1,6 +1,6 @@
-//! What a Compressor or a Gate does to a sound that nobody plays, for the example in its window.
+//! What a Compressor, Gate or Limiter does to a sound, for the example in its window.
 
-use super::{Compressor, Gate, latency};
+use super::{Compressor, Gate, Limiter, latency};
 use crate::{Dsp, Effect, Frame, Parameter, Settings, Slice, db};
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -11,8 +11,8 @@ const OFF: [u16; 4] = [12, 21, 23, 28];
 /// Lets a device of its own hear a tone and gives what it does at some times, in seconds from
 /// its start on, the earliest first. `input` is the level of the tone at a time, in dB, and `key`
 /// that of the side chain, if it has one. The tone has no pitch that a filter could know, so
-/// those of the detector are off, and so are Listen and Delta. Others than a Compressor and a
-/// Gate give nothing.
+/// those of the detector are off, and so are Listen and Delta. Devices other than a Compressor,
+/// Gate or Limiter give nothing.
 ///
 /// Each slice has the values of that moment and not the highest since the last one, and its output
 /// stands beside the input that it comes from, whatever Lookahead is. It works through the whole
@@ -50,6 +50,7 @@ pub fn answer(
             example.hear(Compressor::new(rate, Arc::default()), &values, settings)
         }
         Effect::Gate => example.hear(Gate::new(rate), &values, settings),
+        Effect::Limiter => example.hear(Limiter::new(rate, Arc::default()), &values, settings),
         _ => Vec::new(),
     }
 }

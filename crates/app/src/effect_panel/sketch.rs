@@ -6,12 +6,10 @@ use gpui::{Canvas, Hsla, canvas, point, px, rgba};
 
 /// The three colors of a small picture. The first is brighter for the preset that is loaded.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) enum Ink {
     Front,
     Behind,
     /// One of the window's own, as 0xrrggbbaa.
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     Own(u32),
 }
 

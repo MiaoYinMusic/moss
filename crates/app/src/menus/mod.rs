@@ -3,8 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    Action, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
-    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point, prelude::*, px,
+    Action, App, Axis, Context, Div, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, point,
+    prelude::*, px,
 };
 use moss_project_model::{
     Automated, ChangeId, Choice, ClipId, InputChannels, Loop, OverlappingAudio, OverlappingMidi,
@@ -26,7 +27,7 @@ use crate::timeline::Tool;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::{DIVISIONS, Snap, fits, length, note_value};
 use crate::timeline::track_header::mode_name;
-use crate::timeline::viewport::ZoomLevels;
+use crate::timeline::viewport::{TRACK_HEIGHT, ZoomLevels};
 use crate::widgets::icons::{Icon, icon};
 use crate::widgets::text_field::TextField;
 use crate::widgets::{Floating, MenuKey, MenuKeys};
@@ -353,6 +354,62 @@ fn heading(label: impl Into<SharedString>) -> Item {
     }
 }
 
+/// One of the two sliders for zoom in a bar, with its keys in the tip. `level` is from 0 to 1.
+pub fn zoom_slider(
+    id: &'static str,
+    axis: Axis,
+    level: f32,
+    narrow: bool,
+    window: &mut Window,
+    cx: &mut App,
+    on_change: impl Fn(f32, &mut Window, &mut App) + Clone + 'static,
+) -> Stateful<Div> {
+    let (side, shape, tip) = match axis {
+        Axis::Vertical => {
+            let [lower, higher] = [
+                Command::of::<ZoomVerticalOut>(),
+                Command::of::<ZoomVerticalIn>(),
+            ]
+            .map(Command::key_hint);
+            (
+                "vertical",
+                Icon::ZoomVertical,
+                t!("Zoom Vertical   {lower} {higher}", lower, higher),
+            )
+        }
+        Axis::Horizontal => {
+            let [out, closer] =
+                [Command::of::<ZoomOut>(), Command::of::<ZoomIn>()].map(Command::key_hint);
+            let [minus, plus] = ["cmd--", "cmd-+"].map(written);
+            let keys = held(gpui::Modifiers {
+                control: true,
+                alt: true,
+                ..Default::default()
+            });
+            let tip = t!(
+                "Zoom Horizontal   {out} {closer} or {minus} {plus}. Hold {keys} and drag around an area, or click to go back",
+                out,
+                closer,
+                minus,
+                plus,
+                keys
+            );
+            ("horizontal", Icon::ZoomHorizontal, tip)
+        }
+    };
+    let slider = widgets::slider(id, level, window, cx, on_change);
+    let sign = icon(shape, 14.0, theme::text_dim());
+    div()
+        .id(side)
+        .tooltip(widgets::tip(tip))
+        .min_w(px(if narrow { 24. } else { 41. }))
+        .flex()
+        .items_center()
+        .gap(px(3.0))
+        .when(!narrow, |d| d.child(sign))
+        .child(slider.flex_shrink(1.0).min_w(px(24.0)))
+}
+
 impl ProjectWindow {
     pub fn render_tracks_bar(
         &mut self,
@@ -381,21 +438,25 @@ impl ProjectWindow {
             moss_project_model::DragMode::NoOverlap => t!("Drag: No Overlap"),
             moss_project_model::DragMode::XFade => t!("Drag: X-Fade"),
         };
-        let levels = timeline.viewport.zoom_levels();
-        let mut slider = |id, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
+        let levels = timeline.viewport.zoom_levels(TRACK_HEIGHT);
+        let mut slider = |id, axis, value, change: fn(ZoomLevels, f32) -> ZoomLevels| {
             let timeline = self.timeline.clone();
-            widgets::slider(id, value, window, cx, move |value, _, cx| {
+            zoom_slider(id, axis, value, narrow, window, cx, move |value, _, cx| {
                 timeline.update(cx, |timeline, cx| {
-                    let levels = timeline.viewport.zoom_levels();
+                    let levels = timeline.viewport.zoom_levels(TRACK_HEIGHT);
                     timeline.set_zoom_levels(change(levels, value), cx);
                 });
             })
         };
-        let vertical = slider("zoom-vertical", levels.vertical, |levels, vertical| {
-            ZoomLevels { vertical, ..levels }
-        });
+        let vertical = slider(
+            "zoom-vertical",
+            Axis::Vertical,
+            levels.vertical,
+            |levels, vertical| ZoomLevels { vertical, ..levels },
+        );
         let horizontal = slider(
             "zoom-horizontal",
+            Axis::Horizontal,
             levels.horizontal,
             |levels, horizontal| ZoomLevels {
                 horizontal,
@@ -443,40 +504,6 @@ impl ProjectWindow {
             t!("Gain tool. Drag an audio region up or down to change its volume"),
             Tool::Gain,
         );
-        let [out, closer, lower, higher] = [
-            Command::of::<ZoomOut>(),
-            Command::of::<ZoomIn>(),
-            Command::of::<ZoomVerticalOut>(),
-            Command::of::<ZoomVerticalIn>(),
-        ]
-        .map(Command::key_hint);
-        let [minus, plus] = ["cmd--", "cmd-+"].map(written);
-        let drag = held(gpui::Modifiers {
-            control: true,
-            alt: true,
-            ..Default::default()
-        });
-        let sideways = t!(
-            "Zoom Horizontal   {out} {closer} or {minus} {plus}. Hold {keys} and drag around an area, or click to go back",
-            out,
-            closer,
-            minus,
-            plus,
-            keys = drag
-        );
-        let upright = t!("Zoom Vertical   {lower} {higher}", lower, higher);
-        let zoom = |id, shape, tip, slider: Div| {
-            let sign = icon(shape, 14.0, theme::text_dim());
-            div()
-                .id(id)
-                .tooltip(widgets::tip(tip))
-                .min_w(px(if narrow { 24. } else { 41. }))
-                .flex()
-                .items_center()
-                .gap(px(3.0))
-                .when(!narrow, |d| d.child(sign))
-                .child(slider.flex_shrink(1.0).min_w(px(24.0)))
-        };
         // Nobody should have to guess why the keyboard plays other notes.
         let transpose = (transpose != 0).then(|| {
             let mut text = transpose_text(transpose);
@@ -550,15 +577,8 @@ impl ProjectWindow {
                     )),
             )
             // With everything open in the smallest window, its keys must do.
-            .when(has_vertical, |bar| {
-                bar.child(zoom("vertical", Icon::ZoomVertical, upright, vertical))
-            })
-            .child(zoom(
-                "horizontal",
-                Icon::ZoomHorizontal,
-                sideways,
-                horizontal,
-            ))
+            .when(has_vertical, |bar| bar.child(vertical))
+            .child(horizontal)
     }
 
     /// The menus of a part of the window, side by side.

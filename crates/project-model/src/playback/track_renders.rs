@@ -15,14 +15,15 @@ use std::ops::RangeInclusive;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
-use crate::playback::algorithms::Hashed;
+use crate::playback::algorithms::{Hashed, SLICING_ALGORITHM};
 use crate::playback::instrument_renders::hash_of;
 use crate::playback::print_until::PrintUntil;
 use crate::project::logarithms::Logarithms;
 use crate::project::value::{PrintBirth, PrintPiece};
 use crate::{
-    AudioSpan, Automated, Bend, Bpm, ChangeId, Clip, ClipId, Curve, Device, FileHash, Fit, Motion,
-    PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId, TrackKind, VersionId,
+    AudioSpan, Automated, Bend, Bpm, ChangeId, Clip, ClipId, Curve, Device, FileHash, Fit,
+    FlexMode, Motion, PersonId, PrintId, Project, SAMPLE_RATE, Slot, SlotId, Ticks, TrackId,
+    TrackKind, VersionId,
 };
 
 /// How much of the song counts in the hash of an effect.
@@ -512,6 +513,9 @@ impl Project {
         if let Some(known) = known {
             let in_file = heard.iter_mut().zip(&known.effects);
             in_file.for_each(|(it, (_, old))| *it = *old);
+        } else if let Some(algorithm) = passage.slicing_algorithm() {
+            // When a preceding print goes in, its hashes already say which sound it has.
+            heard.push(Sha256::digest(algorithm).into());
         }
         let behind = stretches.last().and_then(|stretch| stretch.behind);
         heard.extend(behind.and_then(|behind| self.clock_of_a_hold(passage, behind)));
@@ -949,6 +953,11 @@ impl Project {
                     hash.update(print.gain.to_le_bytes());
                 } else {
                     hash.update(postcard::to_stdvec(&self.hashed_pieces(&p, hashed)?).ok()?);
+                    if hashed == Hashed::Now
+                        && let Some(algorithm) = p.slicing_algorithm()
+                    {
+                        hash.update(algorithm);
+                    }
                     if let PassageSound::Notes { version, .. } = p.sound {
                         let v = self.version(version)?;
                         let file = match t.input {
@@ -1562,6 +1571,17 @@ impl Project {
 }
 
 impl Passage {
+    /// A span that plays as recorded has no bend and keeps its old hash.
+    pub(super) fn slicing_algorithm(&self) -> Option<&'static [u8]> {
+        let PassageSound::Audio(spans) = &self.sound else {
+            return None;
+        };
+        spans
+            .iter()
+            .any(|span| matches!(&span.flex, Some((FlexMode::Slicing, _))))
+            .then_some(SLICING_ALGORITHM)
+    }
+
     fn notes_key(&self) -> Option<(bool, u128, Ticks, u64)> {
         match self.sound {
             PassageSound::Notes {

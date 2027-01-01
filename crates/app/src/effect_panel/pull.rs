@@ -240,7 +240,7 @@ mod tests {
     #[gpui::test]
     fn a_pull_across_leaves_the_other_number_to_a_friend(cx: &mut TestAppContext) {
         let (picture, cx) = cx.add_window_view(|_, cx| {
-            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), None, cx));
+            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), cx));
             params.update(cx, |p, _| p.update_values(&[(1, 30.)].into()));
             cx.observe(&params, |_, _, cx| cx.notify()).detach();
             Cross(params)
@@ -272,7 +272,7 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (picture, cx) = cx.add_window_view(|_, cx| {
-            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), None, cx));
+            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), cx));
             cx.observe(&params, |_, _, cx| cx.notify()).detach();
             Picture { params, scale: 20. }
         });

@@ -135,6 +135,7 @@ static BEATS: LazyLock<Sound> = LazyLock::new(|| {
 pub(super) fn one_break(data: &mut PanelData) {
     let transients = (1..16).map(|n| moss_project_session::Transient {
         frame: n * HIT,
+        loudest: n * HIT,
         strength: if n % 2 == 0 { 1. } else { 0.4 },
     });
     let mut view = recording(1, "Dusty Break 92", BREAK).with(&BEATS);

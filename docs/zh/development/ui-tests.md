@@ -127,13 +127,13 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `project 文件` 写出完整的项目模型，包括 `state` 取整或省略的部分。
 - `click`、`double`、`right`、`move`、`down`、`up` 后接目标。拖动用 `drag 起点 终点 [修饰键] [毫秒]`，默认 160 毫秒。滚动用 `scroll 目标 dx dy`，单位为逻辑像素。修饰键如 `cmd-shift`、`alt`、`ctrl`。
 - 目标可写窗口左上角起算的 `162,250`、`#play` 或 `"General"`（设置窗口）。后两种取中心，可加偏移，如 `#play+3,-2`。用 `text 文件` 查看已登记的控件、文字和左、上、宽、高。自绘时间线等未登记部分用坐标。Retina 截图像素需除以缩放倍数。在 Windows 和 Linux 上，项目窗口和启动窗口最上面 24 点是菜单。坐标从菜单下面算起，`text` 列出的也一样，所以测试脚本里的位置和 Mac 上相同。截图包含菜单，从截图量出的纵坐标要减 24。Moss 等窗口画完下一帧才找目标，这时窗口已显示上一条命令的结果，`text` 也一样。编号或文字还没出现时，Moss 每一帧再找一次，3 秒后还没有才算失败。
-- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在项目里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致，最多 5 秒。后台任务另行检查。
+- `wait 0.5` 等半秒。`wait-for` 和 `wait-gone` 等控件出现或消失，后面写 `"文字"`、`#编号` 或 `#编号 "文字"`，再写最多等几秒，默认 5 秒。文字只要是控件文字的一部分。写 `0` 就只看一次。`wait-state "文字" [秒]` 等 `state` 的输出里有这段文字，默认 15 秒。`wait-state 3 "文字"` 等它至少出现三次，`wait-state 0 "文字"` 等它完全消失。`wait-recorded` 等录音、收尾和恢复工作结束，最多等 15 秒。还要单独检查录下的片段有没有出现在项目里。`wait-idle` 等按键处理完且连续两帧窗口和控件一致。从看到第一帧算起，过了 5 秒还不是这样，就再看一帧，不管这一帧要等多久，还不行才算失败。后台任务另行检查。
 - `shot 文件.png` 带鼠标箭头。`state 文件` 按固定格式逐行写出当前项目：前半部分是项目名、速度和拍号、调号、和弦、速度点、标记、段落、轨道（最后是总线和主输出）、去向、发送、自动化曲线、插件和自带效果器的旋钮、Wave Synth 的声音和宏的名称、片段、音符、弯音和踏板等控制器，`transport` 那行起是这台电脑自己的状态，包括不是 Read 的自动化模式（`mode`）、选中的东西、声卡、共享状态（仅在 `MOSS_DRIVE_INCLUDE_INVITE=1` 时包含邀请，双窗口脚本读完即移除）、通话（`call` 和 `caller`）、在线的人、正在做的事（插件列表还没列完、查找也没有暂停时有一行 `looking for plug-ins`）、最近的提示，以及窗口的大小和位置（`window`，大小和 `size` 用的一样）。
 
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`arpeggiator`、`chord` 和 `delay` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`behind` 是在窗口后面计算轮廓的时间。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`behind` 是在窗口后面计算轮廓的时间。
 - `--show sampler`、`sampler-slices`、`sampler-many`、`sampler-long`、`sampler-close` 和 `sampler-closest` 测量一个采样器窗口，分别在静止时、八个音符发声时，以及拖动“循环结束”（切片模式下为切片分界线）时。六种情况依次为 4 秒、16 个切片、128 个区域、10 分钟，以及这段 10 分钟音频中的 15 秒和 20 毫秒。`sampler-moves` 在这六种情况下平移波形，整段音频都显示时会先放大。`sampler-mapping` 显示映射在琴键上的 128 个区域，每幅画面点亮其中十六个；`sampler-modulation` 显示两个 LFO 运行时的调制路由。这两项分别测量一个和十个窗口在静止时和音符发声时的开销。
 
 ## 两个人
@@ -180,7 +180,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开乐器窗口。Synth 等窗口用 `#instrument-presets` 打开预置列表。Drums 和 Sampler 等窗口用 `#preset-name` 打开预置浏览器。`#preset-0` 是第一项。
+- `#instrument-slot` 打开乐器窗口。两个合成器的窗口用 `#instrument-presets` 打开预置列表。带大图的窗口（Drums、Sampler 和所有效果器）用 `#preset-name` 打开预置浏览器。`#preset-0` 是第一项。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
 - Sampler 的 `#Page-0` 到 `#Page-2` 打开“采样”“映射”和“调制”页。在“采样”页，`#tab-2040-0` 到 `#tab-2040-2` 选择播放方式，`#tab-60101-1` 打开正向循环。`#grip-60105` 到 `#grip-60108` 依次为开始、结束、循环开始和循环结束。`#grip-60102` 是交叉渐变，渐变有长度后才出现。在此之前请在 `#knob-60102` 中输入。在“映射”页，`#mapping-zone-ID` 按 ID 选择区域，`#mapping-map` 打开“映射”菜单，`#add-turns` 为轮换采样添加录音。`#mapping-turn-ID` 打开其中一个录音，`#mapping-remove-ID` 移除它。
 
@@ -283,11 +283,13 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `bounce-m4a` | 在 Mac 上并轨成 M4A，在通知里看响度 | m4a.png、done.png |
 | `bounce-range` | 选择并轨的范围：按名称、拖移两端和中间、用按键、输入位置。位置写错时不并轨。两端滑动过去，打开“减弱动态效果”时立刻到达 | whole.png、selected.png、cycle.png、dragging.png、dragged.png、wrong.png、typed.png、keys.png、motion-0.png 到 motion-4.png、reduced.png、lowest.png |
 | `capture-midi` | 不录音弹几个音，再用 ⇧R 留下来，绕着循环时留成几个分段。没有人弹过时，有一条提示说明 | nothing.png、playing.png、menu.png、takes.png |
-| `chain` | 导入合成底鼓和贝斯，在 Compressor 的窗口和 Gate 的面板里接上底鼓，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
+| `chain` | 导入合成底鼓和贝斯，在 Compressor 和 Gate 的窗口里接上底鼓，确认 Gate 有“阈值”手柄，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `delay` | 按音符拖动“时间”，拖动“反馈”，放弃一次拖动，再看“来回”的两行出现和消失。播放时墙会亮起来，“冻结”保持循环。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | time.png、pull.png、ping-1.png 到 ping-4.png、playing-1.png、held.png、low.png |
+| `dynamics` | 给正在播放的轨道加上 Limiter、Gate 和 Gain，拖动它们的手柄，放弃一次拖动，用提示结束“差值”，再把 Gain 的扇形一次拖到合上又拉开。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | limiter-playing.png、limiter-pull.png、limiter-delta.png、gate-playing.png、gain-playing.png、gain-pull.png、low.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `drums` | 用鼠标敲鼓垫，拖衰减和一个层次，中途按 Esc，从鼓垫的菜单选声音再撤销，拷贝鼓垫，然后是“混音”、现场演奏和矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 跑 | loud.png、soft.png、pull.png、shape.png、menu.png、sounds.png、mix.png、playing.png、low.png |
+| `eq` | 拖动频段 5 的点，再拖一次然后放弃，接着拖 Q 和“范围”。播放时频段跟着声音动，“独奏”只放这一段，“根据声音设定”找到它的阈值。最后按 Delete 关掉频段。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | before.png、after.png、pulling.png、q.png、playing.png、solo.png、listening.png、threshold.png、off.png |
 | `everything` | 只用自带乐器编曲、校音、选分段、混音和导出，对比宽窄窗口 | arp-1440.png、pitch-1120.png、comp-1120.png、mixer-1440.png、export-1120.png |
 | `export` | 比较分轨文件，并轨中继续编辑，并轨前后声音相同 | dialog.png、bounced.png |
 | `export-names` | 用轨道编号、名称和自己的文字组合文件名，也在较矮的窗口里试。向同一个文件夹导出两次：第二次先显示新的名称，然后才写入 | names.png, template.png, low.png, taken.png |
@@ -328,4 +330,4 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `wave-synth` | 尚未完成的 Wave Synth 的窗口，运行器用 `MOSS_WAVE_SYNTH=1` 打开它。甲选波表、转动位置、设滤音器和包络、画一个 LFO、用 Escape 返回，再重新打开歌曲。乙用中文看每一页。然后甲把 LFO 1 拖到位置上，乙同时转动它；甲在播放时换十个预置，把 Reverb 移到 Drive 前面，其余都用键盘：矩阵里加一个调制、搜索、存一个自己的预置。文字都不能被截断，两边都要看到位置旋钮外的弧线 | anna/1-sound.png 到 11-save.png，ben/sound.png、每页一张、tables.png、macro.png、ring.png、small.png |
 | `who-is-where` | A 去另一个备选。B 在“成员”里看到她在哪里，A 两次改变速度时，B 看到标签上的卡片跟着更新。点“前往”就打开那个备选，歌曲继续播放。“一起”在那里是灰色的，回到主版本又能用。A 删除 B 打开的备选。提示消失后，B 查看标签上的删除线和卡片说明，再在最窄的窗口里打开“编辑备选”恢复它 | one-song.png、main.png、away.png、ben/card.png、gray.png、help.png、deleted.png、deleted-card.png、deleted-list.png、narrow-deleted-list.png、restored.png、narrow.png |
 | `window-size` | 关闭并重新打开一首歌十次，故事自己检查窗口每次都一样大。改了项目窗口以后，还要在 Mac 上检查可见窗口的标题栏。在 `scripts/ui-tests/window-size.txt` 开头的 `run-one-window.sh` 命令前加 `MOSS_DRIVE_VISIBLE=1` | first.png、last.png |
-| `zoom` | 用 ⌘+、⌘−、在标尺里拖动，以及用缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面 | hint.png、ruler.png、drag.png、zoomed.png、notes-drag.png、notes.png |
+| `zoom` | 用 ⌘+、⌘−、在标尺里拖动，以及用缩放工具在轨道区和钢琴卷帘里缩放，再退回来。故事自己按点到了什么检查画面。拉高钢琴卷帘，拖动两个缩放滑块，再缩窄窗口，直到滑块消失 | hint.png、ruler.png、drag.png、zoomed.png、notes-drag.png、notes.png、roll-low.png、roll-high.png、roll-sliders.png、roll-narrow.png |

@@ -101,7 +101,7 @@ impl Default for Sounding {
             last: empty(),
             now: None,
             // As wide as from one ridge to the next.
-            spectrum: Spectrum::new(columns.collect(), FLOOR, Some(320_f64.log2() / 23.)),
+            spectrum: Spectrum::new(columns.collect(), FLOOR, 320_f64.log2() / 23.),
             bands: std::array::from_fn(|_| Band {
                 before: None,
                 arrivals: VecDeque::new(),

@@ -16,6 +16,23 @@ pub(super) mod bench;
 pub(super) mod compressor;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) mod cost;
+pub(super) mod gain;
+pub(super) mod gate;
+pub(super) mod limiter;
+#[cfg(test)]
+mod test_parts;
+
+type Values = BTreeMap<u16, f64>;
+
+fn with(values: &Values, changes: &[(u16, f64)]) -> Values {
+    let mut values = values.clone();
+    values.extend(changes.iter().copied());
+    values
+}
+
+fn numbers(values: &Values, ids: &[u16]) -> Vec<f64> {
+    ids.iter().map(|id| values[id]).collect()
+}
 
 /// How many quarters one sees.
 const QUARTERS: i64 = 8;
@@ -30,7 +47,10 @@ pub(super) const FREQUENCY: u16 = 22;
 
 const AXIS: u32 = 0xa4a9ab; // The words along a picture.
 const COMING: u32 = 0xc2cbcc; // The line of what comes in.
+const LINE: u32 = 0xffffff13; // A line behind a picture.
 const GROUND: [u32; 2] = [0x97ea79, 0x42a578]; // Below what goes out, at its top and its foot.
+/// How strong the lines are of the pass before, and of a song that stands.
+const PAST_STRENGTH: f32 = 0.42;
 
 /// What the device has done to one slice, in dB. The output and the reduction are those of this
 /// input, also if they come later.
@@ -87,8 +107,8 @@ pub(super) struct Pass {
     now: Option<f32>,
     /// And since somebody has cleared it.
     max: Option<f32>,
-    /// What the detector has found last, while the song plays.
-    level: Option<f32>,
+    /// What the detector has found last, and what was taken away then, while the song plays.
+    moment: Option<(f32, f32)>,
 }
 
 impl Pass {
@@ -104,7 +124,7 @@ impl Pass {
         let length = EffectSlice::FRAMES as f64;
         let late = (f64::from(news.ask.latency()) / length).round() as usize;
         let quarters = length / rate * bpm / 60.;
-        let before = (self.now, self.max, self.level);
+        let before = (self.now, self.max, self.moment);
         let mut is_new = false;
         // The first answer is from before the window was open. Only its end is now.
         let is_first = !std::mem::replace(&mut self.has_asked, true);
@@ -129,7 +149,7 @@ impl Pass {
                 is_new |= self.history.add(at, levels);
                 let until_now = most.filter(|_| !is_first).unwrap_or(0.);
                 most = Some(until_now.max(reading.reduction));
-                self.level = Some(reading.level);
+                self.moment = Some((reading.level, reading.reduction));
             }
         }
         if let Some(most) = most.filter(|_| !is_first) {
@@ -138,7 +158,7 @@ impl Pass {
         if is_playing {
             self.now = most.or(self.now);
         } else {
-            (self.now, self.level) = (None, None);
+            (self.now, self.moment) = (None, None);
             is_new |= self.history.rest();
         }
         // Before it has heard anything, the place where the song will begin.
@@ -146,7 +166,7 @@ impl Pass {
         let beats = beats(news.ask.bars(), from);
         let has_other_beats = self.beats != beats;
         self.beats = beats;
-        is_new || has_other_beats || before != (self.now, self.max, self.level)
+        is_new || has_other_beats || before != (self.now, self.max, self.moment)
     }
 
     /// Max begins anew.
@@ -154,22 +174,39 @@ impl Pass {
         self.max = None;
     }
 
-    /// What the detector has found last, in dB, while the song plays.
-    pub fn level(&self) -> Option<f32> {
-        self.level
+    /// The highest that the detector has found in all that one still sees, in dB.
+    pub fn highest_level(&self) -> Option<f32> {
+        self.history.highest(KEY)
     }
 
-    /// The lines behind the history, its eight beats and the line of now: always ten. `seen` is how
-    /// many dB one sees, with a line at each of the `steps`.
-    pub fn pictures(&self, plot: Frame, seen: f32, steps: u8, shown: &Shown) -> Vec<Picture> {
-        let (x, y, w, h) = plot;
+    /// What the detector has found last, in dB, while the song plays.
+    pub fn level(&self) -> Option<f32> {
+        self.moment.map(|(level, _)| level)
+    }
+
+    /// The lines behind the history, its eight beats and the line of now: always ten. One sees
+    /// `seen` dB from 0 down, with a line `every` so many.
+    pub fn pictures(&self, plot: Frame, seen: f32, every: f32, shown: &Shown) -> Vec<Picture> {
         let on = shown.is_on;
         let has_key = shown.data.side_chain.is_some();
-        let lines = self.beats.iter().map(|beat| (beat.at, beat.opens_bar));
-        let draw = move |piece: &Piece<4>, b| trace(piece, b, seen, on, has_key);
+        let draw = move |piece: &Piece<4>, b: Rect| trace(piece, b, seen, on, has_key);
         let of = [f64::from(seen), f64::from(u8::from(has_key))];
-        let mut pictures = vec![grid(plot, lines.collect(), steps)];
-        pictures.extend(self.history.pieces(plot, &of, draw));
+        self.drawn(plot, grid_lines(0., seen, every), &of, draw, on)
+    }
+
+    /// The same for a window that has other lines there. `of` is all that `draw` depends on.
+    pub fn drawn(
+        &self,
+        plot: Frame,
+        levels: Vec<(f32, u32)>,
+        of: &[f64],
+        draw: impl Fn(&Piece<4>, Rect) -> Vec<Shape> + Clone + 'static,
+        on: bool,
+    ) -> Vec<Picture> {
+        let (x, y, w, h) = plot;
+        let uprights = self.beats.iter().map(|beat| (beat.at, beat.opens_bar));
+        let mut pictures = vec![grid(plot, uprights.collect(), levels)];
+        pictures.extend(self.history.pieces(plot, of, draw));
         let head = self.history.head();
         let ink = look::signal(on, look::INK);
         pictures.push(Picture {
@@ -185,11 +222,12 @@ impl Pass {
 
     /// Where one is in the song, below the history.
     pub fn beat_words(&self, (x, y, w, h): Frame) -> impl Iterator<Item = (Frame, Div)> {
+        let long = if w < 40. * QUARTERS as f32 { 10 } else { 100 };
         self.beats.iter().filter_map(move |beat| {
             let (bar, number) = beat.word?;
             let (says, color) = match number {
                 // From there on the word has no room.
-                1 if bar < 100 => (format!("{} {bar}", t!("Bar")), look::INK),
+                1 if bar < long => (format!("{} {bar}", t!("Bar")), look::INK),
                 1 => (bar.to_string(), look::INK),
                 _ => (format!("{bar}.{number}"), AXIS),
             };
@@ -257,7 +295,7 @@ fn beats(bars: &Bars, from: i64) -> Vec<Beat> {
     // A bar comes before the beats beside it.
     let mut worded = Vec::<Ticks>::new();
     for is_bar in [true, false] {
-        for &tick in places.range(start.max(0)..end) {
+        for &tick in places.range(start.max(0)..end.max(0)) {
             let bar = bars.at(tick);
             let is_beat = (tick - bar.start) % bar.signature.beat_length() == 0;
             let has_room = (worded.iter()).all(|other| (tick - other).abs() >= TICKS_PER_QUARTER);
@@ -300,20 +338,36 @@ fn tag(says: impl Into<SharedString>, color: Hsla) -> Div {
         .text_color(color)
 }
 
-/// The levels at the left of a picture whose top is 0 dB.
-fn level_words((x, y, _, h): Frame, seen: f32, steps: u8) -> impl Iterator<Item = Div> {
-    (0..=steps).map(move |n| {
-        let way = f32::from(n) / f32::from(steps);
-        let at = (x - 47., y + way * h - 8., 40., 16.);
-        placed(at).child(axis_word(level_word(way * seen)).text_right())
+/// The levels of a picture that have a line or a word, one `every` so many dB, each with its way
+/// from the top at 0 to the foot at 1.
+fn steps(top: f32, seen: f32, every: f32) -> impl Iterator<Item = (f32, f32)> {
+    // A scale that glides can miss its end by a hair.
+    let first = (top / every + 0.001).floor() as i32;
+    let last = ((top - seen) / every - 0.001).ceil() as i32;
+    (last..=first).rev().map(move |n| {
+        let db = n as f32 * every;
+        (db, down(db - top, seen))
     })
 }
 
-/// A level below 0 dB. Only 0 has its unit.
-fn level_word(below: f32) -> String {
-    match below.round() {
+/// The levels at the left of a picture that shows `seen` dB from its top on.
+fn level_words(
+    (x, y, _, h): Frame,
+    (top, seen): (f32, f32),
+    every: f32,
+) -> impl Iterator<Item = Div> {
+    steps(top, seen, every).map(move |(db, way)| {
+        let at = (x - 47., y + way * h - 8., 40., 16.);
+        placed(at).child(axis_word(level_word(db)).text_right())
+    })
+}
+
+/// Only 0 has its unit.
+fn level_word(db: f32) -> String {
+    match db.round() {
         0. => t!("{db} dB", db = 0),
-        below => format!("−{below}"),
+        db if db > 0. => format!("+{db}"),
+        db => format!("−{}", -db),
     }
 }
 
@@ -327,22 +381,28 @@ fn level(b: Rect, y: Pixels, width: f32, color: impl Into<Hsla>) -> Option<Shape
     straight(&ends, width, color.into())
 }
 
-/// The lines behind a picture: `steps` spaces from the top to the ground, and upright ones from 0
-/// to 1 of the width, the bright ones with `true`.
-fn grid(at: Frame, uprights: Vec<(f32, bool)>, steps: u8) -> Picture {
+/// The usual lines of a picture, for [`grid`].
+fn grid_lines(top: f32, seen: f32, every: f32) -> Vec<(f32, u32)> {
+    let ways = steps(top, seen, every).map(|(_, way)| (way, LINE));
+    ways.collect()
+}
+
+/// The lines behind a picture: levels from 0 at the top to 1 at the ground, each with its color,
+/// and upright ones from 0 to 1 of the width, the bright ones with `true`.
+fn grid(at: Frame, uprights: Vec<(f32, bool)>, levels: Vec<(f32, u32)>) -> Picture {
     let numbers = uprights
         .iter()
         .flat_map(|&(x, is_bright)| [f64::from(x), f64::from(u8::from(is_bright))]);
+    let heights = (levels.iter()).flat_map(|&(way, color)| [f64::from(way), f64::from(color)]);
     Picture {
         at,
-        of: numbers.chain([f64::from(steps)]).collect(),
+        of: numbers.chain(heights).collect(),
         draw: Box::new(move |b| {
-            let levels = (0..=steps).filter_map(|n| {
-                let way = f32::from(n) / f32::from(steps);
-                level(b, b.top() + b.size.height * way, 1., rgba(0xffffff13))
+            let levels = (levels.iter()).filter_map(|&(way, color)| {
+                level(b, b.top() + b.size.height * way, 1., rgba(color))
             });
             let uprights = uprights.iter().filter_map(|&(x, is_bright)| {
-                let color = if is_bright { 0xffffff3b } else { 0xffffff13 };
+                let color = if is_bright { 0xffffff3b } else { LINE };
                 upright(b, b.left() + b.size.width * x, 1., rgba(color))
             });
             levels.chain(uprights).collect()
@@ -361,7 +421,7 @@ struct Signals<'a> {
 impl Signals<'_> {
     /// `is_now` is false for what was heard in the pass before, and at rest.
     fn shapes(&self, b: Rect, on: bool, is_now: bool) -> Vec<Shape> {
-        let strength = if is_now { 1. } else { 0.42 };
+        let strength = if is_now { 1. } else { PAST_STRENGTH };
         let tint = |color, alpha: f32| look::signal(on, color).opacity(alpha * strength);
         let ground = [tint(GROUND[0], 0.5), tint(GROUND[1], 0.04)];
         let mut shapes: Vec<_> = straight(self.input, 1.45, tint(COMING, 0.85))
@@ -536,9 +596,10 @@ fn status(
         .child(placed(max).child(button))
 }
 
-/// Says that everybody hears something else than the sound, and ends that.
+/// Says that everybody hears something else than the sound, and ends that. A device that is off
+/// leaves the sound alone.
 fn notice(panel: &Panel, cx: &Context<Panel>) -> Option<Stateful<Div>> {
-    let (_, live) = panel.family.as_ref()?;
+    let (_, live) = panel.family.as_ref().filter(|_| !panel.data.bypassed)?;
     let heard = |id| live.read(cx).shown().heard.get(&id).copied();
     let has = |id| heard(id).is_some_and(|value| value != 0.);
     // With both on one hears the detector alone.
@@ -560,6 +621,7 @@ fn notice(panel: &Panel, cx: &Context<Panel>) -> Option<Stateful<Div>> {
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, bars_of};
+    use super::test_parts::tone;
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
@@ -594,15 +656,6 @@ mod tests {
 
     fn compressor(values: &[(u16, f64)]) -> Bench {
         Bench::new(Effect::Compressor, &values.iter().copied().collect())
-    }
-
-    /// Both sides are never quiet at the same time, so every slice has this level.
-    fn tone(level: f64) -> impl Fn(i64) -> [f32; 2] {
-        let gain = 10_f64.powf(level / 20.);
-        move |frame| {
-            let turn = std::f64::consts::TAU * 1000. * frame as f64 / bench::RATE;
-            [turn.sin(), turn.cos()].map(|x| (x * gain) as f32)
-        }
     }
 
     #[test]
@@ -696,6 +749,8 @@ mod tests {
         assert_eq!(words(3, 2, 0)[..3], halves);
         // Before the song begins there is no bar to name.
         assert!(words(4, 4, -8).is_empty());
+        // Two bars of five quarters can count in.
+        assert!(words(5, 4, -16).is_empty());
     }
 
     #[test]

@@ -69,7 +69,9 @@ python3 -I scripts/virtual-interface/app.py --tools target/virtual-interface \
 
 `app.py` starts a visible, muted Moss with a profile of its own and works it like a person: it chooses the interface in the settings, tests the input, records from the last channel, pulls the interface out during a test and during a recording, also when it is the output as well, moves the output of the system twice within moments, and changes the sample rate and the buffer size, also while the input is open. It looks for the right tone in the bounce of each recording. It does not count single gaps there, `check.py` does that. Look at the pictures in the output folder, too. `--only record-last` runs a part of it.
 
-In a virtual Mac, the timers of Moss sometimes stand still for seconds or minutes while it records. The playhead goes on, but the recorded region stops growing and the script gets no answer. The cause is not known. After three minutes the step fails with “expected a reply”, and `sample.txt` shows what Moss was doing. Run that step again. If it fails there twice, Moss hangs.
+In a virtual Mac, the timers of Moss sometimes stand still for seconds or minutes while it records. The playhead goes on, but the recorded region stops growing and the script gets no answer. The reason is the slow screen of the virtual Mac: each picture waits for it (`nextDrawable`), and when one is done, the next is already due. On macOS 15, pictures that are due go before timers.
+
+After three minutes without an answer the step fails with “expected a reply”. Then look at the main thread in `sample.txt`. If it is nearly always in `nextDrawable`, Moss only waits for the screen. Run the step again when the computer has less to do. If it is somewhere else, Moss hangs there.
 
 A driven Moss opens no other input than this interface. `app.py` sets `MOSS_DRIVE_VIRTUAL_INTERFACE=1`, see [UI tests](ui-tests.md#run-one-story).
 

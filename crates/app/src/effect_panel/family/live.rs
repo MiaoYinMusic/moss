@@ -761,9 +761,12 @@ impl Dots {
         let dot = |(&id, place): (&u16, &Place)| {
             let b = place.bounds;
             let is_ring = (b.size.width - b.size.height).abs() < px(1.);
-            let &heard = live.heard.get(&id)?;
-            let is_moved = live.values.get(&id) != Some(&heard);
-            (is_ring && is_moved).then(|| (id, b, place.unit(heard)))
+            let heard = place.unit(*live.heard.get(&id)?);
+            // A hand or a curve is told as a part of the way, so the same value comes back a hair
+            // beside its setting. What no eye can see is no curve.
+            let set = live.values.get(&id).map(|&value| place.unit(value));
+            let is_moved = set.is_none_or(|set| (set - heard).abs() > 0.001);
+            (is_ring && is_moved).then_some((id, b, heard))
         };
         places.iter().filter_map(dot).collect()
     }
@@ -889,6 +892,11 @@ mod tests {
             p.set_values(7, &BTreeMap::from([(3, 120.)]), cx)
         });
         assert_eq!(drawn(cx), (made, Vec::new()));
+        // A hand is told as a part of the way, and comes back from there a hair beside it.
+        panels.update(cx, |p, cx| {
+            p.hear(7, &News::quiet(&BTreeMap::from([(3, 120.00001)])), cx)
+        });
+        assert!(drawn(cx).1.is_empty(), "no curve moves it");
         // While the browser covers the rings there is nothing around them.
         panels.update(cx, |p, cx| {
             p.hear(7, &News::quiet(&BTreeMap::from([(3, 60.)])), cx)

@@ -20,9 +20,10 @@ use std::{env, process, ptr, thread};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Sel};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
-    NSEvent, NSEventModifierFlags, NSEventType, NSTextInputClient, NSTextView, NSView, NSWindow,
+    NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType,
+    NSTextInputClient, NSTextView, NSView, NSWindow,
 };
 use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 use objc2_foundation::{
@@ -68,7 +69,7 @@ const WAIT_WITHOUT_BLOCK: u8 = b'i';
 const LOADING: Duration = Duration::from_millis(400);
 
 /// The classes in this bundle, in the order of their ids.
-const CLASSES: [&CStr; 8] = [
+const CLASSES: [&CStr; 9] = [
     c"Obedient",
     c"Hangs While Loading",
     c"Dies While Loading",
@@ -77,6 +78,7 @@ const CLASSES: [&CStr; 8] = [
     OCTAVE,
     HEARS_NOTES,
     DRAWS_TEXT,
+    WANTS_A_DOCK_ICON,
 ];
 const LOADS_LATER: &CStr = c"Loads Later";
 const OCTAVE: &CStr = c"Octave";
@@ -84,6 +86,9 @@ const OCTAVE: &CStr = c"Octave";
 const HEARS_NOTES: &CStr = c"Hears Notes";
 /// Its editor has a text box that macOS does not know as one, as with JUCE.
 const DRAWS_TEXT: &CStr = c"Draws Text";
+/// Makes its program an ordinary app while it loads, as Qt does in some plugins, and again
+/// when its editor opens, then in the older way.
+const WANTS_A_DOCK_ICON: &CStr = c"Wants A Dock Icon";
 /// The parameter of the pedal, see `getMidiControllerAssignment`.
 const PEDAL: u32 = 1064;
 
@@ -135,6 +140,25 @@ fn log(line: &str) {
     }
 }
 
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn TransformProcessType(process: *const [u32; 2], kind: u32) -> i32;
+}
+
+fn take_a_dock_icon(in_the_older_way: bool) {
+    let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
+    if in_the_older_way {
+        // `kCurrentProcess` and `kProcessTransformToForegroundApplication`.
+        // SAFETY: the call only reads the number of the process.
+        unsafe { TransformProcessType(&[0, 2], 1) };
+    } else {
+        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+    }
+    if app.activationPolicy() == NSApplicationActivationPolicy::Regular {
+        log("is an ordinary app");
+    }
+}
+
 /// Waits as long as the test keeps a file for this process.
 fn wait_for_release() {
     let mut path = std::path::PathBuf::from(env::var_os("MOSS_TEST_LOG").unwrap());
@@ -150,6 +174,10 @@ fn wait_for_release() {
 
 #[unsafe(no_mangle)]
 extern "C" fn bundleEntry(_bundle: *mut c_void) -> bool {
+    // What the Qt in a plugin asks here, before it takes a Dock icon.
+    if env::var_os("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM").is_none() {
+        log("Qt takes a Dock icon");
+    }
     true
 }
 
@@ -301,6 +329,9 @@ impl IPluginBaseTrait for Plugin {
             Some(3) => kResultFalse,
             _ => {
                 self.load_later();
+                if self.class == WANTS_A_DOCK_ICON {
+                    take_a_dock_icon(false);
+                }
                 kResultOk
             }
         }
@@ -969,6 +1000,9 @@ impl IPlugViewTrait for View {
     }
 
     unsafe fn attached(&self, parent: *mut c_void, _type: FIDString) -> tresult {
+        if self.0 == WANTS_A_DOCK_ICON {
+            take_a_dock_icon(true);
+        }
         // SAFETY: for this platform type, the host passes an `NSView`.
         let parent: &NSView = unsafe { &*parent.cast() };
         if let Some(window) = parent.window()

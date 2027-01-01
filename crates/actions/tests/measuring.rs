@@ -6,6 +6,7 @@ use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
 use moss_project_model::ClipId;
 use moss_project_session::{Format, LiveEvent};
 use serde_json::{Value, json};
+use std::time::Duration;
 use support::Rig;
 
 fn perform(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
@@ -122,6 +123,46 @@ fn an_export_has_the_numbers_of_measure() {
     let silent = job(&mut d, &mut s, json!({"do":"export","from":"6","to":"7"}));
     let nothing = json!([{"loudness_lufs":null,"true_peak_dbtp":null}]);
     assert_eq!(silent["levels"], nothing);
+}
+/// Somebody clicks Reset in the window of the Limiter, plays the whole song and stops once.
+#[test]
+fn a_limiter_counts_a_song_with_a_stop_as_measure_does() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    // 12 bars of 2 seconds: soft, loud, and in between.
+    let notes: Vec<Value> = (0..48)
+        .flat_map(|beat| {
+            let at = format!("{}.{}", 1 + beat / 4, 1 + beat % 4);
+            let velocity = [30, 120, 70][beat / 16];
+            let key = move |key| json!([at, "1/8", key, velocity]);
+            ["C2", "G3", "E4"].map(key)
+        })
+        .collect();
+    perform(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_region","track":"Pad","at":"1","length":"12 bars","notes":notes},
+            {"do":"add_effect","track":"Stereo Out","effect":"Limiter","knobs":{"Input Gain":12}}
+        ]),
+    )
+    .unwrap();
+    s.tick();
+    let slots = s.project().slots_in_use();
+    let limiter = { slots }.find(|slot| s.effect_loudness(slot.id).is_some());
+    let slot = limiter.expect("the Limiter").id;
+    s.play_from(0);
+    s.restart_effect_loudness(slot);
+    s.play_for(Duration::from_millis(13_300));
+    s.stop();
+    s.play_for(Duration::from_secs(5));
+    s.play();
+    s.play_for(Duration::from_millis(10_700));
+    let counted = s.effect_loudness(slot).unwrap().integrated;
+    s.stop();
+    let measured = job(&mut d, &mut s, json!({"do":"measure","from":"1","to":"13"}));
+    let measured = measured["loudness_lufs"].as_f64().unwrap();
+    assert!((counted - measured).abs() < 0.2, "{counted} and {measured}");
 }
 #[test]
 fn midi_region_explains_the_track_range() {
@@ -853,6 +894,53 @@ fn hit_analysis_waits_inside_the_job() {
     };
     let r = finish(&mut d, &mut s, answer["job"].as_u64().unwrap());
     assert_eq!(r["result"]["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_hit_is_measured_on_the_side_of_a_cut_where_it_is_loudest() {
+    for (at_the_start, reversed) in [(false, false), (true, false), (true, true)] {
+        let mut s = Rig::new("Anna");
+        let (whole, found) = s.import_growing_hits(&[27_024, 51_024]);
+        let hit = found.transients[1];
+        // Up to 0.2.14, Moss has sliced at the loudest moment.
+        let cut = if at_the_start { hit.frame } else { hit.loudest };
+        let cuts = [cut as i64, 60_000];
+        let pieces = s.edit(|e| e.slice_clip(whole, &cuts)).unwrap();
+        if reversed {
+            s.edit(|e| e.set_region_reverse(&pieces[1..2], true))
+                .unwrap();
+        }
+        let mut d = ActionRunner::new("Band");
+        d.look(&s, &Pointing::default());
+        for region in ["r1", "r2"] {
+            let question = json!({"do":"measure","region":region,"each":"hit"});
+            let answer = job(&mut d, &mut s, question);
+            let rows = answer["rows"].as_array().map(Vec::len);
+            assert_eq!(
+                rows,
+                Some(1),
+                "{region}, {at_the_start}, {reversed}: {answer}"
+            );
+        }
+    }
+}
+
+/// Played backwards, the attack is the end of the sound.
+#[test]
+fn a_reversed_hit_is_measured_while_it_is_heard() {
+    let mut s = Rig::new("Anna");
+    let (clip, _) = s.import_growing_hits(&[27_024]);
+    let mut d = ActionRunner::new("Band");
+    d.look(&s, &Pointing::default());
+    let mut peak = |s: &mut Rig| {
+        let question = json!({"do":"measure","region":"r1","each":"hit"});
+        let answer = job(&mut d, s, question);
+        answer["rows"][0][3].as_f64()
+    };
+    let forwards = peak(&mut s).unwrap();
+    s.edit(|e| e.set_region_reverse(&[clip], true)).unwrap();
+    let backwards = peak(&mut s).expect("not silence");
+    assert!((forwards - backwards).abs() < 3., "{forwards} {backwards}");
 }
 
 #[test]

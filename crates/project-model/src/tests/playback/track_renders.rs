@@ -3,7 +3,7 @@
 use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
-    Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
+    Automated, Bpm, BuiltIn, ClipTarget, Fit, FlexMode, Loop, NewPrint, NewTake, NewTakes, Passage,
     PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE, SlotId, Tap,
 };
 
@@ -1412,6 +1412,71 @@ fn an_old_print_stands_in_until_there_is_a_new_one() {
         anna.turn_knobs(slot, &[(1, Some(51.0))]).unwrap();
         assert_eq!(exact(anna, track), [0]);
         assert_eq!(file(older(anna, track)), None);
+    }
+}
+
+#[test]
+fn an_old_print_of_slicing_stands_in_until_the_owner_prints_it_again() {
+    let (mut band, track, clip, _) = duet();
+    let anna = &mut band.editors[0];
+    anna.set_follow_tempo(&[clip], true).unwrap();
+    anna.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    anna.set_bpm(Bpm::new(114.).unwrap()).unwrap();
+    band.sync_all();
+
+    let ben = &mut band.editors[1];
+    let job = jobs(ben).remove(0);
+    let old = ben.project().print_of_0_2_13(&job);
+    publish(ben, &old, 100);
+    band.sync_all();
+
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [0]);
+    assert_eq!(older(anna, track).unwrap()[0].file, hash(100));
+    assert!(jobs(anna).is_empty());
+    let ben = &mut band.editors[1];
+    let redo = jobs(ben);
+    assert_eq!(redo.len(), 1);
+    assert_eq!(redo[0].key.recipe, old.key.recipe);
+    assert_ne!(redo[0].key.effects, old.key.effects);
+    publish(ben, &redo[0], 101);
+    assert!(jobs(ben).is_empty());
+    band.sync_all();
+
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [101]);
+}
+
+#[test]
+fn a_side_chain_hears_the_new_sound_only_when_slicing_stretches_it() {
+    for (mode, bpm, is_new) in [
+        (None, 114., false),
+        (Some(FlexMode::Pitch), 114., false),
+        (Some(FlexMode::Polyphonic), 114., false),
+        (Some(FlexMode::Slicing), 120., false),
+        (Some(FlexMode::Slicing), 114., true),
+    ] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        e.add_recording(track, two_bars(1), 0, 0, "Voice").unwrap();
+        let slot = e
+            .add_slot(track, plugin("Gate", false), None, None)
+            .unwrap();
+        let source = e.audio_track();
+        let clip = e.add_recording(source, two_bars(2), 0, 0, "Beat").unwrap();
+        e.set_follow_tempo(&[clip], true).unwrap();
+        e.set_track_flex(source, mode).unwrap();
+        e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+        e.set_side_chain(&[slot], Some(source)).unwrap();
+
+        let now = jobs(&e).remove(0);
+        let old = e.project().print_of_0_2_13(&now);
+        assert_eq!(now.key.recipe, old.key.recipe, "{mode:?} at {bpm}");
+        assert_eq!(
+            now.key.effects != old.key.effects,
+            is_new,
+            "{mode:?} at {bpm}"
+        );
     }
 }
 

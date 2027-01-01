@@ -33,6 +33,11 @@ impl EqType {
     pub fn has_gain(self) -> bool {
         !matches!(self, LowCut | HighCut | Notch)
     }
+    /// A Gain or a Range in dB as far as this type can go.
+    pub fn limited(self, db: f64) -> f64 {
+        let most = if self == Tilt { MOST_TILT } else { MOST };
+        db.clamp(-most, most)
+    }
     /// Whether it can follow the sound with a Range.
     pub fn can_move(self) -> bool {
         matches!(self, Bell | LowShelf | HighShelf)
@@ -111,7 +116,7 @@ fn analogue(shape: Shape, k: usize, w: f64, q: f64, gain: f64) -> (Poly, Poly, f
             (num, den, a * a)
         }
         Tilt => {
-            let a = db(gain.clamp(-MOST_TILT, MOST_TILT));
+            let a = db(Tilt.limited(gain));
             let (num, den) = shelf(1. / a.sqrt(), 0.5);
             (num, den, a)
         }

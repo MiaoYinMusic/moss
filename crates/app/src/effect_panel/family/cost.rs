@@ -71,6 +71,10 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
         "delay" => delay::cost::delay("Lead Dotted"),
         "delay-dense" => delay::cost::delay(delay::DENSE_PRESET),
         "drums" => drums::cost::drums(),
+        "eq" => eq::cost::measure::case(),
+        "gain" => dynamics::cost::gain(),
+        "gate" => dynamics::cost::gate(),
+        "limiter" => dynamics::cost::limiter(),
         "sampler-moves" => {
             let cases = sampler::cost::moving().map(|(name, case)| (Some(name), case));
             return Some(run(cases, &[1], &[Now::IsPulled]));

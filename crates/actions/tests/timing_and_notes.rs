@@ -90,6 +90,31 @@ fn quantize_again_keeps_the_first_attack() {
         assert_eq!(r.project().flex(c.source).heard_at(frame as f64), 0.);
     }
 }
+
+/// As Moss up to 0.2.14 has sliced it.
+#[test]
+fn a_hit_belongs_to_the_side_of_a_cut_where_it_is_loudest() {
+    let mut r = Rig::new("Anna");
+    let (whole, found) = r.import_growing_hits(&[27_024, 71_024]);
+    let loudest = found.transients[1].loudest as i64;
+    let slice = r.edit(|e| e.slice_clip(whole, &[loudest])).unwrap()[1];
+    let p = r.project();
+    let (first, _) = p.flex_edges(p.clip(slice).unwrap()).unwrap();
+    assert!((found.transients[1].frame as i64) < first.frame && first.frame <= loudest);
+
+    let mut d = ActionRunner::new("Agent");
+    d.look(&r, &Pointing::default());
+    for (region, frame) in [("r1", found.transients[0].frame as i64), ("r2", loudest)] {
+        let question = json!({"kind":"flex","region":region});
+        let flex = d.read(&mut r, &Pointing::default(), question).unwrap();
+        assert_eq!(flex["hits"].as_array().unwrap().len(), 1, "{flex}");
+        assert_eq!(flex["hits"][0]["frame"], frame, "{flex}");
+    }
+    let quantize = json!([{"do":"quantize","regions":"r2","grid":"1/4"}]);
+    let done = perform(&mut d, &mut r, quantize).unwrap();
+    assert_eq!(done[0]["hits_moved"], 1, "{done}");
+}
+
 #[test]
 fn reversed_hits_are_inside_the_trim_in_play_order() {
     let (mut d, mut r) = audio();

@@ -31,7 +31,7 @@ impl Render for View {
 
 fn setup(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
     let (view, cx) = cx.add_window_view(|w, cx| {
-        let p = cx.new(|cx| Parameters::new(TABLE, None, cx));
+        let p = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         let focus = cx.focus_handle();
         focus.focus(w, cx);
@@ -187,7 +187,7 @@ fn the_keys_move_through_the_columns_of_a_long_list(cx: &mut TestAppContext) {
         &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
         4.,
     )];
-    let view = cx.new(|cx| Parameters::new(NOTES, None, cx));
+    let view = cx.new(|cx| Parameters::new(NOTES, cx));
     let mut events = cx.events::<Edit, _>(&view);
     let press = |key: &'static str, cx: &mut TestAppContext| {
         let event = KeyDownEvent {
@@ -235,7 +235,7 @@ fn the_owner_can_show_a_list_itself(cx: &mut TestAppContext) {
         choice(1, "Table", &["Saw", "Bow"], 0.),
         choice(2, "Shape", &["Sine", "Saw"], 0.),
     ];
-    let view = cx.new(|cx| Parameters::new(TWO, None, cx));
+    let view = cx.new(|cx| Parameters::new(TWO, cx));
     let own = Rc::new(Cell::new(0));
     let id = own.clone();
     cx.update(|cx| {
@@ -260,14 +260,13 @@ fn nobody_gets_beyond_the_last_item_of_a_list(cx: &mut TestAppContext) {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let p = self.0.read(cx);
             p.panel(
-                div().size_full().child(p.control(1, true)),
+                div().size_full().child(p.ring_knob(div().size(px(80.)), 1)),
                 size(px(90.), px(90.)),
             )
         }
     }
-    // Its own place for the menu leaves the field free to drag.
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let p = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        let p = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         One(p)
     });
@@ -275,11 +274,11 @@ fn nobody_gets_beyond_the_last_item_of_a_list(cx: &mut TestAppContext) {
     let at = center(cx, "knob-1");
     let none = Modifiers::none();
     cx.simulate_mouse_down(at, MouseButton::Left, none);
-    for (up, item) in [(24., 1.), (48., 2.), (480., 2.), (456., 1.)] {
+    for (up, item) in [(80., 1.), (160., 2.), (480., 2.), (80., 1.)] {
         cx.simulate_mouse_move(at - point(px(0.), px(up)), MouseButton::Left, none);
         cx.read(|cx| assert_eq!(view.read(cx).value(1), item, "{up}"));
     }
-    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    cx.simulate_mouse_up(at - point(px(0.), px(80.)), MouseButton::Left, none);
     for item in [2., 2.] {
         cx.simulate_event(gpui::ScrollEvent {
             position: at,
@@ -302,13 +301,13 @@ fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
             let p = self.0.read(cx);
             let frame = div()
                 .size_full()
-                .child(p.control(1, true))
+                .child(p.ring_knob(div().size(px(60.)), 1))
                 .child(p.tabs(div().absolute().top(px(60.)).w(px(300.)).h(px(20.)), 1));
             p.panel(frame, size(px(300.), px(90.)))
         }
     }
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let p = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        let p = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&p, |_, _, cx| cx.notify()).detach();
         One(p)
     });
@@ -318,11 +317,11 @@ fn a_drag_and_the_wheel_go_through_six_items_in_order(cx: &mut TestAppContext) {
     let at = center(cx, "knob-1");
     let none = Modifiers::none();
     cx.simulate_mouse_down(at, MouseButton::Left, none);
-    for (up, item) in [(9.6, 2), (19.2, 3), (28.8, 4), (99., 5), (89.4, 4), (0., 0)] {
+    for (up, item) in [(32., 2), (64., 3), (96., 4), (180., 5), (96., 4), (-32., 0)] {
         cx.simulate_mouse_move(at - point(px(0.), px(up)), MouseButton::Left, none);
         assert_eq!(value(cx), VALUES[item], "{up}");
     }
-    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    cx.simulate_mouse_up(at + point(px(0.), px(32.)), MouseButton::Left, none);
     for item in [1, 2, 3, 4, 5, 5] {
         cx.simulate_event(gpui::ScrollEvent {
             position: at,
@@ -533,7 +532,7 @@ fn tabs_reject_ranges(cx: &mut TestAppContext) {
 #[should_panic(expected = "duplicate parameter 2006")]
 fn duplicate_ids_fail_at_construction(cx: &mut TestAppContext) {
     const BAD: &[Parameter] = &[TABLE[0], TABLE[0]];
-    cx.new(|cx| Parameters::new(BAD, None, cx));
+    cx.new(|cx| Parameters::new(BAD, cx));
 }
 
 #[gpui::test]

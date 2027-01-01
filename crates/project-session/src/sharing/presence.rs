@@ -33,6 +33,8 @@ pub(super) struct People {
     /// What I hold, in which alternative, and until when. Nobody has to say that a hand is gone:
     /// whatever has happened to it, it runs out.
     hand: Option<(Hand, ChangeId, Instant)>,
+    /// In a test: what time it is for the hand and for what is told, instead of the clock.
+    pub time: Option<Instant>,
     /// When I switched on Play Together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
@@ -309,9 +311,13 @@ impl People {
         calls.into_iter().min().map(|(_, id)| id)
     }
 
+    fn now(&self) -> Instant {
+        self.time.unwrap_or_else(Instant::now)
+    }
+
     /// I hold this now, or have just turned it.
     pub fn show_hand(&mut self, hand: Hand, here: ChangeId) {
-        self.hand = Some((hand, here, Instant::now() + HOLDS_FOR));
+        self.hand = Some((hand, here, self.now() + HOLDS_FOR));
     }
 
     /// What the others hold in the alternative that is open here. Of several at one number
@@ -328,9 +334,9 @@ impl People {
 
     /// Tells the others what I am doing, if it is different.
     pub fn tell(&mut self, core: &Core, client: &Client, is_following: bool) {
-        let status = self.my_status(core, is_following);
+        let (now, status) = (self.now(), self.my_status(core, is_following));
         if let Some((at, told)) = &self.told
-            && (status.rest_after(told)).is_none_or(|rest| at.elapsed() < rest)
+            && (status.rest_after(told)).is_none_or(|rest| now.duration_since(*at) < rest)
         {
             return;
         }
@@ -342,7 +348,7 @@ impl People {
         #[cfg(test)]
         let bytes = bytes[..bytes.len() - 2 * usize::from(core.is_older)].to_vec();
         if client.set_status(bytes).is_ok() {
-            self.told = Some((Instant::now(), status));
+            self.told = Some((now, status));
         }
     }
 
@@ -357,7 +363,7 @@ impl People {
         };
         let formats = moss_project_model::newest_format();
         let hand = self.hand.filter(|&(_, alternative, until)| {
-            alternative == place.alternative && Instant::now() < until
+            alternative == place.alternative && self.now() < until
         });
         let hand = hand.map(|(hand, ..)| hand);
         if place.alternative != ChangeId::MAIN {

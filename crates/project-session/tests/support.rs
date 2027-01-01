@@ -255,6 +255,54 @@ impl Rig {
         until([self], what, |[rig]| done(rig));
     }
 
+    /// A recording of snare-like hits that grow for 10 ms before they decay.
+    pub fn import_growing_hits(
+        &mut self,
+        starts: &[usize],
+    ) -> (
+        moss_project_model::ClipId,
+        std::sync::Arc<moss_project_session::Analysis>,
+    ) {
+        const MS: usize = 48;
+        let mut seed = 7u32;
+        let hit: Vec<_> = (0..80 * MS)
+            .map(|i| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                let noise = (seed as i32) as f32 / i32::MAX as f32;
+                let attack = (i as f32 / (10 * MS) as f32).min(1.);
+                let tail = i.saturating_sub(10 * MS) as f32 / MS as f32;
+                let strike = 0.7 * noise * (-tail / 2.).exp();
+                let body = (std::f64::consts::TAU * 190. * i as f64 / SAMPLE_RATE).sin() as f32;
+                attack * (strike + 0.35 * body * (-tail / 12.).exp())
+            })
+            .collect();
+        let mut samples = vec![0.; starts.last().unwrap() + 24_000];
+        for &start in starts {
+            samples[start..start + hit.len()].copy_from_slice(&hit);
+        }
+        let path = self.folder().join("Growing Hits.wav");
+        moss_media_files::write_wav(
+            &path,
+            &samples,
+            SAMPLE_RATE,
+            1,
+            moss_project_session::Format::Float32,
+        )
+        .unwrap();
+        self.import_audio(&path, None, 0).unwrap();
+        self.until("the growing hits are imported", |s| {
+            s.project().clips().len() == 1 && s.jobs().is_empty()
+        });
+        let clip = self.project().clips().next().unwrap();
+        let (id, file) = (clip.id, self.project().recording(clip.source).unwrap().file);
+        self.until("the growing hits are analysed", |s| {
+            s.analysis(file).is_some()
+        });
+        let found = self.analysis(file).unwrap();
+        assert_eq!(found.transients.len(), starts.len(), "{found:?}");
+        (id, found)
+    }
+
     pub fn notices(&self) -> Vec<String> {
         self.changes.iter().flat_map(texts).collect()
     }

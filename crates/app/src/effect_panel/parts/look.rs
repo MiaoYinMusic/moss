@@ -228,6 +228,7 @@ pub(in crate::effect_panel) fn name(params: &Parameters, at: Pos, ids: &[u16]) -
         is_quiet: ids.iter().all(|&id| is_quiet(params, id)),
         side: Side::Right,
         has_grip: true,
+        has_leader: true,
         is_needed: false,
         ink: INK,
         handle: None,
@@ -313,6 +314,16 @@ pub(in crate::effect_panel) fn line_grip(
         _ => (start.x, start.y - half, px(length), 2. * half),
     };
     grip(params, at, way, pull, target)
+}
+
+/// A rail with its own hit area, apart from the bar that stands on it.
+pub(in crate::effect_panel) fn grip_rail(params: &Parameters, target: Frame, pull: Pull) -> Div {
+    let tip = grip_tip(params, &pull);
+    let face = div()
+        .size_full()
+        .cursor(Way::Up.cursor())
+        .group("picture-grip");
+    placed(target).child(params.handle(face, pull.says(tip)).occlude())
 }
 
 fn grip(
@@ -435,14 +446,19 @@ impl Ring {
 }
 
 /// The marks around a large ring, and which of them are long: one for each entry of a list, else 31.
-fn marks(p: &Parameter) -> Vec<(f32, bool)> {
+/// The one at the top is short where an arc begins beside it, so that it does not look like zero.
+fn marks(p: &Parameter, zero: Option<f32>) -> Vec<(f32, bool)> {
     let (count, long) = match p.items() {
         Some(items) => (items.len(), 1),
         None => (31, 5),
     };
     let last = count.saturating_sub(1).max(1) as f32;
+    let is_zero_beside = zero.is_some_and(|zero| (zero - 0.5).abs() > 0.01);
     (0..count)
-        .map(|n| (n as f32 / last, n % long == 0))
+        .map(|n| {
+            let at = n as f32 / last;
+            (at, n % long == 0 && !(is_zero_beside && at == 0.5))
+        })
         .collect()
 }
 
@@ -466,7 +482,11 @@ pub(super) fn dial(params: &Parameters, slot: &Slot, on: bool) -> Div {
     let turned = params.note(id).is_some_and(|note| note.turned);
     let zero = arc_start(p, slot.is_level).map(|zero| if turned { 1. - zero } else { zero });
     let from = zero.unwrap_or(if turned { 1. } else { 0. });
-    let marks = if ring.large() { marks(p) } else { Vec::new() };
+    let marks = if ring.large() {
+        marks(p, zero)
+    } else {
+        Vec::new()
+    };
     div()
         .relative()
         .flex_none()
@@ -779,18 +799,29 @@ pub(in crate::effect_panel) fn ground(b: super::Rect) -> Option<Shape> {
 }
 
 pub(in crate::effect_panel) fn datum(params: &Parameters, id: u16) -> Div {
-    datum_with(params, id, 6., 4.)
+    edited(params, id, datum_face(params, id, [6., 4.], 0.))
 }
 
 /// The same where a row of them has little room.
 pub(in crate::effect_panel) fn narrow_datum(params: &Parameters, id: u16) -> Div {
-    datum_with(params, id, 4., 2.)
+    edited(params, id, datum_face(params, id, [4., 2.], 0.))
 }
 
-fn datum_with(params: &Parameters, id: u16, inset: f32, gap: f32) -> Div {
+/// A field whose picture supplies its face. Leave room for the picture below its words.
+pub(in crate::effect_panel) fn datum_over_picture(params: &Parameters, id: u16, foot: f32) -> Div {
+    let face = datum_face(params, id, [6., 4.], foot);
+    let face = face.bg(rgba(0)).pb(px(foot));
+    edited_with_hover(params, id, face, rgba(0xffffff0d).into())
+}
+
+pub(in crate::effect_panel) fn datum_ground(b: super::Rect, quiet: bool) -> Option<Shape> {
+    rounded(b, px(5.), field_color(DATUM, quiet))
+}
+
+fn datum_face(params: &Parameters, id: u16, [inset, gap]: [f32; 2], foot: f32) -> Div {
     let p = params.parameter(id);
     let quiet = is_quiet(params, id);
-    let face = field(DATUM, inset, quiet)
+    field(DATUM, inset, quiet)
         .gap(px(gap))
         .children(params.place(id))
         .justify_between()
@@ -808,10 +839,9 @@ fn datum_with(params: &Parameters, id: u16, inset: f32, gap: f32) -> Div {
                 .child(drawn_name(params, id))
                 .children(automation(params, id, true)),
         )
-        .children(hand_on_corner(params, id))
+        .children(params.hand_over_corner(id, 8. + foot / 2.))
         .child(value(params, id, true))
-        .children(triangle(params, id));
-    edited(params, id, face)
+        .children(triangle(params, id))
 }
 
 /// The sign of a field that opens a list.
@@ -822,16 +852,30 @@ fn triangle(params: &Parameters, id: u16) -> Option<Svg> {
 }
 
 pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
-    let quiet = is_quiet(params, id);
-    let face = field(FIELD, 10., quiet)
-        .children(params.place(id))
-        .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+    let face = choice_face(params, id, 10.)
         .children(automation(params, id, true))
-        .children(hand_on_corner(params, id))
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
         .children(triangle(params, id));
     edited(params, id, face)
+}
+
+/// The same with room to spare: the sign and the name begin at the left, and the triangle stands at
+/// the right.
+pub(in crate::effect_panel) fn wide_choice(params: &Parameters, id: u16) -> Div {
+    let face = choice_face(params, id, 7.)
+        .children(params.sign(id).map(|sign| sign.flex_none()))
+        .child(value(params, id, true).flex_1().min_w_0())
+        .children(automation(params, id, true))
+        .children(triangle(params, id).map(|sign| sign.flex_none()));
+    edited(params, id, face)
+}
+
+fn choice_face(params: &Parameters, id: u16, inset: f32) -> Div {
+    field(FIELD, inset, is_quiet(params, id))
+        .children(params.place(id))
+        .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+        .children(hand_on_corner(params, id))
 }
 
 /// The same for a choice that is no parameter, such as the scale of a picture. `choose` gets the
@@ -846,7 +890,29 @@ pub(in crate::effect_panel) fn own_choice(
     choose: impl Fn(&mut Panel, usize, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Div {
+    own_choice_named(
+        panel,
+        key,
+        name.look_up(),
+        items,
+        (chosen, now, also),
+        choose,
+        cx,
+    )
+}
+
+/// The same for a name that has its own context in the catalogue.
+pub(in crate::effect_panel) fn own_choice_named(
+    panel: &Panel,
+    key: &'static str,
+    name: &'static str,
+    items: Vec<SharedString>,
+    (chosen, now, also): (usize, SharedString, Option<SharedString>),
+    choose: impl Fn(&mut Panel, usize, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Div {
     let face = field(FIELD, 10., false)
+        .justify_between()
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .hover(|s| s.bg(rgb(HOVER)))
         .child(
@@ -859,7 +925,7 @@ pub(in crate::effect_panel) fn own_choice(
         .children(also.map(|also| div().flex_none().text_color(rgb(DIM)).child(also)))
         .child(icon(Icon::TriangleDown, 11., rgb(INK).into()).flex_none());
     // A long name ends in three dots in the field.
-    let face = named(face, key.into(), name.look_up())
+    let face = named(face, key.into(), name)
         .tooltip(tip(now.to_string()))
         .aria_value(now);
     let view = cx.weak_entity();
@@ -884,7 +950,7 @@ fn field_color(color: u32, quiet: bool) -> Hsla {
     Hsla::from(rgb(color)).opacity(if quiet { 0.45 } else { 1. })
 }
 
-pub(super) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
+pub(in crate::effect_panel) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
     params.dot(id).map(|d| d.flex_none().bg(signal(on, GOLD)))
 }
 
@@ -957,10 +1023,17 @@ pub(in crate::effect_panel) fn switch_with(
     let quiet = is_quiet(params, id);
     let (face, ink) = button_of(params, is_lit, quiet);
     let color = field_color(ink, quiet);
+    let also = params.note(id).and_then(|note| note.also.clone());
     let face = face
         .children(params.place(id))
         .children(shape.map(|shape| icon(shape, 16., color)))
         .child(name.look_up())
+        .children(also.map(|also| {
+            div()
+                .debug_selector(move || format!("also-{id}"))
+                .font_features(crate::widgets::even_digits())
+                .child(also)
+        }))
         .children(automation(params, id, true))
         .children(hand_on_corner(params, id));
     params.knob(face, id)
@@ -1027,6 +1100,17 @@ pub(in crate::effect_panel) fn sign_tabs(
     )
 }
 
+/// Tabs for short names in a small space.
+pub(in crate::effect_panel) fn compact_tabs(params: &Parameters, id: u16) -> Div {
+    tabs_of(
+        params,
+        id,
+        4.,
+        |_| None,
+        |button| button.flex_1().px(px(5.)),
+    )
+}
+
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
     tabs_of(params, id, 2., |_| None, |button| button.w(px(24.)).px_0())
@@ -1083,19 +1167,37 @@ pub(in crate::effect_panel) fn monitor(
     shape: Option<Icon>,
     name: Text,
 ) -> Stateful<Div> {
-    let quiet = is_quiet(params, id);
-    let (face, ink) = match params.value(id) != 0. {
-        true => (gold(quiet), NOTICE_INK),
-        false => (button(false, quiet), INK),
+    let (is_on, quiet) = (params.value(id) != 0., is_quiet(params, id));
+    let name = name.look_up();
+    let face = match is_on && params.is_off() {
+        true => signed(button_of(params, true, quiet), quiet, shape, name),
+        false => monitor_face(is_on, quiet, shape, name),
     };
     let face = face
         .gap(px(6.))
         .children(params.place(id))
-        .children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
-        .child(name.look_up())
         .children(automation(params, id, true))
         .children(hand_on_corner(params, id));
     params.knob(face, id)
+}
+
+pub(in crate::effect_panel) fn monitor_face(
+    on: bool,
+    quiet: bool,
+    shape: Option<Icon>,
+    name: &'static str,
+) -> Div {
+    let face = if on {
+        (gold(quiet), NOTICE_INK)
+    } else {
+        (button(false, quiet), INK)
+    };
+    signed(face, quiet, shape, name)
+}
+
+fn signed((face, ink): (Div, u32), quiet: bool, shape: Option<Icon>, name: &'static str) -> Div {
+    face.children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
+        .child(name)
 }
 
 /// A button that does something once and is no number, such as Reset. It fills the width around it.
@@ -1107,8 +1209,22 @@ pub(in crate::effect_panel) fn action(
     press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
+    action_with(panel, key, name, is_quiet, None, press, cx)
+}
+
+/// The same with a sign beside its name.
+pub(in crate::effect_panel) fn action_with(
+    panel: &Panel,
+    key: &'static str,
+    name: Text,
+    is_quiet: bool,
+    shape: Option<Icon>,
+    press: impl Fn(&mut Panel, &mut Context<Panel>) + 'static,
+    cx: &Context<Panel>,
+) -> Stateful<Div> {
     let name = name.look_up();
-    let face = named(button(false, is_quiet).child(name), key.into(), name).h(px(24.));
+    let face = monitor_face(false, is_quiet, shape, name);
+    let face = named(face, key.into(), name).h(px(24.));
     panel.pressed(face, key, cx, move |panel, _, _, cx| press(panel, cx))
 }
 
@@ -1248,13 +1364,15 @@ fn push_button(ink: u32, background: u32, hover: u32, quiet: bool) -> Div {
 }
 
 fn edited(params: &Parameters, id: u16, face: Div) -> Div {
+    let hover = field_color(HOVER, is_quiet(params, id));
+    edited_with_hover(params, id, face, hover)
+}
+
+fn edited_with_hover(params: &Parameters, id: u16, face: Div, hover: Hsla) -> Div {
     let root = centered().w_full().h(px(24.));
     match params.editor(id) {
         Some(editor) => root.child(editor),
-        None => {
-            let hover = field_color(HOVER, is_quiet(params, id));
-            root.child(params.knob(face, id).hover(move |s| s.bg(hover)))
-        }
+        None => root.child(params.knob(face, id).hover(move |s| s.bg(hover))),
     }
 }
 
@@ -1476,7 +1594,7 @@ mod tests {
     #[gpui::test]
     fn numbers_keep_their_shares_of_a_field_whatever_they_say(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
-            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+            let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), cx));
             cx.observe(&p, |_, _, cx| cx.notify()).detach();
             Shared(p)
         });
@@ -1516,7 +1634,7 @@ mod tests {
     fn a_half_of_a_field_can_be_a_list_that_opens_there(cx: &mut TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let p = cx.new(|cx| {
-                let mut p = Parameters::new(Effect::Compressor.parameters(), None, cx);
+                let mut p = Parameters::new(Effect::Compressor.parameters(), cx);
                 p.say_places();
                 p
             });
@@ -1539,12 +1657,27 @@ mod tests {
     #[test]
     fn a_large_ring_has_a_mark_for_each_entry_of_a_list_and_else_31() {
         let all = Effect::Compressor.parameters();
-        let of = |id| marks(all.iter().find(|p| p.id == id).unwrap());
+        let of = |id| marks(all.iter().find(|p| p.id == id).unwrap(), None);
         assert_eq!(of(FILTER[0]), [(0., true), (0.5, true), (1., true)]);
         let all = of(FILTER[1]);
         assert_eq!(all.len(), 31);
         assert_eq!(all.iter().filter(|(_, is_long)| *is_long).count(), 7);
         assert_eq!((all[0], all[30]), ((0., true), (1., true)));
+    }
+
+    #[test]
+    fn the_mark_at_the_top_is_long_unless_zero_lies_beside_it() {
+        let top = |effect: Effect| {
+            let p = &effect.parameters()[0];
+            marks(p, arc_start(p, false))[15]
+        };
+        assert_eq!(top(Effect::Limiter), (0.5, true), "zero is at the top");
+        assert_eq!(top(Effect::Gain), (0.5, false));
+        assert_eq!(
+            top(Effect::Compressor),
+            (0.5, true),
+            "it begins at the left"
+        );
     }
 
     #[test]
@@ -1579,7 +1712,7 @@ mod tests {
     fn controls(cx: &mut TestAppContext) -> (Entity<Parameters>, &mut VisualTestContext) {
         let (view, cx) = cx.add_window_view(|_, cx| {
             let p = cx.new(|cx| {
-                let mut p = Parameters::new(Effect::Reverb.parameters(), None, cx);
+                let mut p = Parameters::new(Effect::Reverb.parameters(), cx);
                 let note = Note {
                     quiet: Some(t!("Bypassed")),
                     says: Some(t!("Off").into()),
@@ -1719,7 +1852,7 @@ mod tests {
     #[gpui::test]
     fn knobs_stand_in_a_part_of_a_card_as_in_a_row(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, cx| {
-            RowAndCard(cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx)))
+            RowAndCard(cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), cx)))
         });
         let mut at = |id| cx.debug_bounds(id).unwrap();
         for (row, card) in [("knob-2", "knob-1"), ("knob-3", "knob-9")] {
@@ -1730,7 +1863,7 @@ mod tests {
 
     #[gpui::test]
     fn a_grip_says_its_names_and_values(cx: &mut TestAppContext) {
-        let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), None, cx));
+        let p = cx.new(|cx| Parameters::new(Effect::Reverb.parameters(), cx));
         cx.read(|cx| {
             let p = p.read(cx);
             let pull = Pull::new("tail".into(), Some((2, 20.)), Some((1, 20.)));
