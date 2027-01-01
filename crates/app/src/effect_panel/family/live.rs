@@ -175,7 +175,8 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub meters: Meters,
     pub is_on: bool,
     /// The zones, the name of the side chain, and what the place of this device asks of a preset.
-    /// Its `values` have only what the parameters do not know, such as the chord of a key.
+    /// Its `values` have only what the parameters do not know, such as the chord of a key. In a
+    /// window with `Own`, they have all that the song has.
     pub data: &'a PanelData,
     /// Its tempo makes milliseconds of a note value. The notes are asked again when it changes.
     pub song: Song,

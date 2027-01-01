@@ -519,3 +519,22 @@ fn each_line_is_seen_with_one_pixel_for_a_point(cx: &mut TestAppContext) {
     });
     assert_eq!(thin, 0);
 }
+
+#[gpui::test]
+fn another_mode_takes_the_start_of_all_slices_out_of_the_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::slices);
+    stand.show(cx, example::open(5));
+    stand.told();
+
+    let from = grip(cx, START);
+    let to = pull(cx, from, (16., 0.));
+    assert!(
+        matches!(stand.told().last(), Some(PanelEvent::HoldZone(id, zone))
+            if id.raw() == 1 && zone.start > 0)
+    );
+    stand.set(cx, &[(MODE, CLASSIC)]);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
+}

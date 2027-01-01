@@ -371,3 +371,71 @@ fn one_builds_a_chord_with_the_keys_alone(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| whole.document.read(cx).session().transport().playing));
     whole.close(cx);
 }
+
+#[gpui::test]
+fn a_changed_chord_takes_its_voice_out_of_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.cx.debug_bounds("knob-2").unwrap().center();
+    let to = field - point(px(0.), px(20.));
+    hands.down(field, Modifiers::none());
+    hands.move_to(to);
+    assert!(hands.in_fields()[1] > 64);
+    assert_eq!(hands.of_key(60), [60, 64, 67]);
+
+    hands
+        .desk
+        .rig
+        .set_midi_chord(hands.slot, 60, &[64, 67])
+        .unwrap();
+    hands.settle();
+    let before = hands.history();
+    hands.up(to);
+    assert_eq!(hands.of_key(60), [64, 67]);
+    assert_eq!(hands.history(), before);
+}
+
+#[gpui::test]
+fn transpose_takes_the_voice_of_a_key_out_of_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.cx.debug_bounds("knob-2").unwrap().center();
+    let to = field - point(px(0.), px(20.));
+    hands.down(field, Modifiers::none());
+    hands.move_to(to);
+    assert!(hands.in_fields()[1] > 64);
+
+    let slot = hands.slot;
+    hands
+        .desk
+        .rig
+        .edit(|e| e.turn_knobs(slot, &[(MODE, Some(0.))]))
+        .unwrap();
+    hands.settle();
+    let before = hands.history();
+    hands.up(to);
+    assert_eq!(Numbers(&hands.fields()).get(MODE), 0.);
+    assert_eq!(hands.of_key(60), [60, 64, 67]);
+    assert_eq!(hands.history(), before);
+}
+
+#[gpui::test]
+fn a_chord_of_another_key_leaves_the_voice_in_the_hand(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &chords_of(&[(60, &[60, 64, 67])]));
+    let field = hands.cx.debug_bounds("knob-2").unwrap().center();
+    let to = field - point(px(0.), px(20.));
+    hands.down(field, Modifiers::none());
+    hands.move_to(to);
+    let held = hands.in_fields();
+    assert!(held[1] > 64);
+
+    hands
+        .desk
+        .rig
+        .set_midi_chord(hands.slot, 62, &[62, 65])
+        .unwrap();
+    hands.settle();
+    let before = hands.history();
+    hands.up(to);
+    assert_eq!(hands.of_key(60), held);
+    assert_eq!(hands.of_key(62), [62, 65]);
+    assert_eq!(hands.history(), before + 1);
+}

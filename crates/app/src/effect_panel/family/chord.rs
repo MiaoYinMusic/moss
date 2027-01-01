@@ -93,13 +93,22 @@ pub(in crate::effect_panel) const CHORD: Family = Family {
     own: Some(Own {
         parameters: || &OF_KEYS,
         values: |shown| {
-            let numbers = Numbers(shown.heard);
-            let chord = numbers.of_key(opened(shown.open, numbers));
+            let key = opened(shown.open, Numbers(shown.values));
+            let chord = Numbers(shown.heard).of_key(key);
             let pitch = |n: usize| chord.get(n).map_or(NONE, |pitch| f64::from(*pitch));
             OF_KEY.into_iter().zip((0..6).map(pitch)).collect()
         },
+        about: |shown| {
+            let numbers = Numbers(&shown.data.values);
+            let key = opened(shown.open, numbers);
+            let chord = numbers.of_key(key);
+            [numbers.get(MODE), f64::from(key)]
+                .into_iter()
+                .chain(chord.into_iter().map(f64::from))
+                .collect()
+        },
         turn: |voices, shown| {
-            let key = opened(shown.open, Numbers(shown.heard));
+            let key = opened(shown.open, Numbers(shown.values));
             let pitches = voices.values().filter(|pitch| **pitch < NONE);
             Turned::Chord(key, pitches.map(|pitch| pitch.round() as u8).collect())
         },

@@ -78,6 +78,7 @@ pub(super) const OF_THE_SAMPLE: Own = Own {
         let view = sample(shown.data, shown.open);
         view.map_or_else(BTreeMap::new, |view| values(shown, view))
     },
+    about: |shown| vec![shown.data.values.get(&MODE).copied().unwrap_or(CLASSIC)],
     turn,
 };
 

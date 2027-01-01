@@ -991,11 +991,14 @@ impl PanelData {
         self.zones.iter().chain(&self.turns)
     }
 
-    fn sync_parameters(&mut self, p: &mut Parameters) -> bool {
+    fn sync_parameters(&mut self, p: &mut Parameters, has_own: bool) -> bool {
         let changed = p.sync(&self.values, &self.automated);
-        // Keep only extra data such as stored chords.
-        self.values
-            .retain(|&id, _| self.effect.parameter(id).is_none());
+        // Keep only extra data such as stored chords. The numbers of a window itself are compared
+        // with what the song has, which can differ from what one sees.
+        if !has_own {
+            self.values
+                .retain(|&id, _| self.effect.parameter(id).is_none());
+        }
         self.automated.clear();
         changed
     }
@@ -1043,7 +1046,7 @@ impl Panel {
             if family.is_none() {
                 p.set_framed();
             }
-            data.sync_parameters(&mut p);
+            data.sync_parameters(&mut p, family.is_some_and(|family| family.own.is_some()));
             p
         });
         cx.subscribe(&parameters, |p, _, list: &OwnList, cx| {
@@ -1398,7 +1401,10 @@ impl Panel {
         let is_over = self.data.is_tried && !data.is_tried;
         self.loading
             .take_if(|coming| is_over || coming.tables.is_none());
-        let changed = self.parameters.update(cx, |p, _| data.sync_parameters(p));
+        self.check_numbers(&data, cx);
+        let changed = self
+            .parameters
+            .update(cx, |p, _| data.sync_parameters(p, self.numbers.is_some()));
         if self.data != data || changed {
             self.sync_zones(&data, cx);
             self.data = data;
