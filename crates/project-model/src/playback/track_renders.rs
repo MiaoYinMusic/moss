@@ -540,10 +540,17 @@ impl Project {
             if joins {
                 kept.end = kept.end.max(next.end);
                 kept.clips.append(&mut next.clips);
-                if let PassageSound::Notes { rings, .. } = &mut kept.sound
-                    && let PassageSound::Notes { rings: next, .. } = next.sound
+                if let PassageSound::Notes { rings, fit, .. } = &mut kept.sound
+                    && let PassageSound::Notes {
+                        rings: next_rings,
+                        fit: next_fit,
+                        ..
+                    } = next.sound
                 {
-                    *rings |= next;
+                    *rings |= next_rings;
+                    if *fit == Fit::Pinned && matches!(next_fit, Fit::Exact | Fit::Uncut) {
+                        *fit = next_fit;
+                    }
                 }
             }
             joins
@@ -1320,15 +1327,43 @@ impl Project {
             let key = self
                 .print_key(passage, segment, origin, Older::None, with, hashes)
                 .ok()?;
-            Some((self.print_with(&key)?, key.is_marked))
+            let print = self.print_with(&key, self.pinned_notes_file(passage))?;
+            Some((print, key.is_marked))
         })
     }
 
-    /// The newest one. Its slots may be those of a copy on another track.
-    fn print_with(&self, key: &PrintKey) -> Option<&Print> {
-        let last = |effects: &[EffectHash]| effects.last().map(|(_, hash)| *hash);
-        let mut prints = self.prints_of(key.recipe);
-        prints.find(|print| last(&print.effects) == last(&key.effects))
+    /// The newest one for the pinned file, if any, or for the recipe. Its slots may be those
+    /// of a copy on another track.
+    fn print_with(&self, key: &PrintKey, pinned: Option<FileHash>) -> Option<&Print> {
+        let last = key.effects.last().map(|(_, hash)| hash);
+        let prints = self.prints_of(key.recipe);
+        let matching = prints.filter(|print| print.effects.last().map(|(_, hash)| hash) == last);
+        Self::prefer_pinned(matching, pinned)
+    }
+
+    fn pinned_notes_file(&self, passage: &Passage) -> Option<FileHash> {
+        match passage.sound {
+            PassageSound::Notes {
+                version,
+                fit: Fit::Pinned,
+                ..
+            } => self.version(version).map(|version| version.file),
+            _ => None,
+        }
+    }
+
+    fn prefer_pinned<'a>(
+        mut prints: impl Iterator<Item = &'a Print>,
+        pinned: Option<FileHash>,
+    ) -> Option<&'a Print> {
+        let newest = prints.next()?;
+        if let Some(file) = pinned {
+            let matches = |print: &Print| print.pieces.first().is_some_and(|p| p.file == file);
+            if !matches(newest) {
+                return prints.find(|print| matches(print)).or(Some(newest));
+            }
+        }
+        Some(newest)
     }
 
     /// The newest print that may have another sound only behind the end of the passage, or because
@@ -1377,11 +1412,14 @@ impl Project {
             let effects = self
                 .common_effects(passage, segment, hashed, older, logarithms, &mut hashes)
                 .ok()?;
-            self.print_with(&PrintKey {
-                recipe: self.recipe_with(passage, &effects, hashed)?,
-                effects,
-                is_marked: false,
-            })
+            self.print_with(
+                &PrintKey {
+                    recipe: self.recipe_with(passage, &effects, hashed)?,
+                    effects,
+                    is_marked: false,
+                },
+                None,
+            )
         })
     }
 
@@ -1401,7 +1439,8 @@ impl Project {
                 .common_effects(passage, segment, hashed, older, logarithms, hashes)
                 .ok()?;
             let recipe = self.recipe_with(passage, &effects, hashed)?;
-            self.prints_of(recipe).find(|print| is_here(print.file))
+            let prints = self.prints_of(recipe).filter(|print| is_here(print.file));
+            Self::prefer_pinned(prints, self.pinned_notes_file(passage))
         })
     }
 
@@ -1693,6 +1732,21 @@ impl Project {
                 if !self.is_settled(&passage, &is_online) {
                     continue;
                 }
+                // Copies share a print. Two files for the same recipe would keep replacing it.
+                let notes_file = match passage.sound {
+                    PassageSound::Notes { version, fit, .. } if fit != Fit::Pinned => self
+                        .version(version)
+                        .filter(|v| self.versions.by_recipe.get(&v.recipe.full) == Some(&version))
+                        .map(|v| v.file),
+                    _ => None,
+                };
+                let used_older_notes = |print: &Print| {
+                    print
+                        .pieces
+                        .first()
+                        .zip(notes_file)
+                        .is_some_and(|(piece, file)| piece.file != file)
+                };
                 let mut origin = Origin::new();
                 let mut hashes = EffectHashes::new(true);
                 for (index, segment) in segments.iter().enumerate() {
@@ -1723,14 +1777,17 @@ impl Project {
                     let is_mine = is_mine(segment);
                     // One that has older files in it is not exact, but nobody can make a better one.
                     let has_next = index + 1 < segments.len();
-                    let found = self.print_with(&key).is_some();
-                    let exact = if !found || has_next {
+                    let found = self.print_with(&key, self.pinned_notes_file(&passage));
+                    let exact = if found.is_none() || has_next {
                         self.exact(&passage, segment, &origin, &mut hashes)
                     } else {
                         None
                     };
-                    let is_there = found || exact.is_some();
-                    if is_mine && (!is_there || is_wanted_again(*track, &recipe)) {
+                    let current = exact.map(|(print, _)| print).or(found);
+                    let needs_new_input = current.is_some_and(used_older_notes);
+                    if is_mine
+                        && (current.is_none() || needs_new_input || is_wanted_again(*track, &recipe))
+                    {
                         if planned.insert(recipe) {
                             jobs.push(PrintJob {
                                 tempo: self.tempo.from(passage.start, passage.end),
@@ -1743,11 +1800,14 @@ impl Project {
                         }
                         break;
                     }
+                    if needs_new_input {
+                        break;
+                    }
                     // Whoever comes later in the strip waits for this one. But its owner may have
                     // an older Moss, which does not make it again for what is behind the end.
                     if has_next {
                         self.keep_input(&passage, segment, &mut origin, exact, &mut hashes);
-                        if !is_there && origin.input.is_none() {
+                        if origin.input.map_or(current.is_none(), used_older_notes) {
                             break;
                         }
                     }
@@ -1940,6 +2000,16 @@ impl Printed {
 impl NewPrint {
     pub(crate) fn birth(&self, project: &Project) -> Option<PrintBirth> {
         let passage = &self.job.passage;
+        let mut pieces = project.pieces(passage)?;
+        // A print that stood in may still contain the previous file of these notes.
+        if matches!(passage.sound, PassageSound::Notes { .. })
+            && let Some(input) = self.job.input
+        {
+            let original = project.print(input)?.pieces.first()?;
+            if pieces[0].file != original.file {
+                pieces[0] = original.clone();
+            }
+        }
         Some(PrintBirth {
             effects: self.job.key.effects.clone(),
             recipe: self.job.key.recipe,
@@ -1948,7 +2018,7 @@ impl NewPrint {
             bpm: self.bpm.get(),
             frames: self.frames,
             length: passage.end - passage.start,
-            pieces: project.pieces(passage)?,
+            pieces,
         })
     }
 }

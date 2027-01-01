@@ -3,8 +3,8 @@
 use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
-    Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
-    PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE, SlotId, Tap,
+    Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, NewVersion,
+    Passage, PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE, SlotId, Tap,
 };
 
 const ANYTHING: fn(&Device) -> bool = |_| true;
@@ -514,6 +514,221 @@ fn an_effect_of_somebody_else_behind_an_instrument_works_on_its_file() {
         }
     ));
     assert!(jobs(&band.editors[1]).is_empty());
+}
+
+fn effects_behind_notes() -> (Band, TrackId, ClipId, SlotId, NewVersion) {
+    let mut band = Band::new(3);
+    let anna = &mut band.editors[0];
+    let track = anna.synth_track("Serum");
+    let clip = anna.chords(track, BAR, BAR);
+    let project = anna.project();
+    let note_job = project.render_job(project.clip(clip).unwrap()).unwrap();
+    let version = NewVersion {
+        source: note_job.source,
+        is_cut: false,
+        slots: note_job.slots,
+        recipe: note_job.recipe,
+        file: hash(1),
+        gain: 1.0,
+        bpm: project.bpm(),
+        beat_zero: 0,
+        frames: 96_000,
+        length: note_job.length,
+    };
+    band.sync_all();
+    let comp = band.editors[1]
+        .add_slot(track, plugin("Comp", false), None, None)
+        .unwrap();
+    band.sync_all();
+    band.editors[2]
+        .add_slot(track, plugin("Tape", false), None, None)
+        .unwrap();
+    band.sync_all();
+    (band, track, clip, comp, version)
+}
+
+#[test]
+fn a_new_file_of_the_same_notes_goes_through_each_effect_owner_once() {
+    let (mut band, track, clip, _, mut version) = effects_behind_notes();
+    let first = band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    let first_job = jobs(&band.editors[1]).remove(0);
+    publish(&mut band.editors[1], &first_job, 100);
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[2], 101), 1);
+    band.sync_all();
+    assert!(band.editors.iter().all(|e| jobs(e).is_empty()));
+
+    let anna = &mut band.editors[0];
+    let target = |start| ClipTarget { clip, track, start };
+    let pinned = anna.copy_clips(&[target(0)], true).unwrap()[0];
+    anna.pin_version(pinned, Some(first)).unwrap();
+    anna.copy_clips(&[target(2 * BAR)], true).unwrap();
+    let same_file = anna.publish_version(version.clone()).unwrap();
+    assert_ne!(same_file, first);
+    band.sync_all();
+    assert!(band.editors.iter().all(|e| jobs(e).is_empty()));
+
+    version.file = hash(2);
+    let replacement = band.editors[0].publish_version(version).unwrap();
+    band.sync_all();
+    assert!(jobs(&band.editors[0]).is_empty());
+    let todo = jobs(&band.editors[1]);
+    let [job] = &todo[..] else {
+        panic!("{todo:?}");
+    };
+    assert_eq!(job.recipe, first_job.recipe);
+    assert_eq!(job.passage.clips, [clip]);
+    assert!(matches!(
+        job.passage.sound,
+        PassageSound::Notes { version, .. } if version == replacement
+    ));
+    assert!(jobs(&band.editors[2]).is_empty(), "Carla waits for Ben");
+    assert_eq!(exact(&band.editors[0], track), [101; 3]);
+
+    publish(&mut band.editors[1], job, 102);
+    band.sync_all();
+    let carla = &mut band.editors[2];
+    let todo = jobs(carla);
+    let [job] = &todo[..] else {
+        panic!("{todo:?}");
+    };
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(102));
+    publish(carla, job, 103);
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [101, 103, 103]);
+        assert!(jobs(editor).is_empty());
+    }
+
+    let anna = &mut band.editors[0];
+    anna.pin_version(pinned, None).unwrap();
+    assert_eq!(exact(anna, track), [103; 3]);
+    anna.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(anna, track), [101, 103, 103]);
+    anna.redo(crate::UndoScope::Edits).unwrap();
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [103; 3]);
+        assert!(jobs(editor).is_empty());
+    }
+}
+
+#[test]
+fn a_pinned_region_does_not_hide_an_overlapping_alias_that_follows_the_latest_version() {
+    let (mut band, track, clip, _, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    version.file = hash(2);
+    let replacement = anna.publish_version(version).unwrap();
+    let alias = anna
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    anna.pin_version(clip, Some(replacement)).unwrap();
+    band.sync_all();
+
+    let ben = &band.editors[1];
+    assert_eq!(ben.project().passages(track).len(), 1);
+    let todo = jobs(ben);
+    let [job] = todo.as_slice() else {
+        panic!("{todo:?}");
+    };
+    assert_eq!(job.passage.clips, [clip, alias]);
+}
+
+#[test]
+fn a_print_from_an_older_input_still_needs_the_replaced_notes() {
+    let (mut band, track, clip, _, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    version.file = hash(2);
+    let replacement = anna.publish_version(version).unwrap();
+    let alias = anna
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: 0,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    anna.pin_version(alias, Some(replacement)).unwrap();
+    band.sync_all();
+
+    let carla = &mut band.editors[2];
+    let job = jobs(carla).remove(0);
+    assert_eq!(job.passage.clips, [alias]);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(100));
+    publish(carla, &job, 101);
+    band.sync_all();
+
+    assert_eq!(print(&mut band.editors[1], 102), 1);
+    band.sync_all();
+    let carla = &mut band.editors[2];
+    let job = jobs(carla).remove(0);
+    assert_eq!(job.passage.clips, [clip]);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(102));
+    publish(carla, &job, 103);
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [103; 2]);
+        assert!(jobs(editor).is_empty());
+    }
+}
+
+#[test]
+fn a_later_effect_waits_if_a_compatible_print_used_the_replaced_notes_file() {
+    let (mut band, _, _, comp, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let end = 2 * BAR;
+    ben.add_points(
+        Automated::Parameter(comp, 1),
+        &[(end, 0.), (end + BEAT, 1.)],
+    )
+    .unwrap();
+    let first_job = jobs(ben).remove(0);
+    let old = ben.project().print_of_0_2_13(&first_job);
+    assert_eq!(old.key.recipe, first_job.key.recipe);
+    assert_ne!(old.key.effects, first_job.key.effects);
+    publish(ben, &old, 100);
+    band.sync_all();
+    assert_eq!(
+        jobs(&band.editors[2]).len(),
+        1,
+        "the old print can still go in"
+    );
+
+    version.file = hash(2);
+    band.editors[0].publish_version(version).unwrap();
+    band.sync_all();
+    assert!(jobs(&band.editors[2]).is_empty(), "Carla waits for Ben");
+    assert_eq!(print(&mut band.editors[1], 102), 1);
+    band.sync_all();
+    let carla = &band.editors[2];
+    let job = jobs(carla).remove(0);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(102));
 }
 
 #[test]
