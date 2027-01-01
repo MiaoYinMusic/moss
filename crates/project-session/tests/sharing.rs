@@ -24,9 +24,9 @@ use moss_project_model::{
 };
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, Effect, EqBand, EqChannels, EqType, FileState, Format, JobKind, MidiEffect,
-    MidiEvent, PersonState, Preferences, RegionSound, Session, SharingStatus, SlotStatus,
-    TrackSetup, TracksToAdd, built_in_parameters, midi_parameters, preset_knobs, presets,
+    AutomationMode, Effect, EqBand, EqChannels, EqType, FactoryDevice, FileState, Format, JobKind,
+    MidiEffect, MidiEvent, PersonState, Preferences, RegionSound, Session, SharingStatus,
+    SlotStatus, TrackSetup, TracksToAdd, built_in_parameters, midi_parameters,
 };
 use moss_sharing::Invite;
 use moss_sharing::test_relay::{Held, Relay};
@@ -426,6 +426,7 @@ fn two_people_who_load_a_preset_hear_one_of_the_two() {
     let (mut a, mut b) = together();
     let mut slots = a.every_device();
     let device = |rig: &Rig, slot| rig.project().slot(slot).unwrap().device.clone();
+    let presets = |device: &Device| FactoryDevice::of(device).unwrap().presets();
     slots.retain(|slot| presets(&device(&a, *slot)).len() > 1);
     let numbers = |rig: &Rig, slot| {
         let knobs = built_in_parameters(&device(rig, slot)).unwrap().iter();
@@ -438,7 +439,7 @@ fn two_people_who_load_a_preset_hear_one_of_the_two() {
         let usual = built_in_parameters(&device).unwrap().iter();
         let usual: Vec<_> = usual.map(|knob| (knob.id, knob.default)).collect();
         let is_plain = |index: &usize| {
-            let knobs = preset_knobs(&device, *index).unwrap();
+            let knobs = presets(&device)[*index].knobs();
             knobs.iter().all(|knob| usual.contains(knob))
         };
         (0..presets(&device).len()).find(is_plain).unwrap_or(0)

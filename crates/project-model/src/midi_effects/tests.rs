@@ -780,6 +780,166 @@ fn a_drawn_pattern_plays_its_steps() {
 }
 
 #[test]
+fn the_lines_are_where_the_player_strikes() {
+    let mut seven = Bars::default();
+    seven.set(0, TimeSignature::new(7, 8));
+    let mut both = Bars::default();
+    both.set(3 * BAR, TimeSignature::new(7, 8));
+    let end = 20 * BAR;
+    for bars in [Bars::default(), seven, both] {
+        for (rate, step) in STEPS.into_iter().enumerate() {
+            for (swing, restart) in [50, 62, 75]
+                .into_iter()
+                .flat_map(|s| (0..5).map(move |r| (s, r)))
+            {
+                let values = [(3001, rate as i32), (3004, swing), (4001, restart)];
+                let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+                chain.bars = bars.clone();
+                let played = chain.clone().plays(&[note(0, end, 60, 100)], end);
+                let struck: Vec<_> = played.iter().map(|n| n.start).collect();
+                let lines = chain.lines_from(0, struck.len() + 1).unwrap();
+                let (next, before) = lines.ticks.split_last().unwrap();
+                assert_eq!(before, struck, "{values:?} {:?}", chain.bars);
+                assert!(*next >= end);
+                assert_eq!(lines.step, step);
+                // From a line, and from between two.
+                for from in [struck[9], struck[10] - 1] {
+                    let ticks = chain.lines_from(from, 2).unwrap().ticks;
+                    assert_eq!(ticks, struck[9..11], "{values:?} from {from}");
+                }
+            }
+        }
+    }
+    assert_eq!(chain(vec![stage(Chord, &[])]).lines_from(0, 9), None);
+}
+
+#[test]
+fn the_lines_go_with_a_curve_as_the_player_does() {
+    let end = 8 * BAR;
+    for (knob, from, to) in [
+        (arp::SWING, 0., 1.),
+        (arp::SWING, 1., 0.),
+        (arp::RATE, 0.2, 0.9),
+        (arp::RATE, 0.9, 0.2),
+        (arp::RESTART, 0., 0.8),
+    ] {
+        let mut chain = chain(vec![stage(Arpeggiator, &[(3001, 3), (3004, 60)])]);
+        let curve = Curve::new(crate::Motion::Straight, [(0, from), (end, to)]).unwrap();
+        chain.stages[0].curves.push((knob, curve));
+        let played = chain.clone().plays(&[note(0, end, 60, 100)], end);
+        let struck: Vec<_> = played.iter().map(|n| n.start).collect();
+        let lines = chain.lines_from(0, struck.len()).unwrap();
+        assert_eq!(lines.ticks, struck, "{knob} from {from} to {to}");
+    }
+}
+
+/// The lights of the player know the step only within Steps.
+#[test]
+fn a_line_says_which_step_of_the_pattern_begins_there() {
+    let end = 9 * BAR;
+    for (rate, swing, restart) in [(7, 50, 0), (7, 62, 1), (5, 50, 2), (3, 75, 3), (8, 50, 4)] {
+        let values = [(3001, rate), (3004, swing), (4001, restart), (4005, 11)];
+        let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+        chain.bars.set(5 * BAR, TimeSignature::new(7, 8));
+        let score = chain
+            .clone()
+            .score(&music(vec![note(0, end, 60, 100)]), [end]);
+        let lights = MidiLights::default();
+        let (mut player, mut cursor) = (MidiPlayer::default(), 0);
+        let mut shown = Vec::new();
+        for beat in 1..=36 {
+            player.run_lit(&score, beat * Q, true, &[], Some(&lights), |_, _, _| {});
+            lights.read(&mut cursor, |light| {
+                if let MidiLightKind::Step(step) = light.kind {
+                    shown.push((light.tick, step));
+                }
+            });
+        }
+        let lines = chain.lines_from(0, shown.len()).unwrap();
+        let steps = lines.numbers.iter().map(|number| *number as usize % 11);
+        let told: Vec<_> = lines.ticks.iter().copied().zip(steps).collect();
+        assert_eq!(told, shown, "{values:?}");
+        // It does not end with the lanes, because each can have a length of its own.
+        chain.stages[0].knobs.insert(4005, 7.);
+        assert_eq!(chain.lines_from(0, shown.len()).unwrap(), lines);
+        // In the middle of a pattern it goes on counting.
+        let middle = chain.lines_from(shown[9].0, 5).unwrap();
+        assert_eq!(middle.numbers, lines.numbers[9..14], "{values:?}");
+    }
+    // With Restart at Song, a count-in comes to the first step from the end of the pattern.
+    let chain = chain(vec![stage(Arpeggiator, &[(4001, 4), (4005, 11)])]);
+    let lines = chain.lines_from(-3 * Q / 4, 4).unwrap();
+    let steps: Vec<_> = lines.numbers.iter().map(|n| n.rem_euclid(11)).collect();
+    assert_eq!(steps, [8, 9, 10, 0]);
+}
+
+#[test]
+fn a_preview_of_all_keeps_the_grid_of_a_drawn_chance_lane() {
+    // Sixteen steps of a dotted 1/8 are three bars long, and only the chances are drawn. A
+    // chain without them would begin anew in each bar.
+    let mut values = vec![(3001, 3)];
+    let chances: Vec<_> = (0..MIDI_STEPS as i32).map(|step| 40 * (step % 3)).collect();
+    values.extend(lane(StepLane::Chance, &chances));
+    let heard = chain(vec![stage(Arpeggiator, &values)]);
+    let (some, all) = with_all(&heard, &held_chord(12 * BAR), 12 * BAR);
+    let starts = |notes: &[PlayNote]| notes.iter().map(|n| n.start).collect::<Vec<_>>();
+    assert_eq!(starts(&all), heard.lines_from(0, 64).unwrap().ticks);
+    assert!((16..48).contains(&some.len()), "{}", some.len());
+    let plain = arpeggiated(&[(3001, 3)], &held_chord(12 * BAR), 12 * BAR);
+    let plain = starts(&plain);
+    assert!(starts(&some).iter().any(|start| !plain.contains(start)));
+}
+
+#[test]
+fn a_preview_of_all_has_what_chance_leaves_out() {
+    let struck: Vec<_> = (0..16)
+        .map(|i| note(i * Q, (i + 1) * Q, 50 + i as u8, 100))
+        .collect();
+    let end = 32 * Q;
+    for (effect, chance, count) in [
+        (Arpeggiator, 4004, 64),
+        (NoteRepeater, 4354, 64),
+        (Randomizer, 4384, 16),
+    ] {
+        let wide = [(3050, 7), (3052, 100), (4385, 10)];
+        let mut values = vec![(chance, 50)];
+        values.extend(wide.into_iter().filter(|_| effect == Randomizer));
+        let (some, all) = with_all(&chain(vec![stage(effect, &values)]), &struck, end);
+        assert_eq!(all.len(), count, "{effect:?}");
+        assert!(
+            (count / 4..count * 3 / 4).contains(&some.len()),
+            "{effect:?}: {}",
+            some.len()
+        );
+        values[0].1 = 100;
+        assert_eq!(all, chain(vec![stage(effect, &values)]).plays(&struck, end));
+    }
+}
+
+#[test]
+fn a_preview_ends_at_its_right_edge() {
+    let notes = [note(0, Q, 60, 100), note(BAR, 2 * BAR, 64, 100)];
+    for effect in MidiEffect::ALL {
+        let played = MidiChain::alone(effect, &BTreeMap::new()).plays(&notes, Q);
+        assert!(!played.is_empty(), "{effect:?}");
+        assert!(
+            played.iter().all(|n| n.start < Q && n.end <= Q),
+            "{effect:?}"
+        );
+    }
+}
+
+/// What a chain plays, and what it plays if Chance leaves nothing out. Every strike of the first
+/// has to be in the second.
+fn with_all(chain: &MidiChain, notes: &[PlayNote], end: Ticks) -> (Vec<PlayNote>, Vec<PlayNote>) {
+    let [some, all] = [chain.clone(), chain.clone().letting_all()].map(|c| c.plays(notes, end));
+    let strike = |n: &PlayNote| (n.start, n.key, n.velocity);
+    let strikes: Vec<_> = all.iter().map(strike).collect();
+    assert!(some.iter().all(|note| strikes.contains(&strike(note))));
+    (some, all)
+}
+
+#[test]
 fn a_caught_step_leaves_out_the_hits_that_are_over() {
     let mut values = lane(StepLane::Hits, &[4]);
     values.push((4005, 1));
@@ -1168,6 +1328,102 @@ fn the_song_key_is_that_of_the_strike() {
     assert_eq!(keys_of(&heard), [60, 60, 72]);
     // D sharp lies in E minor, and nobody has to choose Root for it.
     assert_eq!(moved(&[(4289, 1)], [63]), [Some(62)]);
+}
+
+#[test]
+fn the_scale_is_the_set_of_tones_that_pass() {
+    let scales = (0..7).map(|scale| (3021, scale));
+    let more = (1..16).map(|more| (4289, more));
+    for choice in scales.chain(more) {
+        for root in 0..12 {
+            // Own Notes begin at C whatever Root says, and Song Key where the song says.
+            let mut values = vec![choice, (3022, root), (4288, 1)];
+            values.extend(
+                (0..12).map(|tone| (4291 + tone, i32::from((tone as i32 * 5 + root) % 3 == 0))),
+            );
+            let mut chain = chain(vec![stage(Transposer, &values)]);
+            for key in ["C", "F# minor"] {
+                chain.keys.set(0, Some(crate::KeySignature::parse(key)));
+                let (from, tones) = chain.scale(0).unwrap();
+                let passes = |tone: u8| {
+                    chain.clone().plays(&[note(0, Q, tone + 60, 100)], Q)[0].key == tone + 60
+                };
+                for tone in 0..12 {
+                    let is_in = tones >> ((tone + 12 - from) % 12) & 1 != 0;
+                    assert_eq!(
+                        passes(tone),
+                        is_in || tones == 0,
+                        "{values:?} {tone} in {key}"
+                    );
+                }
+            }
+        }
+    }
+    let minor = chain(vec![stage(Transposer, &[(3021, 2), (3022, 9)])]);
+    assert_eq!(minor.scale(0), Some((9, 0b0101_1010_1101)));
+    // Own Notes are counted from C, whatever Root says.
+    let own = chain(vec![stage(Transposer, &[(4289, 2), (3022, 9)])]);
+    assert_eq!(own.scale(0), Some((0, 0b1010_1011_0101)));
+    assert_eq!(chain(vec![stage(Transposer, &[])]).scale(0), Some((0, 0)));
+    assert_eq!(chain(vec![stage(Chord, &[])]).scale(0), None);
+}
+
+#[test]
+fn touch_says_what_the_player_does() {
+    for index in 0..Velocity.presets().len() {
+        for track in [None, Some(-60.), Some(90.)] {
+            let mut knobs: BTreeMap<_, _> = Velocity.preset(index).unwrap().into_iter().collect();
+            knobs.extend(track.map(|track| (3034, track)));
+            let chain = MidiChain::alone(Velocity, &knobs);
+            for key in [0, 40, 60, 96, 127] {
+                for velocity in 1..128 {
+                    let heard = chain.clone().plays(&[note(0, Q, key, velocity)], Q)[0].velocity;
+                    assert_eq!(
+                        touch(&knobs, key, velocity),
+                        heard,
+                        "{index}, {track:?}, {key}"
+                    );
+                }
+            }
+        }
+    }
+    let above = [(3031, 90.), (4323, 60.)].into();
+    assert_eq!([59, 60].map(|key| touch(&above, key, 20)), [20, 90]);
+}
+
+#[test]
+fn an_echo_row_ends_where_the_player_ends() {
+    let presets = 0..NoteRepeater.presets().len();
+    let of = |i| NoteRepeater.preset(i).unwrap().into_iter().collect();
+    let mut rows: Vec<BTreeMap<u16, f64>> = presets.map(of).collect();
+    rows.push([(3040, 16.), (3041, 11.), (4353, 50.)].into());
+    rows.push([(3040, 16.), (3042, 0.), (4352, 40.)].into());
+    for mut knobs in rows {
+        knobs.insert(3043, 0.);
+        let chain = MidiChain::alone(NoteRepeater, &knobs).letting_all();
+        let key = knobs.get(&4357).map_or(60, |high| *high as u8);
+        for velocity in [1, 30, 64, 100, 127] {
+            let row = echo_row(&knobs, velocity);
+            let played = chain
+                .clone()
+                .plays(&[note(0, 100, key, velocity)], 64 * BAR);
+            let echoes: Vec<_> = played.iter().skip(1).map(|n| n.start).collect();
+            assert_eq!(row.at[..row.count.into()], echoes, "{knobs:?} {velocity}");
+            let repeats = knobs.get(&3040).map_or(3, |repeats| *repeats as u8);
+            assert_eq!(
+                row.end.is_none(),
+                row.count == repeats,
+                "{knobs:?} {velocity}"
+            );
+            assert!(row.at.is_sorted());
+        }
+    }
+    let row = echo_row(&[(3040, 16.), (3041, 11.), (4353, 50.)].into(), 127);
+    assert_eq!((row.count, row.end), (4, Some(EchoEnd::TooClose)));
+    assert_eq!(row.at[..5], [1280, 1920, 2240, 2400, 2480]);
+    let row = echo_row(&[(3040, 16.), (3042, 0.), (4352, 40.)].into(), 100);
+    assert_eq!((row.count, row.end), (5, Some(EchoEnd::Silent)));
+    assert_eq!(row.at[15], 16 * STEPS[4]);
 }
 
 /// The velocity behind the effect.

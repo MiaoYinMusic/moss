@@ -174,7 +174,10 @@ impl ProjectWindow {
             self.document
                 .update(cx, |w, cx| match available(w, file.file) {
                     Ok(frames) => {
-                        w.change(cx, |s| s.add_zone_from_project(target, file.file, frames));
+                        w.change(cx, |s| {
+                            s.keep_tried()?;
+                            s.add_zone_from_project(target, file.file, frames)
+                        });
                     }
                     Err(problem) => w.complain(problem.0, cx),
                 });

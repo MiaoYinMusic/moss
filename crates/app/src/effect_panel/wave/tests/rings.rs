@@ -25,7 +25,6 @@ pub(super) fn assigned(values: &[(u16, f64)], modulations: &[Modulation]) -> Pan
         values: values.iter().copied().collect(),
         wave: WaveView {
             modulations: modulations.to_vec(),
-            ..WaveView::default()
         },
         ..data()
     }
@@ -80,6 +79,34 @@ fn a_ring_shows_the_range(cx: &mut TestAppContext) {
     assert_eq!(sources.collect::<Vec<_>>(), [ENV_3, LFO_1, MACRO_1]);
     // What moves another knob is not here.
     assert_eq!(ranges(&[moves(ENV_2, 4202, 30.)]), []);
+}
+
+/// In points from the middle of the knob, in the picture of 0.2.14.
+#[gpui::test]
+fn the_arcs_of_the_synth_have_not_moved(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Osc A");
+    let middle = find(cx, "knob-4102").unwrap().center();
+    let all = [
+        moves(ENV_2, 4102, 25.),
+        moves(LFO_1, 4102, 40.),
+        moves(MACRO_1, 4102, -90.),
+    ];
+    set(&layer, assigned(&[(4102, 40.)], &all), cx);
+    let ends = rings(&layer, cx).read_with(cx, |rings, _| rings.ends());
+    let from_middle = |at: Pos| {
+        let away = at - middle;
+        [away.x, away.y].map(|way| (f32::from(way) * 100.).round() / 100.)
+    };
+    let ends: Vec<_> = ends.into_iter().map(|ends| ends.map(from_middle)).collect();
+    assert_eq!(
+        ends,
+        [
+            [[-10.44, -20.99], [14.94, -17.99]],
+            [[-25.68, -4.57], [11.8, -23.67]],
+            [[-13.17, -26.34], [-20.51, 20.01]],
+        ]
+    );
 }
 
 #[gpui::test]

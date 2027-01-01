@@ -691,6 +691,9 @@ fn run_every_example_twice_and_restore_the_song() {
             rig.export_midi_file(&[clip], &path).unwrap();
             example["path"] = json!(path);
         }
+        if action.name == "save_preset" {
+            example["replace"] = json!(true);
+        }
         example["do"] = json!(action.name);
         let request = request(json!([example]));
         for _ in 0..2 {
@@ -946,6 +949,8 @@ fn incorrect_inputs_for_each_action_leave_the_document_alone() {
             "import_audio" | "import_midi" => ("path", json!("hidden.wav")),
             "export" | "measure" => ("to", json!("1")),
             "save_template" => ("name", json!("a/b")),
+            "save_preset" => ("category", json!("Sad")),
+            "edit_preset" => ("delete", json!(true)),
             _ => panic!("add a failure for {}", action.name),
         };
         example[field] = bad;
@@ -3430,12 +3435,8 @@ fn midi_inserts_use_the_same_names_for_curves_chords_and_notes() {
         assert_eq!(answer["voice_off"], "25 st turns a voice off.");
     }
     let presets = read(&mut d, &mut rig, json!({"kind":"presets","slot":arp}));
-    assert!(
-        presets["items"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("Shuffle"))
-    );
+    let mut presets = presets["items"].as_array().unwrap().iter();
+    assert!(presets.any(|preset| preset["name"] == "Shuffle"));
     let knobs = read(&mut d, &mut rig, json!({"kind":"knobs","slot":arp}));
     let knob = |name: &str| {
         knobs["items"]

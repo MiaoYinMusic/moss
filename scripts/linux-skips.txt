@@ -875,6 +875,7 @@ ui_tests::freeze::all_tracks_that_have_changed_are_frozen_again_by_one_click
 ui_tests::freeze::curves_of_a_frozen_plug_in_are_refused_and_those_of_the_fader_are_not
 ui_tests::freeze::nothing_is_frozen_again_once_an_undo_has_brought_the_files_back
 ui_tests::freeze::the_commands_freeze_the_selected_tracks
+ui_tests::freeze::the_freeze_command_renders_the_kept_trial
 ui_tests::freeze::the_menu_of_a_frozen_stack_offers_to_unfreeze_beside_an_empty_track
 ui_tests::freeze::the_menu_of_a_track_counts_only_what_it_will_freeze
 ui_tests::freeze::the_menu_of_a_track_names_what_can_be_done
@@ -953,3 +954,6 @@ sounds::export::bounce::tests::an_m4a_file_says_its_levels_and_reaches_its_targe
 sounds::export::bounce::tests::an_m4a_file_that_ends_early_was_not_written
 sounds::export::bounce::tests::the_size_of_an_m4a_file_is_known_before
 the_same_sound_on_both_sides_is_told_once_and_notes_have_no_waveform
+a_bounce_uses_the_song_while_the_preset_is_tried
+a_tried_one_shot_is_not_started_when_playing_from_inside_its_note
+freezing_a_track_ends_its_trial

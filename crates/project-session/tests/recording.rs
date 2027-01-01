@@ -508,11 +508,11 @@ fn what_is_clicked_on_the_screen_is_not_transposed() {
         key: 60,
         velocity: 80,
     });
-    rig.play_pad(pads, 36, true).unwrap();
+    rig.play_pad(pads, 36, None).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36, 60]));
     rig.play_live(LiveEvent::NoteOff { key: 60 });
-    rig.play_pad(pads, 36, false).unwrap();
+    rig.release_pad(pads, 36);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
 }
@@ -528,13 +528,34 @@ fn a_pad_whose_instrument_is_deleted_lets_go_of_its_key() {
         .insert_instrument(drums, moss_project_session::Instrument::Drums)
         .unwrap();
     rig.select_track(Some(track));
-    rig.play_pad(pads, 36, true).unwrap();
+    rig.play_pad(pads, 36, None).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36]));
     rig.edit(|e| e.remove_slot(pads)).unwrap();
-    rig.play_pad(pads, 36, false).unwrap();
+    rig.release_pad(pads, 36);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
+}
+
+#[test]
+fn the_keyboard_comes_back_from_a_pad_whose_instrument_is_gone() {
+    let (mut rig, track) = pianist();
+    let drums = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let pads = rig
+        .insert_instrument(drums, moss_project_session::Instrument::Drums)
+        .unwrap();
+    rig.select_track(Some(track));
+    rig.play_pad(pads, 36, None).unwrap();
+    rig.edit(|e| e.remove_slot(pads)).unwrap();
+    rig.release_pad(pads, 36);
+    assert!(rig.held_keys().next().is_none());
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    assert!(peak(&rig.play_for(BEAT_TIME)) > 0.);
 }
 
 #[test]

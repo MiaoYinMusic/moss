@@ -174,7 +174,7 @@
 
 - `add_effect` 的 `effect` 可给生产企业和格式，如 `"Acme Echo (AU)"`。同名会列出选项。`set_effect` 给 `slot` 或 `slots`。
 - `add_effect` 和 `set_effect` 的结果 `knobs` 列出给定的旋钮，以及 EQ 频段换 Type 时一起改的 Q。给了 `preset` 时，还列出和默认值不同的，以及有曲线或正被拧动的。其他旋钮都在默认值。按插槽编号和旋钮名给出设定值 `fixed` 和显示文字 `text`。有自动化或正在拧动时，另给实际值 `heard`。同一旋钮只写一次。
-- 自带的乐器和效果器都有预置。[`read presets`](reading.md) 的 `good_for` 说明每个适合什么，只有 Synth 没有。还在试验的 [Wave Synth](#wave-synth) 另有自己的一套预置。`knobs` 在 `preset` 的基础上调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。预置设定所有旋钮，在 Arpeggiator 里还会换掉画好的音型，所以先载入预置，再拧单个旋钮。侧链、曲线、样本、Transposer 的 Root 和逐键和弦不变。放在只收发送的总线上时，无论哪个预置，Dry 都保持 0%，Wet 都保持 100%。
+- 自带的乐器和效果器都有[预置](#预置)。`read presets` 的 `good_for` 说明每个适合什么，只有 Synth 没有。`knobs` 在 `preset` 的基础上调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。预置设定所有旋钮，在 Arpeggiator 里还会换掉画好的音型，所以先载入预置，再拧单个旋钮。侧链、曲线、样本和 Transposer 的 Root 不变。Chord 的逐键和弦也不变，除非预置是 `Per Key`，自带和弦。放在只收发送的总线上时，Dry 保持 0%，Wet 保持 100%。只有自身 Dry 为 0% 的预置才会带来自己的 Wet。在 `knobs` 里给 `Scale` 会关掉预置里的 `More Scales`。
 - Compressor、Limiter、Gate、Gain 和 EQ 的预置适合峰值在 −6 dBFS 左右的声音。更轻或更响时，Compressor 和 Gate 的 `Threshold` 跟着移动同样的分贝数，Limiter 的 `Input Gain` 往相反方向移动，EQ 则对每个有 Range 的频段用 `set_threshold_from_sound`。Gain 没有阈值。这些预置需要 `side_chain`：Compressor 的 `Duck to Side Chain`，Gate 的 `Kick Ducks Bass`、`Kick Ducks Pads` 和 `Voice Ducks Music`，EQ 的 `Room for the Kick` 和 `Room for the Voice`。
 - 只想让一个词有回声时，在 Delay 里载入 `Vocal Throw`，把 `Input` 设为 0，再用 `write_automation` 在那个词上写 100。Delay 和 Reverb 的 `Freeze` 只保持播放中从 Off 变成 On 那一刻的声音，所以那一刻也要写成曲线。
 - `match_loudness` 听 Compressor 五秒钟的音乐，再设好 Makeup Gain，让轨道和不加它时一样响。先调好其他旋钮，从有代表性的地方开始播放，再单独发 `{"do":"match_loudness","slot":"s1"}`。`job` 返回 `makeup_db`。中途停止播放就用已经听到的部分。Makeup Gain、Auto Gain 或 Mix 有曲线时拒绝。聆听期间有人转了 Compressor 的其他旋钮、给它们画了曲线、改了侧链、旁通了它、把它移到别的轨道或打开了另一个备选时也拒绝，这时重新发一次。旋钮本来就对时，`step` 是 `null`。
@@ -203,14 +203,21 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 | `modulate` | 让 LFO 1 这样的来源 `source` 推动 Filter Cutoff 这样的目标 `target`。`amount` 是旋钮行程的 −100 到 100 百分比。`both` 就是窗口里的“双向”，表示往旋钮两边动。`via` 写第二个来源，由它把调制量开大。已经分配过的，没写的几项不变。`remove:true` 取消分配 |
 | `draw_lfo` | 给 LFO 1 到 4（`lfo`）一个现成的形状 `shape`，或者用 1 到 16 个点 `points` 画一个周期，每个点有 `time`、`level` 和 `curve`。新的点取代原来的点 |
 | `move_effect_inside` | 把乐器里七个效果中的一个放到第 1 到 7 位（`position`）。结果列出新的次序 |
-| `save_preset` | 把 `slot` 的声音用 `name` 存成预置，放进类别 `category`，用户的所有项目都能用。名称已经存在时会失败，除非写 `replace:true` |
-| `edit_preset` | 给预置 `preset` 换名称 `name`、加上或去掉星标 `starred`，或者用 `delete:true` 把它的文件移到废纸篓 |
 
+- 预置也带来调制和宏的名字，同一个操作里的 `macro_names` 在它之后生效。一个预置设几百个旋钮，所以 `add_effect` 和 `set_effect` 的结果只列出你给的那些。
 - 其他旋钮都用 `set_effect`，如 `{"Osc A Table":"Glass","Filter On":"On"}`。它的 `macro_names` 给四个宏命名，如 `{"Macro 1":"Wobble"}`。旋钮和调制在操作里仍叫 Macro 1 到 Macro 4。
-- `add_track`、`add_effect`、`replace_effect` 和 `set_effect` 的 `preset` 都接受 `{"kind":"presets","slot":"Wave Synth"}` 列出的名称。它换掉整个声音，包括调制和宏的名字。用 `set_effect` 时曲线留下，`replace_effect` 建一个没有曲线的新插槽。同一个操作里的 `knobs` 在它之后生效，`set_effect` 里的 `macro_names` 也一样。`add_effect` 和 `set_effect` 的结果只列出你给的旋钮，不列预置设置的全部旋钮。`add_track` 和 `replace_effect` 的结果不列旋钮。
-- 预置是用户自己的文件，不属于项目。`save_preset` 和 `edit_preset` 要单独发送。撤销不会收回它们，所以取代或删除之前先问用户。Moss 自带的预置只能加星标。要改就用另一个名称存储。
 - 给调制量写曲线时，`knob` 用调制的名字：`{"slot":"s1","knob":"LFO 1 to Filter Cutoff"}`。
-- 名字不存在时，会列出最接近的三个。
+
+### 预置
+
+用 `read presets` 给出插槽编号或 Reverb 这样的自带设备名称。在 `add_track`、`add_effect`、`replace_effect` 或 `set_effect` 的 `preset` 里给列表中的 `name`，也可以用用户自己存的预置。预置换掉整个声音，同一个操作里的 `knobs` 在它之后生效。用 `set_effect` 时曲线留下，`replace_effect` 建一个没有曲线的新插槽。Sampler 的预置只有旋钮，没有采样，插槽里的区域也不变。名称拼错时，Moss 给出最接近的三个。
+
+| 操作 | 作用 |
+| --- | --- |
+| `save_preset` | 将 `slot` 的声音以 `name` 存为该设备的预置。名称已经存在时会失败，除非写 `replace:true`。乐器的预置分类别时必须给 `category`。效果器不接受类别，自带预置有类别也一样。可以用 `good_for` 简单说明用途 |
+| `edit_preset` | 给出 `preset` 和设备名称 `device`，例如 Reverb。可以换 `name`、改 `starred`，或用 `delete:true` 把文件移到废纸篓 |
+
+`save_preset` 和 `edit_preset` 要单独发送。预置文件存在本机配置里，撤销不会改动这些文件。用 `replace:true` 取代文件或移到废纸篓前，先问用户。自带预置可以加星标，也可以换个名称存成自己的预置。
 
 ### 别人的插件
 

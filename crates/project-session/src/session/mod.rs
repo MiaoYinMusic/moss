@@ -382,6 +382,7 @@ impl Session {
                 thawing: Default::default(),
                 transport: Transport::default(),
                 audition: None,
+                tried: None,
                 audition_tracks: Default::default(),
                 private: Vec::new(),
                 mix: Mix {
@@ -636,6 +637,9 @@ impl Session {
     fn shut_down(&mut self, tell_unsaved: bool) -> Result<Option<String>, SessionError> {
         if std::mem::replace(&mut self.is_closed, true) {
             return Ok(None);
+        }
+        if let Err(error) = self.keep_tried() {
+            self.core.notice(error.to_string());
         }
         // Nobody is heard any more while the rest takes its time. The recording also ends the music.
         self.stop_file();
@@ -1900,6 +1904,8 @@ impl Session {
             }
             add(&mut dirty, &core.editor.take_dirty());
         }
+        self.refresh_tried(!dirty.is_empty());
+        let core = &mut self.core;
         add(&mut self.unseen, &dirty);
         let before = std::mem::take(&mut self.unseen);
         let playhead = core.engine.playhead() as Ticks;
@@ -1920,8 +1926,10 @@ impl Session {
         let news = self.sounds.tick(core, &around);
         self.recording.write_down(core, &mut self.sounds);
         self.turn_waiting_parameters();
+        self.unseen = self.core.editor.take_dirty();
+        // A freeze can take effect while sounds ticks.
+        self.refresh_tried(!self.unseen.is_empty());
         let core = &mut self.core;
-        self.unseen = core.editor.take_dirty();
         add(&mut dirty, &self.unseen);
 
         let is_shared = self.sharing.is_shared();
@@ -2007,12 +2015,17 @@ impl Session {
             self.planner.forget(dirty, &news.files, &news.tracks);
             self.unplanned = Default::default();
         }
-        let project = self.recording.project_for_playback(&self.core.editor);
-        let held = (!is_held && !self.held_gains.is_empty())
-            .then(|| project.with_clip_gains(&self.held_gains));
-        let project = held.as_ref().unwrap_or(project);
-        let (mix, overlay) = (&self.core.mix, self.overlay.as_ref());
-        let plan = (self.planner).plan(project, &self.sounds, mix, overlay, is_held);
+        let plan = {
+            let project = self.recording.project_for_playback(&self.core.editor);
+            let project = self.playback_project(std::borrow::Cow::Borrowed(project), !is_held);
+            self.planner.plan(
+                &project,
+                &self.sounds,
+                &self.core.mix,
+                self.overlay.as_ref(),
+                is_held,
+            )
+        };
         self.core.engine.set_plan(plan);
         self.update_needs();
         self.core.mix.is_new = false;
@@ -2021,6 +2034,16 @@ impl Session {
     pub(crate) fn update_needs(&mut self) {
         let playhead = self.core.engine.playhead() as Ticks;
         self.needs = (self.planner.needs(playhead), playhead);
+    }
+
+    pub(crate) fn tried_changed(&mut self, slot: SlotId, track: TrackId) {
+        self.sounds.look_at_slots();
+        self.core.mix.is_new = true;
+        self.core.changed.slots.insert(slot);
+        let tracks = &mut self.unplanned.1.tracks;
+        if !tracks.contains(&track) {
+            tracks.push(track);
+        }
     }
 
     /// Plays on for at least this long, in blocks of 256 frames, and returns what is

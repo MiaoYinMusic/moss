@@ -182,11 +182,46 @@ impl MidiChain {
         (self.tempo.bpm_at(place as f64).get() * GATHER).round() as Ticks
     }
 
-    /// The line behind the one at `line`.
-    pub(super) fn line_after(&self, i: usize, line: Ticks) -> Ticks {
-        let lines = self.lines(i, line, line);
-        lines.after(lines.before(line).1).0
+    /// The first line from `at` on, and its number. Where a curve moves the lines, it looks again
+    /// at each place that it comes to, as [`MidiPlayer::step`] does.
+    pub(super) fn line_from(&self, i: usize, mut at: Ticks) -> (Ticks, i64) {
+        loop {
+            let lines = self.lines(i, at, at);
+            let (line, number) = lines.before(at);
+            if line == at {
+                return (at, number);
+            }
+            at = lines.after(number).0;
+        }
     }
+
+    /// The lines on which its first effect strikes, from the last one at or before `from` on.
+    /// `None` if that is no arpeggiator. With Restart at Chord these are the lines that a chord
+    /// waits for. Catch can strike a little behind a line.
+    pub fn lines_from(&self, from: Ticks, count: usize) -> Option<MidiLines> {
+        let stage = self.stages.first().filter(|stage| stage.is_arp())?;
+        let first = self.lines(0, from, from).before(from);
+        let after = |line: &(Ticks, i64)| Some(self.line_from(0, line.0 + 1));
+        let lines = std::iter::successors(Some(first), after).take(count);
+        let (ticks, numbers) = lines.unzip();
+        Some(MidiLines {
+            ticks,
+            numbers,
+            step: STEPS[stage.value(arp::RATE, from) as usize],
+        })
+    }
+}
+
+/// Where the steps of an arpeggiator begin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MidiLines {
+    pub ticks: Vec<Ticks>,
+    /// How many steps each of them is behind the place where the pattern begins anew, below 0 in
+    /// front of the song. The step of a lane is the `rem_euclid` of this number by its length.
+    /// With Restart at Chord the player counts from the chord instead.
+    pub numbers: Vec<i64>,
+    /// How long a step is without Swing.
+    pub step: Ticks,
 }
 
 impl MidiScore {
@@ -297,7 +332,7 @@ impl MidiPlayer {
         let luck = s.luck(arp::SEED, at);
         let chance = s.lane(StepLane::Chance, step, at) * i64::from(p(arp::CHANCE));
         let number_of_chance = StepLane::Chance.first();
-        if below(luck.draw(line, 0, number_of_chance, 0), 10_000) >= chance {
+        if !s.lets_all && below(luck.draw(line, 0, number_of_chance, 0), 10_000) >= chance {
             return shown;
         }
 

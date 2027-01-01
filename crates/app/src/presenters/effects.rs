@@ -1,19 +1,103 @@
 //! Brings the panels of Moss's own effects and the session together.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
 use gpui::{App, AppContext, Entity};
-use moss_project_model::{Automated, SAMPLE_RATE, SlotId};
-use moss_project_session::instrument_presets::Sound;
-use moss_project_session::wave_synth::{
-    LFO_POINTS, assign, draw_lfo, is_drawn, modulations, move_inside, reassign, unassign,
+use moss_effects::Loudness;
+use moss_project_model::{
+    Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
 };
-use moss_project_session::{Changed, Session, SessionError, preset_there};
+use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
+use moss_project_session::wave_synth::{
+    LFO_POINTS, assign, draw_lfo, is_drawn, modulations_of, move_inside, reassign, unassign,
+};
+use moss_project_session::{
+    Changed, Effect, EffectSlice, Instrument, Session, SessionError, drums, sampler,
+};
 
-use crate::effect_panel::{Face, PanelData, PanelEvent, Panels, WaveView, ZoneView};
+use crate::effect_panel::{
+    Ask, Face, News, PanelData, PanelEvent, Panels, Song, WaveView, ZoneView, shows_settings,
+};
 
 /// How much of the sound a spectrum is made of.
 const FRAMES: usize = 4096;
+/// As many as an effect keeps.
+const SLICES: usize = 1023;
+
+/// What the window of this slot can ask.
+struct Asked<'a> {
+    session: &'a Session,
+    slot: SlotId,
+}
+
+impl Ask for Asked<'_> {
+    fn output(&self, into: &mut [f32]) -> usize {
+        self.session.effect_output(self.slot, into)
+    }
+
+    fn input(&self, into: &mut [f32]) -> usize {
+        self.session.effect_input(self.slot, into)
+    }
+
+    fn pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
+        self.session.effect_output_pair(self.slot, left, right)
+    }
+
+    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        let mut slices = vec![EffectSlice::default(); SLICES];
+        let mut ask = |seen| self.session.effect_history(self.slot, seen, &mut slices);
+        let mut count = ask(*seen);
+        // The device was made anew, and counts from 0 again.
+        if count < *seen {
+            *seen = 0;
+            count = ask(0);
+        }
+        slices.truncate((count - *seen) as usize);
+        *seen = count;
+        let tempo = self.session.project().tempo();
+        let quarters = |at: i64| tempo.tick_at(at as f64) / TICKS_PER_QUARTER as f64;
+        let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);
+        slices.into_iter().map(placed).collect()
+    }
+
+    fn bands(&self) -> Option<[(f32, f32); 8]> {
+        self.session.eq_bands(self.slot)
+    }
+
+    fn loudness(&self) -> Option<Loudness> {
+        self.session.effect_loudness(self.slot)
+    }
+
+    fn latency(&self) -> u32 {
+        self.session.slot_state(self.slot).latency
+    }
+
+    fn bars(&self) -> &Bars {
+        self.session.project().bars()
+    }
+
+    fn drums(&self) -> Option<drums::View> {
+        self.session.drums_shown(self.slot)
+    }
+
+    fn sampler(&self) -> Option<sampler::View> {
+        self.session.sampler_shown(self.slot)
+    }
+
+    fn chain(&self) -> Option<MidiChain> {
+        self.session.midi_chain_of(self.slot)
+    }
+
+    fn lights(&self) -> Option<&MidiLights> {
+        let slot = self.session.project().slot(self.slot)?;
+        self.session.midi_lights(slot.track)
+    }
+
+    fn place(&self) -> Option<usize> {
+        self.session.project().midi_place(self.slot)
+    }
+}
 
 pub struct Effects {
     pub panels: Entity<Panels>,
@@ -31,7 +115,13 @@ impl Effects {
     /// Opens the panel of an effect, or brings it to the front.
     pub fn open(&self, session: &Session, slot: SlotId, cx: &mut App) {
         if let Some(data) = panel(session, slot) {
-            self.panels.update(cx, |panels, cx| panels.open(data, cx));
+            self.panels.update(cx, |panels, cx| {
+                panels.open(data, cx);
+                // Its first picture already shows what is heard.
+                tell(session, slot, song(session), |news| {
+                    panels.hear(slot.raw(), news, cx);
+                });
+            });
         }
     }
 
@@ -51,7 +141,11 @@ impl Effects {
                 .update(cx, |p, cx| p.held_keys(session.held_keys(), cx));
         }
         let slots = self.slots(cx);
-        let is_same = changed.project.is_empty() && changed.files.is_empty() && !changed.tracks;
+        // A preset that somebody tries changes only the slot.
+        let is_same = changed.project.is_empty()
+            && changed.files.is_empty()
+            && !changed.tracks
+            && !slots.iter().any(|slot| changed.slots.contains(slot));
         if slots.is_empty() || is_same {
             return;
         }
@@ -61,37 +155,113 @@ impl Effects {
             .update(cx, |panels, cx| panels.set_data(data, cx));
     }
 
+    /// The song has the preset that somebody has chosen in this slot, or has refused it.
+    pub fn answered(&self, data: Option<PanelData>, cx: &mut App) {
+        if let Some(data) = data {
+            (self.panels).update(cx, |panels, cx| panels.answered(data, cx));
+        }
+    }
+
     /// Several times a second: what moves by itself.
     pub fn frame(&mut self, session: &Session, cx: &mut App) {
+        let song = song(session);
         for slot in self.slots(cx) {
-            let values = values(session, slot);
-            let meters = session.effect_meters(slot).unwrap_or_default();
-            let frames = session.effect_output(slot, &mut self.sound);
-            let sound = &self.sound[..frames];
+            let Some(face) = session
+                .project()
+                .slot(slot)
+                .and_then(|s| Face::of(&s.device))
+            else {
+                continue;
+            };
+            let values = panel_values(session, slot, face);
             self.panels.update(cx, |panels, cx| {
                 panels.set_values(slot.raw(), &values, cx);
-                let tempo = session.project().tempo().bpm_at(session.playhead());
-                panels.set_tempo(slot.raw(), tempo.get(), cx);
-                panels.set_meters(slot.raw(), meters, cx);
-                if frames == FRAMES {
-                    panels.set_sound(slot.raw(), sound, SAMPLE_RATE, cx);
+                panels.set_tempo(slot.raw(), song.bpm, cx);
+                if face == Face::Fx(Effect::Eq)
+                    && !shows_settings(face)
+                    && session.effect_output(slot, &mut self.sound) == FRAMES
+                {
+                    panels.set_sound(slot.raw(), &self.sound, SAMPLE_RATE, cx);
                 }
             });
         }
+        let listening = self.panels.update(cx, |panels, cx| panels.listening(cx));
+        for raw in listening {
+            tell(session, SlotId::from_raw(raw), song, |news| {
+                self.panels
+                    .update(cx, |panels, cx| panels.hear(raw, news, cx));
+            });
+        }
         self.panels.update(cx, |panels, cx| {
+            panels.set_meters(
+                |slot| {
+                    session
+                        .effect_meters(SlotId::from_raw(slot))
+                        .unwrap_or_default()
+                },
+                cx,
+            );
             panels.set_waves(|slot| session.instrument_shown(SlotId::from_raw(slot)), cx);
         });
     }
 
     /// What somebody does in a panel.
     pub fn event(session: &mut Session, event: &PanelEvent) -> Result<(), SessionError> {
+        match event {
+            PanelEvent::Turn { .. }
+            | PanelEvent::Reset { .. }
+            | PanelEvent::DrawLfo { .. }
+            | PanelEvent::Draw { .. }
+            | PanelEvent::Assign { .. }
+            | PanelEvent::Unassign { .. }
+            | PanelEvent::Reassign { .. }
+            | PanelEvent::MoveEffect { .. }
+            | PanelEvent::NameMacro { .. }
+            | PanelEvent::NamePreset { .. }
+            | PanelEvent::SavePreset { .. }
+            | PanelEvent::LoadPreset { .. }
+            | PanelEvent::Preset(..)
+            | PanelEvent::Chord(..)
+            | PanelEvent::Zone(..)
+            | PanelEvent::Slice(..)
+            | PanelEvent::Remove(..)
+            | PanelEvent::Map(..) => session.keep_tried()?,
+            PanelEvent::TryPreset { .. }
+            | PanelEvent::Complain(..)
+            | PanelEvent::KeepTried { .. }
+            | PanelEvent::Play(..)
+            | PanelEvent::Release(..)
+            | PanelEvent::Preview(..)
+            | PanelEvent::StopSample(..)
+            | PanelEvent::DropSamples(..)
+            | PanelEvent::DropFile(..)
+            | PanelEvent::LetGo { .. }
+            | PanelEvent::Undraw
+            | PanelEvent::Bypass { .. }
+            | PanelEvent::RestartLoudness { .. }
+            | PanelEvent::SideChain { .. }
+            | PanelEvent::OpenMenu { .. }
+            | PanelEvent::Close { .. } => {}
+        }
         match *event {
             PanelEvent::Chord(slot, key, ref notes) => {
                 session.set_midi_chord(SlotId::from_raw(slot), key, notes)
             }
+            PanelEvent::Draw {
+                ref steps,
+                finished,
+            } => session.draw_midi_steps(steps.clone(), finished),
+            PanelEvent::Undraw => {
+                session.cancel_midi_steps();
+                Ok(())
+            }
             PanelEvent::Preset(slot, i) => session.load_preset(SlotId::from_raw(slot), i),
-            PanelEvent::Play(slot, key, down) => {
-                session.play_pad(SlotId::from_raw(slot), key, down)
+            PanelEvent::Play(slot, key, velocity) => {
+                session.play_pad(SlotId::from_raw(slot), key, velocity)
+            }
+            PanelEvent::Release(slot, key) => {
+                session.release_pad(SlotId::from_raw(slot), key);
+                Ok(())
             }
             PanelEvent::Preview(id, down) => {
                 session.preview_zone(id, down);
@@ -179,8 +349,14 @@ impl Effects {
                 PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)
                 }
-                PanelEvent::PutSound { slot, sound } => {
-                    session.put_instrument_sound(SlotId::from_raw(*slot), sound)
+                PanelEvent::TryPreset { slot, preset } => {
+                    session.try_preset(SlotId::from_raw(*slot), preset.as_deref())
+                }
+                PanelEvent::KeepTried { slot } => {
+                    if session.slot_tried() == Some(SlotId::from_raw(*slot)) {
+                        session.keep_tried()?;
+                    }
+                    Ok(())
                 }
                 PanelEvent::SavePreset {
                     slot,
@@ -190,15 +366,19 @@ impl Effects {
                 } => {
                     let slot = SlotId::from_raw(*slot);
                     session
-                        .save_instrument_preset(slot, name, category, *replace)
+                        .save_instrument_preset(slot, name, category, None, *replace)
                         .map(drop)
                 }
                 PanelEvent::NamePreset { slot, name } => {
                     let slot = SlotId::from_raw(*slot);
                     Ok(session.edit(|e| e.name_preset(slot, name)).map(drop)?)
                 }
-                PanelEvent::LetGo { slot, knob } => {
-                    session.cancel_hold(Automated::Knob(SlotId::from_raw(*slot), *knob));
+                PanelEvent::LetGo { slot, knobs } => {
+                    session.drop_hold(SlotId::from_raw(*slot), knobs);
+                    Ok(())
+                }
+                PanelEvent::RestartLoudness { slot } => {
+                    session.restart_effect_loudness(SlotId::from_raw(*slot));
                     Ok(())
                 }
                 PanelEvent::Bypass { slot, bypassed } => {
@@ -210,21 +390,36 @@ impl Effects {
     }
 }
 
+pub fn song(session: &Session) -> Song {
+    let playhead = session.playhead();
+    Song {
+        beat: playhead / TICKS_PER_QUARTER as f64,
+        bpm: session.project().tempo().bpm_at(playhead).get(),
+        rate: SAMPLE_RATE,
+        is_playing: session.transport().playing,
+    }
+}
+
+/// What the window of this slot gets now.
+pub fn tell(session: &Session, slot: SlotId, song: Song, hear: impl FnOnce(&News)) {
+    hear(&News {
+        heard: &values(session, slot, Session::knob),
+        meters: session.effect_meters(slot).unwrap_or_default(),
+        song,
+        now: Instant::now(),
+        ask: &Asked { session, slot },
+    });
+}
+
 /// `None` if it is none of Moss's own effects, or has been removed, or its track is frozen.
-fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
+pub fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
     let found = session.project().slot(slot)?;
     if session.editor().is_frozen(found.track) {
         return None;
     }
-    let effect = session
-        .effect(slot)
-        .map(Face::Fx)
-        .or_else(|| session.midi_effect(slot).map(Face::Midi))
-        .or_else(|| session.instrument(slot).map(Face::Instrument))?;
-    let is_sampler = matches!(
-        effect,
-        Face::Instrument(moss_project_session::Instrument::Sampler)
-    );
+    let heard = session.slot_heard(slot)?;
+    let effect = Face::of(&found.device)?;
+    let is_sampler = effect == Face::Instrument(Instrument::Sampler);
     let tempos = if is_sampler {
         moss_project_session::recorded_tempos(session.project())
     } else {
@@ -270,34 +465,43 @@ fn panel(session: &Session, slot: SlotId) -> Option<PanelData> {
             .and_then(|id| project.track(id))
             .map(|t| t.name.clone()),
         bypassed: found.bypassed,
-        preset: preset_there(project, found),
-        values: values(session, slot),
+        values: panel_values(session, slot, effect),
         automated,
+        sound: Sound::of(project, heard),
+        is_tried: session.slot_tried() == Some(slot),
+        fitted: InstrumentPreset::fitted(project, heard),
         wave: WaveView {
-            sound: Sound::of(found),
-            modulations: modulations(project, slot),
+            modulations: modulations_of(project, heard),
         },
     })
 }
 
-/// Where the knobs are heard now.
 fn parameters(session: &Session, slot: SlotId) -> &'static [moss_project_session::Parameter] {
     session
-        .effect(slot)
-        .map(|e| e.parameters())
-        .or_else(|| {
-            session
-                .midi_effect(slot)
-                .map(moss_project_session::midi_parameters)
-        })
-        .or_else(|| session.instrument(slot).map(|i| i.parameters()))
-        .unwrap_or_default()
+        .project()
+        .slot(slot)
+        .and_then(|slot| Face::of(&slot.device))
+        .map_or(&[], Face::parameters)
 }
-fn values(session: &Session, slot: SlotId) -> BTreeMap<u16, f64> {
-    let parameters = parameters(session, slot);
-    let values = parameters.iter();
-    let values = values.filter_map(|it| Some((it.id, session.knob(slot, it.id)?)));
-    let mut values: BTreeMap<_, _> = values.collect();
+
+fn panel_values(session: &Session, slot: SlotId, face: Face) -> BTreeMap<u16, f64> {
+    let read = if shows_settings(face) {
+        Session::setting
+    } else {
+        Session::knob
+    };
+    values(session, slot, read)
+}
+
+fn values(
+    session: &Session,
+    slot: SlotId,
+    read: fn(&Session, SlotId, u16) -> Option<f64>,
+) -> BTreeMap<u16, f64> {
+    let mut values: BTreeMap<_, _> = parameters(session, slot)
+        .iter()
+        .filter_map(|it| Some((it.id, read(session, slot, it.id)?)))
+        .collect();
     values.extend(session.midi_fields(slot));
     values
 }

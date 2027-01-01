@@ -64,7 +64,7 @@ use crate::mixer::channel_strip::StripEvent;
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::presenters::audio::Audio;
-use crate::presenters::effects::Effects;
+use crate::presenters::effects::{self, Effects};
 use crate::presenters::library::Library;
 use crate::presenters::mixing::Mixing;
 use crate::presenters::notes::Notes;
@@ -883,7 +883,20 @@ impl ProjectWindow {
                 let popup = Popup::Knob(of);
                 self.open_menu(&OpenMenu { popup, at }, window, cx);
             }
-            // Nothing in the project changes before the button is released.
+            PanelEvent::SavePreset { slot, .. } => {
+                let result = self.document.update(cx, |w, cx| {
+                    w.attempt(cx, |session| Effects::event(session, event))
+                });
+                let result = result.map_err(|error| error.to_string());
+                (self.effects.panels).update(cx, |panels, cx| {
+                    panels.saved(slot, result, window, cx);
+                });
+                crate::effect_panel::refresh_presets(cx);
+            }
+            PanelEvent::Complain(ref why) => {
+                self.document.update(cx, |w, cx| w.complain(why, cx));
+            }
+            // A held value is local. If it keeps a trial, the next tick reports that edit.
             PanelEvent::Turn {
                 finished: false, ..
             } => self.document.update(cx, |w, cx| {
@@ -894,6 +907,15 @@ impl ProjectWindow {
             _ => self.document.update(cx, |w, cx| {
                 w.change(cx, |session| Effects::event(session, event));
             }),
+        }
+        if let PanelEvent::LoadPreset { slot, .. }
+        | PanelEvent::TryPreset { slot, .. }
+        | PanelEvent::SavePreset { slot, .. }
+        | PanelEvent::NamePreset { slot, .. } = *event
+        {
+            let session = self.document.read(cx).session();
+            let data = effects::panel(session, SlotId::from_raw(slot));
+            self.effects.answered(data, cx);
         }
     }
 
@@ -1369,7 +1391,10 @@ impl ProjectWindow {
             && files::samples(files.paths())
         {
             self.document.update(cx, |w, cx| {
-                w.change(cx, |s| s.add_zones_from_files(target, files.paths()));
+                w.change(cx, |s| {
+                    s.keep_tried()?;
+                    s.add_zones_from_files(target, files.paths())
+                });
             });
             return;
         }
@@ -1396,6 +1421,10 @@ impl ProjectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What somebody hears goes into the file. A command of the menu bar is no click outside.
+        if self.document.read(cx).session().slot_tried().is_some() {
+            (self.document).update(cx, |w, cx| w.change(cx, Session::keep_tried));
+        }
         cx.subscribe_in(
             &dialog,
             window,
@@ -1794,11 +1823,18 @@ impl ProjectWindow {
         }
     }
 
-    /// The keys of an open page of a Wave Synth.
+    /// The keys of an open preset browser or Wave Synth page.
     fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut around = window.context_stack().into_iter();
         let is_typing = around.any(|it| it.contains("TextField"));
-        (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
+        let key = &event.keystroke;
+        // Tab is the pedal of Musical Typing.
+        let is_pedal = key.key == "tab"
+            && !key.modifiers.modified()
+            && !is_typing
+            && (self.typing.as_ref()).is_some_and(|typing| typing.read(cx).is_visible());
+        !is_pedal
+            && (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
     }
 
     /// A command that comes while a menu is open is from the menu bar. As everywhere
@@ -2100,6 +2136,8 @@ impl Render for ProjectWindow {
         if self.document.read(cx).is_closed() {
             return div().size_full().bg(theme::window());
         }
+        let has_popup = self.open_popup.is_some();
+        (self.effects.panels).update(cx, |panels, _| panels.has_popup = has_popup);
         if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
             cx.on_next_frame(window, Self::next_frame);
         }
@@ -2181,8 +2219,10 @@ impl Render for ProjectWindow {
             .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false if is_empty_song => "Daw FirstTrack",
-                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw WaveSynth PanelKeys",
-                false if self.effects.panels.read(cx).has_wave_in_hand() => "Daw WaveSynth",
+                false if self.effects.panels.read(cx).takes_keys(cx) => {
+                    "Daw PresetBrowser PanelKeys"
+                }
+                false if self.effects.panels.read(cx).has_preset_browser(cx) => "Daw PresetBrowser",
                 false => "Daw",
             })
             .track_focus(&self.focus)

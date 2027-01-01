@@ -2,7 +2,7 @@
 
 use super::*;
 use std::{cell::RefCell, rc::Rc};
-use widgets::{glide, mix};
+use widgets::{glide, light_at, mix};
 
 /// Of a row of buttons, for the picture that is drawn now.
 pub(in crate::effect_panel) struct Light {
@@ -47,7 +47,7 @@ impl Light {
     /// Where the light was drawn last.
     #[cfg(test)]
     pub fn at(&self) -> Rect {
-        light(&self.places.borrow(), &self.parts).unwrap().0
+        light_at(&self.places.borrow(), &self.parts).unwrap().0
     }
 
     /// The faces of all of them and the light. The words come above.
@@ -62,27 +62,10 @@ impl Light {
                 let part = if fades { *part } else { 0. };
                 face(*b, mix(theme::control(), theme::accent_soft(), part).into());
             }
-            if let Some((light, part)) = light(&places, &parts).filter(|_| !fades) {
+            if let Some((light, part)) = light_at(&places, &parts).filter(|_| !fades) {
                 face(light, theme::accent_soft().opacity(part));
             }
         };
         canvas(|_, _, _| (), paint).absolute().inset_0()
     }
-}
-
-/// Where the light is, and how bright. All parts have the same spring, so between two of them it
-/// goes straight from one to the other, and it can turn round to a third one. If none of them is
-/// open any more, it goes out where it is.
-fn light(places: &[Rect], parts: &[f32]) -> Option<(Rect, f32)> {
-    let all: f32 = parts.iter().sum();
-    let mean = |of: fn(&Rect) -> Pixels| {
-        let sum = places.iter().zip(parts).map(|(b, part)| of(b) * *part);
-        sum.fold(px(0.), |all, one| all + one) / all
-    };
-    (all > 0.01).then(|| {
-        let (left, right) = (mean(Rect::left), mean(Rect::right));
-        let (top, bottom) = (mean(Rect::top), mean(Rect::bottom));
-        let place = Rect::from_corners(point(left, top), point(right, bottom));
-        (place, all.min(1.))
-    })
 }

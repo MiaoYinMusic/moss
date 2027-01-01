@@ -16,11 +16,10 @@ pub(super) struct Selection {
     pub(super) input: Option<u8>,
     zone: Option<ZoneId>,
     learn: Option<ZoneId>,
-    pub(super) playing: Option<u8>,
     menu: bool,
     menu_keys: widgets::MenuKeys,
     trim: Option<Trim>,
-    held: Option<ZoneId>,
+    pub(super) held: Option<ZoneId>,
     wave: waveform::Wave,
 }
 
@@ -67,8 +66,8 @@ impl Menus for Panel {
         presets
             .map(|(index, preset)| {
                 MenuLine::new(
-                    preset.name,
-                    preset_name(preset.name),
+                    &preset.name,
+                    preset_name(&preset.name),
                     false,
                     move |p: &mut Self, _, cx| {
                         p.choose_preset(index, cx);
@@ -97,20 +96,28 @@ impl Panel {
         cx.notify();
     }
 
+    /// The name on the button of the presets, and whether somebody has changed the sound since.
+    pub(super) fn preset_chosen(&self, cx: &App) -> (String, bool) {
+        let (all, now) = (self.preset_list(cx), &self.data.sound);
+        // Until the files are read, only ours are known.
+        let ours = self.data.effect.presets().iter();
+        let ours = ours.filter(|_| all.is_empty());
+        let all: Vec<_> = all.iter().map(|it| &it.preset).chain(ours).collect();
+        match preset_there(&all, now) {
+            Some((at, is_edited)) => (presets::name_and_use(all[at]).0.to_owned(), is_edited),
+            None if now.name.is_empty() => (t!("Presets").to_owned(), false),
+            None => (now.name.clone(), false),
+        }
+    }
+
     pub(super) fn preset_button(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let presets = self.data.effect.presets();
-        if presets.is_empty() {
+        if self.is_wave() {
             return None;
         }
 
-        let chosen = self.data.preset.and_then(|(index, edited)| {
-            presets
-                .get(index)
-                .map(|preset| (preset_name(preset.name), edited))
-        });
-        let (name, edited) = chosen.unwrap_or((t!("Presets"), false));
+        let (name, edited) = self.preset_chosen(cx);
         let edited = edited.then(|| t!("(Edited)"));
-        let label = edited.map_or_else(|| name.to_owned(), |edited| format!("{name} {edited}"));
+        let label = edited.map_or_else(|| name.clone(), |edited| format!("{name} {edited}"));
         let text = centered()
             .min_w_0()
             .gap(px(5.))
@@ -142,11 +149,11 @@ impl Panel {
         )
     }
     pub(super) fn preset_menu(&self, cx: &Context<Self>) -> Option<gpui::Stateful<Div>> {
-        let presets = self.data.effect.presets();
-        if presets.is_empty() || !self.selection.menu {
+        if !self.selection.menu {
             return None;
         }
 
+        let presets = self.data.effect.presets();
         let panel = dimensions(self.data.effect);
         let room = f32::from(panel.height) - 38.;
         Some(
@@ -168,9 +175,10 @@ impl Panel {
             .p(px(4.))
             .occlude()
             .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
-            .children(presets.into_iter().enumerate().map(|(i, preset)| {
-                let name = preset_name(preset.name);
-                let good_for = preset.good_for.map(|text| widgets::words::text("", text));
+            .children(presets.iter().enumerate().map(|(i, preset)| {
+                let name = preset_name(&preset.name);
+                let good_for = Some(preset.good_for()).filter(|text| !text.is_empty());
+                let good_for = good_for.map(|text| widgets::words::text("", text));
                 let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
@@ -246,12 +254,12 @@ impl Panel {
                         MouseButton::Left,
                         cx.listener(move |p, _, _, cx| {
                             if p.selection.pad != i
-                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish())
+                                && let Some(edit) = p.parameters.update(cx, |p, _| p.finish(true))
                             {
                                 cx.emit(PanelEvent::edit(p.data.slot, edit));
                             }
                             p.selection.pad = i;
-                            p.play(key, cx);
+                            p.strike(key, None, cx);
                         }),
                     );
                     body = body.child(
@@ -275,11 +283,6 @@ impl Panel {
             Instrument::Sampler => self.sampler(body, cx),
             Instrument::WaveSynth => self.wave_page(cx),
         }
-    }
-    fn play(&mut self, key: u8, cx: &mut Context<Self>) {
-        self.selection.playing = Some(key);
-        cx.emit(PanelEvent::Play(self.data.slot, key, true));
-        cx.notify();
     }
     pub(super) fn learn_key(&mut self, key: u8, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.selection.learn.take() else {
@@ -634,11 +637,7 @@ impl Panel {
     }
 
     pub(super) fn sample_tracker(&self, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
-        if self.selection.held.is_none()
-            && self.selection.playing.is_none()
-            && self.selection.trim.is_none()
-            && !self.slice_dragging()
-        {
+        if self.selection.trim.is_none() && !self.slice_dragging() {
             return None;
         }
         let view = cx.weak_entity();
@@ -654,12 +653,6 @@ impl Panel {
                     }
                 } else {
                     p.release_slice(cx);
-                    if let Some(id) = p.selection.held.take() {
-                        cx.emit(PanelEvent::Preview(id, false));
-                    }
-                    if let Some(key) = p.selection.playing.take() {
-                        cx.emit(PanelEvent::Play(p.data.slot, key, false));
-                    }
                     if let Some(t) = p.selection.trim.take()
                         && t.preview != t.initial
                     {

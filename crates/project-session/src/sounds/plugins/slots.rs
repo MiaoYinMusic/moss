@@ -77,8 +77,12 @@ impl Slots {
     pub fn set_frozen(&mut self, tracks: BTreeSet<TrackId>) {
         if self.frozen != tracks {
             self.frozen = tracks;
-            self.look_at = Some(Instant::now());
+            self.look_again();
         }
+    }
+
+    pub fn look_again(&mut self) {
+        self.look_at = Some(Instant::now());
     }
 
     /// Makes plugins fit the project. Returns the tracks on which one has begun or
@@ -93,7 +97,8 @@ impl Slots {
         need: &NeedFirst,
     ) -> Vec<TrackId> {
         let now = Instant::now();
-        if has_edits || self.look_at.is_some_and(|at| now >= at) {
+        let look = has_edits || self.look_at.is_some_and(|at| now >= at);
+        if look {
             self.look_at = None;
             let unfound = std::mem::take(&mut self.unfound);
             self.follow(core, now);
@@ -219,7 +224,7 @@ impl Slots {
             }
         }
         self.seat(&mut core.engine, now);
-        self.turn_knobs(core, has_edits, now);
+        self.turn_knobs(core, look, now);
         let playing = self.live.iter().filter(|live| live.device.is_instrument());
         let playing = playing.filter(|live| !live.is_in_files && live.is_playing());
         let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
@@ -298,9 +303,10 @@ impl Slots {
                     && slot.state.is_none()
                     && !self.unset_at_open.contains(&slot.id)
                     && !project.was_rendered_through(slot.id);
-                live.knobs = knobs_of(slot);
-                live.unknown = unknown_in(slot, project);
-                live.build_tables(table_curves(slot, project));
+                let heard = core.slot_heard(live.slot).unwrap_or(slot);
+                live.knobs = knobs_of(heard);
+                live.unknown = unknown_in(heard, project);
+                live.build_tables(table_curves(heard, project));
                 let has_failed = matches!(live.phase, Phase::Failed(_));
                 if plugin.is_some() {
                     live.set_curves(curves_of(project, slot.id));
@@ -440,20 +446,20 @@ impl Slots {
 
     /// Of Moss's own effects. The plan has the curves of those that move by
     /// themselves.
-    fn turn_knobs(&mut self, core: &mut Core, has_edits: bool, now: Instant) {
+    fn turn_knobs(&mut self, core: &mut Core, looked: bool, now: Instant) {
         let places = self.live.iter().filter(|live| live.is_playing());
         let places = places.filter_map(|live| Some((live.slot, live.seat.place()?.index)));
         let places: SlotIndices = places.collect();
         let has_moved = places != self.places;
         self.places = places;
         core.mix.is_new |= has_moved;
-        let is_due = has_edits || core.mix.is_new;
+        let is_due = looked || core.mix.is_new;
         for live in &mut self.live {
             let Some(own) = &mut live.own else {
                 continue;
             };
             own.tick(now);
-            if let Some(slot) = core.editor.project().slot(live.slot).filter(|_| is_due) {
+            if let Some(slot) = core.slot_heard(live.slot).filter(|_| is_due) {
                 own.follow(core, slot, now);
             }
         }

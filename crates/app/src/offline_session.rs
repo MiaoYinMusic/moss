@@ -14,10 +14,23 @@ pub struct TempProfile(PathBuf);
 
 impl TempProfile {
     pub fn new() -> Result<Self, String> {
-        let name = format!("moss-offline-{}", std::process::id());
-        let folder = std::env::temp_dir().join(name);
-        std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-        Ok(Self(folder))
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let name = format!("moss-offline-{}-{number}", std::process::id());
+            let folder = std::env::temp_dir().join(name);
+            match std::fs::create_dir(&folder) {
+                Ok(()) => return Ok(Self(folder)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+
+    #[cfg(feature = "capture")]
+    pub fn folder(&self) -> &std::path::Path {
+        &self.0
     }
 
     pub fn session(&self, editor: Editor) -> Result<Session, String> {

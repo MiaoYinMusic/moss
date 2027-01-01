@@ -19,9 +19,11 @@
 //! `session/mod.rs` calls them in order and gives each what it needs from another.
 
 mod automation;
+mod device;
 pub mod drums;
 mod effects;
 pub mod eq_bands;
+pub use device::{FactoryDevice, GROUPS};
 pub mod instrument_presets;
 mod voice_chat;
 pub mod wave_synth;
@@ -35,10 +37,10 @@ mod match_loudness;
 pub use match_loudness::MatchLoudness;
 mod midi_files;
 pub use midi_files::MidiPreview;
+mod midi_pictures;
 mod playback_plan;
 mod plugin_favorites;
 mod plugin_ownership;
-mod presets;
 mod profile;
 mod recording;
 mod session;
@@ -48,6 +50,7 @@ mod state;
 mod take_audition;
 mod templates;
 mod transport;
+mod tried_presets;
 mod wording;
 
 pub use automation::{AutomationMode, Movable, parameter_title, thin_automation};
@@ -56,7 +59,6 @@ pub use moss_instruments::sampler;
 pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
-pub use presets::{Preset, matching_preset, preset_knobs, preset_there, presets};
 pub use profile::{Profile, SavedServer};
 pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};

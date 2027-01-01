@@ -329,6 +329,8 @@ pub(crate) struct Core {
     pub audition: Option<crate::take_audition::TakeAudition>,
     /// The tracks that play another take for it.
     pub audition_tracks: BTreeSet<TrackId>,
+    /// The preset that somebody tries here. See [`Core::slot_heard`].
+    pub tried: Option<crate::tried_presets::Tried>,
     /// When takes were heard from rest. Plug-in moves can arrive late, even after the
     /// next one has begun.
     pub private: Vec<std::ops::Range<u64>>,

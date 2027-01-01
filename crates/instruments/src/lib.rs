@@ -3,6 +3,7 @@
 mod clock;
 pub mod drums;
 mod parameters;
+pub mod preset_text;
 pub mod sampler;
 mod synth;
 mod travel;

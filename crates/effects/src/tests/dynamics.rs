@@ -642,9 +642,9 @@ fn a_reader_gets_every_slice_once_also_in_silence() {
         let mut x: Vec<f32> = (0..256 * 40).map(|i| 1e-3 * (i / 256 + 1) as f32).collect();
         x.extend(vec![0.; 256 * 300]);
         let (mut seen, mut all) = (0, Vec::<Slice>::new());
-        for x in x.chunks_mut(300) {
+        for (i, x) in x.chunks_mut(300).enumerate() {
             let mut right = vec![0.; x.len()];
-            p.process(&TRANSPORT, &[], Instant::now(), x, &mut right);
+            p.process(&at(i * 300), &[], Instant::now(), x, &mut right);
             let mut into = [Slice::default(); 7];
             let end = c.since(seen, &mut into);
             all.extend(&into[..(end - seen) as usize]);
@@ -656,9 +656,10 @@ fn a_reader_gets_every_slice_once_also_in_silence() {
             assert_eq!(slice.input, wanted);
         }
         // Who comes late gets the newest ones that are kept, and who has less room the newest.
-        for x in vec![1f32; 256 * 1100].chunks_mut(512) {
+        for (i, x) in vec![1f32; 256 * 1100].chunks_mut(512).enumerate() {
             let mut right = vec![0.; x.len()];
-            p.process(&TRANSPORT, &[], Instant::now(), x, &mut right);
+            let song = at(256 * 340 + i * 512);
+            p.process(&song, &[], Instant::now(), x, &mut right);
         }
         let mut into = vec![Slice::default(); 2000];
         assert_eq!(c.since(seen, &mut into), 1440);
@@ -683,9 +684,9 @@ fn a_meter_shows_the_same_with_every_block_size() {
                 RATE,
                 &[(0, if effect == Limiter { 9. } else { -20. })],
             );
-            for x in x.clone().chunks_mut(block) {
+            for (i, x) in x.clone().chunks_mut(block).enumerate() {
                 let mut right = x.to_vec();
-                p.process(&TRANSPORT, &[], Instant::now(), x, &mut right);
+                p.process(&at(i * block), &[], Instant::now(), x, &mut right);
             }
             let mut slices = [Slice::default(); 64];
             assert_eq!(c.since(0, &mut slices), 64);
@@ -696,6 +697,116 @@ fn a_meter_shows_the_same_with_every_block_size() {
         for block in [1, 100, 512] {
             assert_eq!(run(block), wanted, "{effect:?}");
         }
+    }
+}
+
+#[test]
+fn a_slice_says_where_in_the_song_it_was_heard() {
+    for effect in [Effect::Gain, Compressor, Effect::Delay] {
+        let (mut p, c) = create(effect, RATE, &[]);
+        let mut play = |song: Transport, level: f32| {
+            let (mut left, mut right) = ([level; 500], [level; 500]);
+            p.process(&song, &[], Instant::now(), &mut left, &mut right);
+        };
+        for i in 0..10 {
+            // The engine rounds the place of each block to a frame.
+            play(at(48_000 + i * 500 + [0, 1][i % 2]), 0.6);
+        }
+        play(at(0), 0.5);
+        let stopped = Transport {
+            playing: false,
+            ..at(500)
+        };
+        play(stopped, 0.4);
+        play(stopped, 0.4);
+        play(at(500), 0.3);
+
+        let mut slices = [Slice::default(); 40];
+        let count = c.since(0, &mut slices) as usize;
+        let heard: Vec<_> = slices[..count].iter().map(|it| (it.at, it.input)).collect();
+        // Each jump ends the slice that is not full yet, and nothing of one is in the other.
+        let mut wanted: Vec<_> = (0..20).map(|i| (Some(48_000 + i * 256), 0.6)).collect();
+        wanted.extend([(Some(0), 0.5), (Some(256), 0.5)]);
+        wanted.extend([(None, 0.4); 4]);
+        wanted.push((Some(500), 0.3));
+        assert_eq!(heard, wanted, "{effect:?}");
+    }
+}
+
+/// The engine calls it when an effect is off, and then there is no next block.
+#[test]
+fn what_was_heard_before_a_silence_is_not_lost() {
+    for effect in [Effect::Gain, Effect::Delay] {
+        let (mut p, c) = create(effect, RATE, &[]);
+        let mut slices = [Slice::default(); 3];
+        process(&mut *p, &at(0), &mut [0.5; 100], &mut [0.5; 100]);
+        p.silence();
+        assert_eq!(c.since(0, &mut slices), 1);
+        assert_eq!((slices[0].at, slices[0].input), (Some(0), 0.5));
+        process(&mut *p, &at(100), &mut [0.1; 256], &mut [0.1; 256]);
+        assert_eq!(c.since(1, &mut slices), 2);
+        assert_eq!((slices[0].at, slices[0].input), (Some(100), 0.1));
+    }
+}
+
+/// Behind a track that is late, the sound belongs to an earlier place.
+#[test]
+fn a_slice_knows_that_its_sound_is_late() {
+    for effect in [Effect::Gain, Effect::Delay] {
+        let (mut p, c) = create(effect, RATE, &[]);
+        p.sound_is_late(300);
+        process(&mut *p, &at(0), &mut [0.; 512], &mut [0.; 512]);
+        let mut slices = [Slice::default(); 2];
+        assert_eq!(c.since(0, &mut slices), 2);
+        assert_eq!(slices.map(|slice| slice.at), [Some(-300), Some(-44)]);
+    }
+}
+
+#[test]
+fn a_gain_keeps_slices() {
+    let (mut p, c) = create(Effect::Gain, RATE, &[]);
+    let mut x = vec![0.01; 512 * 4];
+    x[900] = 0.7;
+    // No meter reads between the blocks, so all of them but the last are gone there.
+    render(&mut *p, &x);
+    assert_eq!(c.meters().input, [0.01; 2]);
+    let mut slices = [Slice::default(); 9];
+    assert_eq!(c.since(0, &mut slices), 8);
+    for (i, slice) in slices[..8].iter().enumerate() {
+        let loudest = if i == 3 { 0.7 } else { 0.01 };
+        assert_eq!([slice.input, slice.output], [loudest; 2], "{i}");
+        assert_eq!([slice.level, slice.reduction], [0.; 2]);
+    }
+}
+
+#[test]
+fn a_delay_keeps_slices_across_its_cells() {
+    // It is asleep until the noise comes in the middle of a slice and of a cell, and the song
+    // does not begin with one of its cells.
+    let mut x = noise(256 * 40);
+    x[..2000].fill(0.);
+    x[256 * 20..].fill(0.);
+    let knobs = [(0, 0.), (1, 20.), (3, 0.)];
+    let run = |block: usize| {
+        let (mut p, c) = create(Effect::Delay, RATE, &knobs);
+        let (mut left, mut right) = (x.clone(), x.clone());
+        let blocks = left.chunks_mut(block).zip(right.chunks_mut(block));
+        for (i, (l, r)) in blocks.enumerate() {
+            p.process(&at(48_010 + i * block), &[], Instant::now(), l, r);
+        }
+        let mut slices = [Slice::default(); 41];
+        assert_eq!(c.since(0, &mut slices), 40, "{block}");
+        for (i, slice) in slices[..40].iter().enumerate() {
+            let most = |x: &[f32]| x[i * 256..][..256].iter().fold(0f32, |m, x| m.max(x.abs()));
+            assert_eq!(slice.input, most(&x), "{block}: {i}");
+            let output = most(&left).max(most(&right));
+            assert_eq!(slice.output, output, "{block}: {i}");
+        }
+        (slices, left, right)
+    };
+    let wanted = run(512);
+    for block in [64, 100] {
+        assert!(run(block) == wanted, "{block}");
     }
 }
 
@@ -990,6 +1101,87 @@ fn stop_and_play_do_not_end_what_a_limiter_counts() {
     let after = c.loudness().unwrap();
     near(after.integrated, before.integrated, 0.2, "integrated");
     assert_eq!(after.true_peak, before.true_peak);
+}
+
+#[test]
+fn what_sounds_while_the_song_stands_is_not_measured() {
+    const BAR: usize = 2 * SECOND;
+    let (mut p, c) = create(Limiter, RATE, &[]);
+    let mut play = |playing, bars: usize, level: f64| {
+        let song = Transport {
+            playing,
+            ..TRANSPORT
+        };
+        let x = tone(bars * BAR, 1000., level);
+        process(&mut *p, &song, &mut x.clone(), &mut x.clone());
+        c.loudness().unwrap()
+    };
+    let of_song = |x: Loudness| (x.integrated, x.true_peak, x.reduction);
+    let bar = play(true, 1, -20.);
+    near(bar.integrated, -20., 0.1, "a bar of the song");
+    // Somebody tries a sound that is much louder.
+    let standing = play(false, 2, 6.);
+    assert_eq!(of_song(standing), of_song(bar));
+    // It is what one hears now.
+    assert!(
+        standing.momentary > -2. && standing.short_term > -2.,
+        "{standing:?}"
+    );
+    assert_eq!(play(false, 2, -20.).integrated, bar.integrated);
+    // Play goes on from there.
+    let both = play(true, 1, -14.);
+    let mean = 10. * ((10f64.powf(-2.) + 10f64.powf(-1.4)) / 2.).log10();
+    near(both.integrated, mean, 0.2, "two bars of the song");
+    // Only this begins anew, also while the song stands.
+    play(false, 1, 0.);
+    c.restart_loudness();
+    let nothing = play(false, 1, -30.);
+    assert_eq!(of_song(nothing), (f64::NEG_INFINITY, 0., 0.));
+    near(play(true, 1, -30.).integrated, -30., 0.1, "a new bar");
+}
+
+/// It counts in blocks of 0.4 seconds.
+#[test]
+fn a_loud_sound_just_before_play_is_not_in_the_song() {
+    let (mut p, c) = create(Limiter, RATE, &[]);
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    let mut tried = tone(SECOND, 1000., 0.);
+    tried.extend(vec![0.; SECOND / 20]);
+    process(&mut *p, &stopped, &mut tried.clone(), &mut tried);
+    render(&mut *p, &tone(2 * SECOND, 1000., -30.));
+    near(c.loudness().unwrap().integrated, -30., 0.1, "the song");
+}
+
+/// It is shorter than the pieces in which a Limiter counts.
+#[test]
+fn a_peak_just_before_stop_is_there_at_once() {
+    let stopped = Transport {
+        playing: false,
+        ..TRANSPORT
+    };
+    for is_switched_off in [false, true] {
+        let (mut p, c) = create(Limiter, RATE, &[]);
+        render(&mut *p, &tone(SECOND / 20, 1000., 6.));
+        if is_switched_off {
+            p.silence();
+        } else {
+            process(&mut *p, &stopped, &mut [0.; 64], &mut [0.; 64]);
+        }
+        let at_stop = c.loudness().unwrap();
+        assert!(
+            at_stop.true_peak > 0.5 && at_stop.reduction > 5.,
+            "{at_stop:?}"
+        );
+        process(&mut *p, &stopped, &mut [0.; SECOND], &mut [0.; SECOND]);
+        let later = c.loudness().unwrap();
+        assert_eq!(
+            (at_stop.true_peak, at_stop.reduction),
+            (later.true_peak, later.reduction)
+        );
+    }
 }
 
 #[test]

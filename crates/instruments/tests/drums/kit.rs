@@ -6,7 +6,10 @@ use crate::sounds::{NO_KIT, number};
 use moss_audio_engine::{NoteKind, allocation_violations};
 use moss_instruments::{
     PADS,
-    drums::{NAMES, pad_picture, uses},
+    drums::{
+        NAMES, Of, front, pad_corner, pad_filter, pad_picture, pad_wave, uses, velocity_gain,
+        velocity_tone,
+    },
 };
 
 const ROOM_LEVEL: u16 = 2182;
@@ -294,6 +297,164 @@ fn the_picture_is_the_sound() {
     assert!((-30. ..0.).contains(level), "{level}");
 }
 
+/// The samples of the first pad alone, without a kit.
+fn samples(knobs: &[(u16, f64)], velocity: f64, seconds: f64) -> Vec<f32> {
+    let frames = (seconds * RATE) as usize;
+    let wave = pad_wave(knobs, 0, velocity, Some(seconds), frames);
+    wave.columns.iter().map(|[low, _]| *low).collect()
+}
+
+#[test]
+fn the_first_quarter_second_is_the_beginning_of_the_whole_hit() {
+    for (n, name) in NAMES.iter().enumerate() {
+        let knobs = with(&[(2200, n as f64), (2208, 3.)]);
+        let frames = (pad_wave(&knobs, 0, 0.8, None, 1).seconds * RATE).round() as usize;
+        // A column for each frame.
+        let whole = pad_wave(&knobs, 0, 0.8, None, frames);
+        let first = pad_wave(&knobs, 0, 0.8, Some(0.25), 12000);
+        assert_eq!((first.seconds, first.columns.len()), (0.25, 12000));
+        let there = frames.min(12000);
+        assert!(first.columns[..there] == whole.columns[..there], "{name}");
+        assert!(first.pitch[..there] == whole.pitch[..there], "{name}");
+        // Nothing is there any more when the hit is over.
+        assert!(
+            first.columns[there..].iter().all(|ends| *ends == [0.; 2]),
+            "{name}"
+        );
+        // Wider columns hold the ends of all their frames.
+        let wide = pad_wave(&knobs, 0, 0.8, Some(0.25), 120);
+        for (wide, narrow) in wide.columns.iter().zip(first.columns.chunks(100)) {
+            let ends = narrow.iter().fold([f32::MAX, f32::MIN], |[low, high], x| {
+                [low.min(x[0]), high.max(x[1])]
+            });
+            assert_eq!(*wide, ends, "{name}");
+        }
+    }
+    let nothing = pad_wave(&with(&[]), 0, 1., Some(0.), 3);
+    assert_eq!((nothing.seconds, nothing.columns), (0., vec![[0.; 2]; 3]));
+}
+
+#[test]
+fn a_softer_hit_is_as_much_quieter_as_its_line() {
+    for (n, name) in NAMES.iter().enumerate() {
+        for range in [0., 20., 60.] {
+            let knobs = with(&[(2200, n as f64), (2212, range), (2213, 0.)]);
+            let hard = samples(&knobs, 1., 0.1);
+            for velocity in [0.2, 0.5, 0.9] {
+                let soft = samples(&knobs, velocity, 0.1);
+                let gain = velocity_gain(velocity, range) as f32;
+                // Each of the three layers ends when it is softer than -94 dB.
+                let is_near = |(soft, hard): (&f32, &f32)| (soft - gain * hard).abs() < 6e-5;
+                assert!(
+                    soft.iter().zip(&hard).all(is_near),
+                    "{name} {range} {velocity}"
+                );
+            }
+        }
+    }
+}
+
+/// On a sound of noise alone, Tone and Vel Tone do the same.
+#[test]
+fn a_softer_hit_is_as_much_darker_as_its_line() {
+    let clap = number("Clap") as f64;
+    for (velocity, amount) in [(1., 80.), (0.6, 50.), (0.3, 80.)] {
+        let octaves = velocity_tone(velocity, amount);
+        // The way of Tone from 0 to 100 is three octaves.
+        let tone = 50. + octaves * 100. / 3.;
+        let knobs =
+            |tone, amount| with(&[(2200, clap), (2201, -60.), (2102, tone), (2213, amount)]);
+        let touched = samples(&knobs(50., amount), velocity, 0.2);
+        let toned = samples(&knobs(tone, 0.), velocity, 0.2);
+        assert!(touched == toned || difference(&touched, &toned) < -80.);
+        let plain = samples(&knobs(50., 0.), velocity, 0.2);
+        assert_eq!(plain == touched, velocity == 1.);
+    }
+}
+
+#[test]
+fn every_sound_has_the_layer_in_front() {
+    let (body, noise) = (1 << 2, 1 << 3);
+    for (n, name) in NAMES.iter().enumerate() {
+        // A second after the strike, when a ride is all metal.
+        let level = |quiet: u16| {
+            let knobs = with(&[(2200, n as f64), (2201, -60.), (quiet, -60.)]);
+            rms(&hit(&knobs, 36, 127, 1.5)[0][48000..])
+        };
+        match front(n) {
+            Of::Body => assert!(uses(n) & body != 0, "{name}"),
+            Of::Noise => {
+                assert!(uses(n) & noise != 0, "{name}");
+                assert!(uses(n) & body == 0 || level(2202) > level(2203), "{name}");
+            }
+            _ => panic!("{name} has neither in front"),
+        }
+    }
+    let with_body = |n: &usize| front(*n) == Of::Noise && uses(*n) & body != 0;
+    let metal: Vec<_> = (0..NAMES.len())
+        .filter(with_body)
+        .map(|n| NAMES[n])
+        .collect();
+    assert_eq!(metal, ["Ride", "Ride Bell"]);
+}
+
+#[test]
+fn the_curve_of_the_filter_is_what_a_pad_loses() {
+    // What a wave has at a frequency.
+    let level = |wave: &[f32], hertz: f64| {
+        let turns = |i: usize| std::f64::consts::TAU * hertz * i as f64 / RATE;
+        let sum = wave.iter().enumerate().fold([0.; 2], |[a, b], (i, x)| {
+            let x = f64::from(*x);
+            [a + x * turns(i).cos(), b + x * turns(i).sin()]
+        });
+        20. * sum[0].hypot(sum[1]).log10()
+    };
+    let crash = |filter| {
+        let knobs = with(&[(2200, number("Block") as f64), (2210, filter)]);
+        samples(&knobs, 1., 1.)
+    };
+    let open = crash(0.);
+    for filter in [-100., -60., -20., -1., 1., 20., 60., 100.] {
+        let cut = crash(filter);
+        for hertz in [50., 200., 700., 2000., 5000., 10000., 15000.] {
+            let (heard, shown) = (
+                level(&cut, hertz) - level(&open, hertz),
+                pad_filter(filter, hertz),
+            );
+            if shown.max(heard) > -40. {
+                assert!(
+                    (heard - shown).abs() < 0.2,
+                    "{filter} at {hertz}: {heard} {shown}"
+                );
+            }
+        }
+    }
+    assert_eq!(pad_filter(0., 1000.), 0.);
+    assert_eq!(pad_corner(0.), None);
+    let ends = [-100., 100.].map(|knob| pad_corner(knob).unwrap().round());
+    assert_eq!(ends, [80., 6000.]);
+}
+
+/// How long a window waits for a wave. Run it with `--release`.
+#[test]
+#[ignore = "only prints times"]
+fn what_a_wave_costs() {
+    for (n, name) in NAMES.iter().enumerate() {
+        let knobs = with(&[(2200, n as f64)]);
+        let time = |span| {
+            let wave = pad_wave(&knobs, 0, 1., span, 500);
+            let times = (0..9).map(|_| {
+                let begin = std::time::Instant::now();
+                std::hint::black_box(pad_wave(&knobs, 0, 1., span, 500));
+                begin.elapsed().as_secs_f64() * 1000.
+            });
+            (wave.seconds, times.fold(f64::MAX, f64::min))
+        };
+        let ((seconds, whole), (_, quarter)) = (time(None), time(Some(0.25)));
+        println!("{name}: {whole:.2} ms for {seconds:.1} s, {quarter:.2} ms for 0.25 s");
+    }
+}
+
 /// What `uses` says is what one hears.
 #[test]
 fn a_knob_that_is_not_used_does_nothing() {
@@ -328,9 +489,11 @@ fn a_window_sees_the_drums_only_while_it_looks() {
     song.play(512, &[on(0, 36, 127)]);
     let view = song.controls.drums_shown().unwrap();
     assert_eq!((view.hits[0], view.hits[1]), (1, 0));
-    song.play(4608, &[on(600, 38, 127)]);
+    assert_eq!((view.velocities[0], view.velocities[1]), (127, 0));
+    song.play(4608, &[on(600, 38, 1), on(700, 38, 90)]);
     let view = song.controls.drums_shown().unwrap();
-    assert_eq!((view.hits[0], view.hits[1]), (1, 1));
+    assert_eq!((view.hits[0], view.hits[1]), (1, 2));
+    assert_eq!((view.velocities[0], view.velocities[1]), (127, 90));
     assert!((view.ages[0] - 5120. / 48000.).abs() < 1e-4);
     assert!(view.levels[0] > 0.01 && view.output[0] > 0.1);
     assert_eq!(view.levels[2], 0.);

@@ -175,18 +175,9 @@ impl Rig<'_> {
     }
 }
 
-/// The same with the Wave Synth, which the other tests must not see.
-pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
-    let is_child = speaks(test, languages);
-    if is_child {
-        moss_project_session::offer_wave_synth();
-    }
-    is_child
-}
-
-/// Runs a test of the window again in a process for each language. Returns whether this is
-/// such a process.
-pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
+/// Runs a test again in a process for each language, because a process has only one. Returns
+/// whether this is such a process.
+pub(crate) fn in_each_language(test: &str, languages: &[&str]) -> bool {
     const CHILD: &str = "MOSS_TEST_LANGUAGE";
     if let Ok(language) = std::env::var(CHILD) {
         assert!(words::start(&language));
@@ -194,7 +185,7 @@ pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
     }
     for language in languages {
         let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([&format!("ui_tests::{test}"), "--exact"])
+            .args([test, "--exact"])
             .env(CHILD, language)
             .output()
             .unwrap();
@@ -205,6 +196,20 @@ pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
         );
     }
     false
+}
+
+/// The same for a test of the window, named as in this folder.
+pub(super) fn speaks(test: &str, languages: &[&str]) -> bool {
+    in_each_language(&format!("ui_tests::{test}"), languages)
+}
+
+/// The same with the Wave Synth, which the other tests must not see.
+pub(super) fn has_wave_synth(test: &str, languages: &[&str]) -> bool {
+    let is_child = speaks(test, languages);
+    if is_child {
+        moss_project_session::offer_wave_synth();
+    }
+    is_child
 }
 
 fn close(a: f64, b: f64) {
@@ -2243,6 +2248,43 @@ fn lookahead_offers_only_to_delete_an_existing_curve(cx: &mut TestAppContext) {
     assert!(r.points(of).is_empty());
     r.right_click(at);
     assert_eq!(r.shell(|s| s.open_popup), None);
+}
+
+#[gpui::test]
+fn escape_puts_a_pulled_knob_of_a_compressor_back(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = r.document.update(r.cx, |w, cx| {
+        w.change(cx, |s| {
+            s.insert_effect(FIRST, moss_project_session::Effect::Compressor, None)
+        })
+        .unwrap()
+    });
+    r.shell.update(r.cx, |s, cx| {
+        let doc = s.document.clone();
+        doc.update(cx, |w, cx| s.effects.open(w.session(), slot, cx));
+    });
+    r.frames();
+    let now = |r: &Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            (session.knob(slot, 0), session.editor().history().len())
+        })
+    };
+    let before = now(&r);
+    let at = r.center("knob-0");
+    let up = at - point(px(0.), px(40.));
+    let none = Modifiers::none();
+    r.cx.simulate_mouse_down(at, MouseButton::Left, none);
+    r.cx.simulate_mouse_move(up, MouseButton::Left, none);
+    r.tick();
+    assert_ne!(now(&r).0, before.0);
+    r.press("escape", false);
+    r.tick();
+    assert_eq!(now(&r), before);
+    r.cx.simulate_mouse_up(up, MouseButton::Left, none);
+    r.tick();
+    assert_eq!(now(&r), before);
+    assert!(r.is_shown("knob-0"));
 }
 
 #[gpui::test]

@@ -140,7 +140,7 @@ enum Driven {
 
 /// The filter of a pad. Under 0 it lets through what is low, over 0 what is high. One does not
 /// turn into the other: the first goes away before the second comes, which starts from nothing.
-struct PadFilter {
+pub struct PadFilter {
     filters: Filters<2>,
     shape: Shape<2>,
     pass: Pass,
@@ -153,6 +153,8 @@ struct PadFilter {
 }
 
 impl PadFilter {
+    pub const QUALITY: f64 = 0.8;
+
     fn new(knob: f64, rate: f64) -> Self {
         let mut filter = Self {
             filters: Filters::default(),
@@ -170,8 +172,17 @@ impl PadFilter {
     }
 
     /// It comes with the first hundredths of the knob.
-    fn share(way: f64) -> f32 {
+    pub fn share(way: f64) -> f32 {
         (way.abs() / 0.02).min(1.) as f32
+    }
+
+    /// What it lets through, and from where on, in Hertz.
+    pub fn corner(way: f64) -> (Pass, f64) {
+        if way < 0. {
+            (Pass::Low, 18000. * octaves(log2(80. / 18000.) * -way))
+        } else {
+            (Pass::High, 20. * octaves(log2(300.) * way))
+        }
     }
 
     fn set(&mut self, way: f64) {
@@ -179,15 +190,10 @@ impl PadFilter {
             return;
         }
         self.way = way;
-        let hertz = if way < 0. {
-            self.pass = Pass::Low;
-            18000. * octaves(log2(80. / 18000.) * -way)
-        } else {
-            self.pass = Pass::High;
-            20. * octaves(log2(300.) * way)
-        };
+        let (pass, hertz) = Self::corner(way);
+        self.pass = pass;
         for side in 0..2 {
-            self.shape.set(side, self.pass, hertz, 0.8, self.rate);
+            (self.shape).set(side, pass, hertz, Self::QUALITY, self.rate);
         }
     }
 
@@ -249,6 +255,8 @@ pub struct Voice {
     velocity: f64,
     /// Vel Tone, from 0 to 1.
     touch: f64,
+    /// What Vel Tone adds to the brightness, in octaves.
+    softened: f64,
     drift: Drift,
     glides: Glides<{ MOVING.len() }>,
     /// Up to where the changes of the knobs are known.
@@ -283,10 +291,17 @@ pub struct Voice {
     is_over: bool,
 }
 
-/// At velocity 0 as many decibels less as `range` says, and evenly for the ear above that.
-fn velocity_gain(velocity: f64, range: f64) -> f64 {
+/// How loud a hit is with this Vel Range, before Drive: at velocity 0 as many decibels less as
+/// `range` says, and evenly for the ear above that. The hardest has 1 for both.
+pub fn velocity_gain(velocity: f64, range: f64) -> f64 {
     let least = octaves(-range / 40. * std::f64::consts::LOG2_10);
     (least + (1. - least) * velocity).powi(2)
+}
+
+/// By how many octaves noise and strike are brighter with this Vel Tone, from 0 to 100. The
+/// hardest hit has 0, and all others less.
+pub fn velocity_tone(velocity: f64, amount: f64) -> f64 {
+    -2. * (amount * 0.01) * (1. - velocity)
 }
 
 fn frames(milliseconds: f64, rate: f64) -> u32 {
@@ -365,6 +380,7 @@ impl Voice {
             rate,
             velocity,
             touch,
+            softened: velocity_tone(velocity, knob(Of::VelTone)),
             drift,
             glides: Glides::new(MOVING.map(|of| place(knobs, pad, of)), rate),
             seen: knobs.changes(pad),
@@ -421,7 +437,7 @@ impl Voice {
         ] = self.glides.now();
         let (rate, soft) = (self.rate, 1. - self.velocity);
         let tone = tone / 50. - 1.;
-        let bright = 1.5 * tone - 2. * self.touch * soft + self.drift.bright;
+        let bright = 1.5 * tone + self.softened + self.drift.bright;
         let mut decay = decay * 0.01 * self.drift.decay;
         if self.sound.breathes {
             decay *= 1. - 0.75 * self.touch * soft;

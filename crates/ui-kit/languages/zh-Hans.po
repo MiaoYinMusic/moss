@@ -604,6 +604,9 @@ msgstr "自动输入监听已打开"
 msgid "Auto Release"
 msgstr "自动释音"
 
+msgid "Automated"
+msgstr "已设自动化"
+
 msgid "Automatic"
 msgstr "自动"
 
@@ -1204,11 +1207,17 @@ msgstr "更改版本"
 msgid "Change Volume"
 msgstr "更改音量"
 
+msgid "Change a preset of your own to use Save."
+msgstr "调整自己的预置后即可保存。"
+
 msgid "Change the first key signature instead of deleting it."
 msgstr "第一个调号不能删除，请直接更改它。"
 
 msgid "Change the key at the playhead"
 msgstr "更改播放头处的调"
+
+msgid "Change the sound of a loaded preset to use Revert."
+msgstr "载入预置并调整音色后即可复原。"
 
 msgctxt "label"
 msgid "Change {controller}"
@@ -1361,6 +1370,9 @@ msgstr "请选取要上传的文件。"
 
 msgid "Choose a group"
 msgstr "选取组"
+
+msgid "Choose a preset of this device."
+msgstr "请选择这个设备的预置。"
 
 msgid "Choose a project folder ending in .moss."
 msgstr "请选取以 .moss 结尾的项目文件夹。"
@@ -1517,6 +1529,9 @@ msgstr "点按插件旁的星标，把它添加到这里。"
 
 msgid "Click the star of a preset to add it here."
 msgstr "点按预置旁的星标，把它添加到这里。"
+
+msgid "Click to end"
+msgstr "点按以结束"
 
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
@@ -2592,6 +2607,9 @@ msgstr "现在所有人都能编辑这个轨道的音符和乐器设置。"
 
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
+
+msgid "Example"
+msgstr "示例"
 
 msgid "Exit"
 msgstr "退出"
@@ -3710,6 +3728,10 @@ msgctxt "category"
 msgid "Keys"
 msgstr "键盘"
 
+msgctxt "range"
+msgid "Keys"
+msgstr "琴键"
+
 msgid "Keys that move little from chord to chord"
 msgstr "和弦之间移动很小的键盘"
 
@@ -3781,6 +3803,9 @@ msgstr "灯雨"
 
 msgid "Larger sizes need a larger screen."
 msgstr "更大的界面需要更大的屏幕。"
+
+msgid "Last Played"
+msgstr "上次演奏"
 
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
@@ -5156,6 +5181,9 @@ msgstr "新建段落"
 msgid "New Section at the End"
 msgstr "在末尾新建段落"
 
+msgid "New Seed"
+msgstr "新种子"
+
 msgid "New Software Instrument Track"
 msgstr "新建软件乐器轨道"
 
@@ -5928,6 +5956,9 @@ msgstr "参数 {n}"
 msgid "Parts"
 msgstr "份数"
 
+msgid "Pass Through"
+msgstr "原音通过"
+
 msgid "Paste"
 msgstr "粘贴"
 
@@ -6262,6 +6293,9 @@ msgstr "准备 MIDI 分段"
 
 msgid "Presets"
 msgstr "预置"
+
+msgid "Presets set the knobs. Your samples stay."
+msgstr "预置只调整旋钮，采样保持不变。"
 
 msgid "Press {key} to play for both of you."
 msgstr "按 {key} 让你们两人一起播放。"
@@ -6852,6 +6886,9 @@ msgstr "倒转"
 msgid "Reverse Region"
 msgstr "倒转片段"
 
+msgid "Revert"
+msgstr "复原"
+
 msgid "Rewind"
 msgstr "倒回"
 
@@ -6996,6 +7033,9 @@ msgstr "仍要保存为新项目吗？"
 
 msgid "Save As…"
 msgstr "保存为…"
+
+msgid "Save As… keeps a copy."
+msgstr "“保存为…”会保留一份副本。"
 
 msgid "Save Preset"
 msgstr "保存预置"
@@ -8557,6 +8597,9 @@ msgstr "无法给预置重新命名"
 msgid "The preset could not be saved"
 msgstr "无法存储预置"
 
+msgid "The preset was saved. Moss couldn’t write its name to the song. {error}"
+msgstr "预置已保存。Moss 无法将名称写入项目。{error}"
+
 msgid "The process cannot access the file because it is being used by another process. (os error {n})"
 msgstr "另一个程序正在使用这个文件（错误 {n}）"
 
@@ -8850,6 +8893,9 @@ msgstr "没有可以读取的内容。"
 
 msgid "There is room for {n} takes now. Disarm some tracks or wait for the previous recording to finish."
 msgstr "现在只能录制 {n} 个分段。请停用一些轨道的录音启用，或等上一次录音完成。"
+
+msgid "These presets have no categories."
+msgstr "这些预置没有类别。"
 
 msgid "These regions are being joined already."
 msgstr "这些片段已经在接合。"
@@ -9783,6 +9829,10 @@ msgstr "变形量"
 msgid "Wave Synth"
 msgstr "Wave Synth"
 
+msgctxt "search"
+msgid "Wave Synth"
+msgstr "波表合成器"
+
 msgctxt "preset"
 msgid "Weighty Lows"
 msgstr "厚重低音"
@@ -10244,9 +10294,6 @@ msgstr "请选择装有 Chord 的插槽"
 
 msgid "choose a MIDI controller from 0 to 127"
 msgstr "请选择 0 到 127 之间的 MIDI 控制器"
-
-msgid "choose a MIDI effect"
-msgstr "请选取一个 MIDI 效果"
 
 msgid "choose a MIDI knob to automate"
 msgstr "请选择要自动化的 MIDI 旋钮"
@@ -11312,6 +11359,9 @@ msgstr "这个轨道始终显示"
 msgid "this zone was removed. Select another sample"
 msgstr "这个区域已移除。请选择其他采样"
 
+msgid "ticks"
+msgstr "音位"
+
 msgctxt "event"
 msgid "time signatures"
 msgstr "拍号"
@@ -11526,6 +11576,9 @@ msgstr "{thing} 的 {control}"
 msgid "{count} More"
 msgstr "另外 {count} 个"
 
+msgid "{count} ticks, follows the tempo"
+msgstr "{count} 音位，随速度变化"
+
 msgid "{current} of {all}"
 msgstr "{current} / {all}"
 
@@ -11605,6 +11658,9 @@ msgstr "{last}已冻结。请先解冻。"
 
 msgid "{length} ms"
 msgstr "{length} ms"
+
+msgid "{length} s"
+msgstr "{length} s"
 
 msgid "{month} {day}"
 msgstr "{month}{day}日"
@@ -11929,6 +11985,9 @@ msgstr "{who} 正在录音，对方在主版本中的一项编辑和另一项编
 msgid "{who} is recording, and has made an edit in “{alternative}” that does not fit together with another one. Wait until they stop, and try again."
 msgstr "{who} 正在录音，对方在“{alternative}”中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
 
+msgid "{who} is turning this control"
+msgstr "{who} 正在调节这个控件"
+
 msgid "{who} moved {track} into {stack}"
 msgstr "{who} 后来将 {track:thing} 移到了 {stack:thing} 中"
 
@@ -11994,6 +12053,9 @@ msgstr "这里已经有“{name}”。请换一个名称。"
 
 msgid "“{name}” at bar {bar}"
 msgstr "第 {bar} 小节的“{name}”"
+
+msgid "“{name}” belongs to another device. Move it to that device’s preset folder."
+msgstr "“{name}”属于另一个设备。请将它移到对应设备的预置文件夹。"
 
 msgid "“{name}” clipped. Try Overload Protection Only."
 msgstr "“{name}”削波了。请试试“仅过载保护”。"

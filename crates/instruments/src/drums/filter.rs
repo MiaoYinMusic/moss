@@ -49,6 +49,22 @@ pub fn power(pass: Pass, hertz: f64, quality: f64, rate: f64) -> f64 {
     }
 }
 
+/// What becomes of a sine at `at`: the real and the imaginary part.
+pub fn response(pass: Pass, hertz: f64, quality: f64, at: f64, rate: f64) -> [f64; 2] {
+    let way = warped(at, rate) / warped(hertz, rate);
+    let (real, imaginary) = (1. - way * way, way / quality);
+    let above = match pass {
+        Pass::Low => [1., 0.],
+        Pass::Band => [0., imaginary],
+        Pass::High => [-way * way, 0.],
+    };
+    let below = real * real + imaginary * imaginary;
+    [
+        (above[0] * real + above[1] * imaginary) / below,
+        (above[1] * real - above[0] * imaginary) / below,
+    ]
+}
+
 impl<const N: usize> Shape<N> {
     pub fn set(&mut self, n: usize, pass: Pass, hertz: f64, quality: f64, rate: f64) {
         let (g, k) = (warped(hertz, rate), 1. / quality);

@@ -121,11 +121,13 @@
 - **驱动和滤音器**以两倍采样率运行，只在起作用时才运行。在 48 kHz 的歌里，声音因此晚 4.5 帧，其中 18 kHz 处的声音晚 9.5 帧，Moss 不作补偿。驱动只削 18 kHz 以下的声音，再把改变的部分加到原声上，原声会等它，所以驱动不会减少高频。响的采样被削掉的比轻的多。主线程建立 `Map` 时，`losses.rs` 为每个区域量一次，驱动再把它补回来。所以 12 dB 以内，测试里的采样整体响度变化不超过 1.5 LU，两个力度层之间的平衡也不变。电平从不跟着声音走，否则会有抽吸感。所以响的采样里，轻的部分会变响。
 - **随机**：轮换采样、随机值和自由的 LFO 都由歌曲位置决定，所以每个人听到的一样，每个位置也各有一份渲染（`Project::goes_with_the_song`）。音高和滤音器的包络也一步一步地走。复制的片段落在原片段的两步之间时仍用同一份渲染，因为相差不到一步，也就是 0.7 毫秒。
 - **播放时改区域**：主线程建好 `Map`，经环形队列交过去。采样还在的音继续响。
-- 窗口用 `Session::sampler_shown` 读声部、包络和 LFO。没有人问就什么都不写。`filter_response`、`stage_level` 和 `layer_gain` 画的就是引擎算的。
+- 窗口用 `Session::sampler_shown` 读声部、包络和 LFO。没有人问就什么都不写。`filter_response`、`stage_level`、`layer_gain` 和 `velocity_gain` 画的就是引擎算的。`worn` 给出一个正弦波经过 Drive、Sample Rate 和 Bits 前后的样子。
 
 内置乐器收到 All Notes Off（CC 123）时相当于松开所有键。踏板仍然有效，调制轮、弯音保持原值，“单次”和“切片”播完，打开 Gate 时除外。All Sound Off（CC 120）立即静音。
 
 **Drums 按小节里的位置变化。**每次击打的音高、电平和噪声随“变化”略有不同。用来变化的数只取决于鼓垫和音符在小节里的位置（以 1/64 拍计），不看时钟，也不随机。所以每台电脑、每次播放和并轨都一致，片段按整小节移动时可以继续用原来的渲染文件。
+
+窗口用 `project-session/src/drums.rs` 的 `pad_wave` 画一次击打：它就用发声的声部来算，不带 Vary 和 Pan。长的镲要算几毫秒，不要放在主线程。`velocity_gain`、`velocity_tone` 和 `pad_filter` 给出 Vel Range、Vel Tone 和 Filter 的曲线，声部自己也用这几个函数。
 
 ## MIDI 效果
 
@@ -143,7 +145,7 @@
   哪个线程来查，就在自己的线程局部缓存（`thread_local`）里按片段所在的轨道和播放该片段的乐器所在的轨道留着合并后的演奏。列出渲染任务时，每对轨道只检查一次片段位置、源音符、控制器和效果链。多个片段都盖住音符起点时，Moss 把音符分给结束最晚的片段。`Editor::apply_midi_effects` 为替身分离音符，写回所选片段并旁通轨道上的效果，合为一次撤销。
 - 操作都用明确的轨道、插槽或片段编号。`Session` 和 `Editor` 提供 `insert_midi_effect`、`turn_knobs`、`set_midi_chord` 和 `apply_midi_effects`。Arpeggiator 音型的每一步、每一行都是插槽的一个字段（`StepLane`），两个人可以同时画不同的步。用 `Editor::set_midi_steps` 写入，拖动时用 `Session::draw_midi_steps`。
 
-  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset`，没有会话时用 `Editor::load_midi_preset`。内容在 `midi_effects/presets.rs`，[写法和所有设备的预置一样](project-model.md#通道条与自动化)。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_preview` 画音符：它用播放器本身算一个效果，旋钮取手上正在拧的值。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
+  移动、旁通、移除沿用插槽操作。预置从零编号，调用 `Session::load_preset`，没有会话时把 `Editor` 交给 `instrument_presets::load`。内容在 `midi_effects/presets.rs`，[写法和所有设备的预置一样](project-model.md#通道条与自动化)。新预置要写明用途，测试会检查它的音量。窗口用 `Session::midi_chain_of` 给出的 `MidiChain` 画音符：里面只有这一个效果，旋钮取手上正在拧的值。`plays` 用播放器本身计算，先调用 `letting_all` 就把 Chance 可能略去的音符也全部算上。`lines_from` 给出 Arpeggiator 各步从哪里开始、是图案里的第几步，`scale` 给出 Transposer 的音阶里有哪些音（移调之后）。Restart 设为 Chord 时，图案从和弦开始，只有 `midi_lights` 知道正在响的是第几步。两个相等的 `MidiChain` 画出来的图也一样。`touch` 和 `echo_row` 不用播放器，直接算出一个力度和一串回声。预置的小图没有歌曲，用 `MidiChain::alone`。`Session::midi_lights` 是一个无锁的环形缓冲区，引擎把每次按键和松键写进去，每个窗口用自己的读取位置。
 
   `Editor::quantize_notes_with` 的摇摆和强度用比例，范围用内部 tick，界面上的一个 tick 相当于 16 个内部 tick。
 
@@ -256,7 +258,9 @@ Flex Pitch 轨道和显式请求才触发文件的单音分析。Files 在分析
 - **渲染好的片段。** `PlanTrack::prints` 按 `before` 分组，在指定的插槽之前汇入信号，`MAX_SLOTS` 表示在所有效果器之后。每组先按普通片段的方式播放和交叉渐变，再等上游总线、乐器和前面各插槽的声音到齐。
 - **自带效果器**实现同一个 `AudioProcessor`，但在音频线程里直接运行，不用另外的进程。它们的编号、旋钮的单位和算法都算项目格式的一部分，不能改，只能加新的。编号照旧而声音是新的时，配方里[有一个编号](#别人听到的渲染好的声音)。凡是落在歌曲固定位置上的动作，例如 EQ 频段的步进，都从 `position_samples` 减去 `AudioProcessor::sound_is_late` 给出的帧数。这样，前面的插件有延迟也不会改变结果。
 
-Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率的波峰恰在两个检测点之间时，最近的读数只有峰值的 cos(π/16)。向下取到 98%，留约 0.175 dB。也检查测量表用的四倍插值滤音器，取两者中较高的读数来限幅。持续限幅的 1 kHz 正弦波比上限低约 0.18 dB。
+除了 EQ 和 Reverb，每个效果器每 256 帧写一个 `Slice`：最高的输入、输出、检测电平和衰减量，以及它从歌曲的哪一帧开始。播放、停止和跳转会提前结束当前这个，所以没有哪个跨着两处。窗口用 `Session::effect_history` 读新的，多久读一次都行。最新的 1023 个会留着，在 48 kHz 的歌里约 5.5 秒。
+
+Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率的波峰恰在两个检测点之间时，最近的读数只有峰值的 cos(π/16)。向下取到 98%，留约 0.175 dB。也检查测量表用的四倍插值滤音器，取两者中较高的读数来限幅。持续限幅的 1 kHz 正弦波比上限低约 0.18 dB。`Session::effect_loudness` 给出现在听到的瞬时和短期响度，以及歌曲播放过的全部声音的综合响度、真峰值和最大衰减量。后三个在歌曲停着时不变，只有 `restart_effect_loudness` 让它们重新开始。
 
 ## 并轨、导出和测量
 
