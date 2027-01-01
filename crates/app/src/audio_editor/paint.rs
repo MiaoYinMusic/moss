@@ -524,8 +524,8 @@ impl AudioEditor {
             let whole = Rect::from_corners(point(left, lane.top()), point(right, lane.bottom()));
             let shown = at_least_a_pixel(window, whole);
             let end = window.pixel_snap(shown.right());
-            // Of many pieces on one pixel, one is enough.
-            if right - left < pixel && end <= painted {
+            // Of many pieces on one pixel, one is enough. A long region below is none of them.
+            if right - left < pixel && end == painted {
                 continue;
             }
             if shown == whole {

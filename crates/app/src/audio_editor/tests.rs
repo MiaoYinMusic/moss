@@ -1038,6 +1038,35 @@ fn many_short_regions_beside_each_other_leave_no_gap(cx: &mut TestAppContext) {
     }
 }
 
+/// Regions can lie over each other. They come from the lowest to the highest.
+#[gpui::test]
+fn a_thin_region_over_a_long_one_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    let [below, above] = [1, 2].map(crate::widgets::theme::track);
+    for scale in [1., 1.25, 1.5, 2.] {
+        rig.zoom_out(scale, 10 * BAR, BAR * 2 / 5);
+        rig.editor.update(rig.cx, |editor, cx| {
+            let regions = &mut editor.content.as_mut().unwrap().regions;
+            regions.truncate(20);
+            let mut long = regions[0].clone();
+            long.clip.length = 300 * BAR;
+            long.period = long.clip.length;
+            long.clip.repeats_until = long.clip.end();
+            long.colors = below;
+            for region in regions.iter_mut() {
+                region.colors = above;
+            }
+            regions.insert(0, long);
+            cx.notify();
+        });
+        rig.cx.run_until_parked();
+        let mut there = rig.drawn(|_| above.body);
+        there.retain(|it| it.size.width >= px(0.99 / scale));
+        assert_eq!(there.len(), 20, "at {scale}");
+    }
+}
+
 #[gpui::test]
 fn silence_is_a_line_on_every_display_and_at_every_height(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
