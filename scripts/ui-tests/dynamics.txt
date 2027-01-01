@@ -42,6 +42,19 @@ wait-gone #monitor-notice
 key space
 wait 0.5
 shot limiter-stopped.png
+# The song stands, and what somebody plays is the moment of now.
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot limiter-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot limiter-silent.png
 click #effect-close
 wait-gone #effect-close
 
@@ -60,11 +73,43 @@ wait-state "Release"
 key space
 wait 0.5
 shot gate-stopped.png
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot gate-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot gate-silent.png
+click #effect-close
+wait-gone #effect-close
+
+# A Compressor behind it, only for what somebody plays.
+click 167,275
+type Compressor
+key enter
+wait-for #knob-0
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot compressor-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot compressor-silent.png
 click #effect-close
 wait-gone #effect-close
 
 # And a Gain, whose fan is pulled shut and open again in one go.
-click 167,275
+click 167,296
 type Gain
 key enter
 wait-for #gain-balance
@@ -93,6 +138,18 @@ wait-for #gain-width-right
 key space
 wait 0.5
 shot gain-stopped.png
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot gain-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot gain-silent.png
 size 1120,620
 wait-idle
 shot low.png

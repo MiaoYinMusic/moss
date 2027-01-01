@@ -9,7 +9,7 @@ use moss_project_model::{
     FileHash, MidiChain, NewNote, Slot, SlotId, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
     TimeSignature, TrackId, TrackKind, UndoScope, Zone, ZoneId, chord_start,
 };
-use moss_project_session::{EffectSlice, EqBand, FileState, Session, SlotStatus};
+use moss_project_session::{EffectSlice, EqBand, FileState, LiveEvent, Session, SlotStatus};
 use std::time::{Duration, Instant};
 
 const NARROW: Family = preview::NARROW;
@@ -156,6 +156,42 @@ fn a_window_hears_every_slice_once(cx: &mut TestAppContext) {
         .map(|(_, slice)| slice.input)
         .fold(0., f32::max);
     assert!(loudest > 0.001);
+}
+
+/// The moment of now in a window rests on this, and so does a window that is still in silence.
+#[gpui::test]
+fn what_one_plays_while_the_song_stands_has_no_place_and_silence_comes_too(
+    cx: &mut TestAppContext,
+) {
+    let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+    let slot = desk.insert(Effect::Compressor);
+    desk.rig.arm_track(desk.track, true);
+    desk.run();
+    desk.open(slot, &LOG, cx);
+    desk.frame(200, cx);
+    let heard = |desk: &Desk, cx: &TestAppContext| desk.own(slot, cx, |log: &Log| log.slices.len());
+    let before = heard(&desk, cx);
+    let (key, velocity) = (60, 100);
+    desk.rig.play_live(LiveEvent::NoteOn { key, velocity });
+    desk.frame(300, cx);
+    let while_it_sounds = heard(&desk, cx);
+    desk.rig.play_live(LiveEvent::NoteOff { key });
+    desk.frame(5_000, cx);
+    let after = heard(&desk, cx);
+    desk.frame(300, cx);
+    let slices = desk.own(slot, cx, |log: &Log| log.slices.clone());
+    assert!(slices.iter().all(|(at, _)| at.is_none()));
+    let loudest = |slices: &[(_, EffectSlice)]| {
+        let levels = slices
+            .iter()
+            .map(|(_, slice)| slice.input.max(slice.output));
+        levels.fold(0., f32::max)
+    };
+    assert!(loudest(&slices[before..while_it_sounds]) > 0.01);
+    let silence = &slices[after..];
+    // 256 frames each.
+    assert!((50..=62).contains(&silence.len()), "{}", silence.len());
+    assert_eq!(loudest(silence), 0.);
 }
 
 #[gpui::test]

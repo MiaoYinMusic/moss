@@ -434,9 +434,13 @@ impl Readings {
 
 struct Gain {
     seen: u64,
+    ear: Ear,
+    /// Whether the bars, the fan and the correlation are those of now.
+    is_live: bool,
     readings: Readings,
     bins: [f64; BINS],
-    last_playing: Option<Instant>,
+    /// When the fan was made.
+    shaped: Option<Instant>,
     new_highs: bool,
 }
 
@@ -444,9 +448,11 @@ impl Default for Gain {
     fn default() -> Self {
         Self {
             seen: 0,
+            ear: Ear::default(),
+            is_live: false,
             readings: Readings::default(),
             bins: [0.; BINS],
-            last_playing: None,
+            shaped: None,
             new_highs: true,
         }
     }
@@ -496,22 +502,26 @@ fn pair_stats(left: &[f32], right: &[f32]) -> ([f64; BINS], Option<f64>) {
 
 impl Gain {
     fn listen(&mut self, news: &News) -> bool {
-        let playing = news.song.is_playing;
         let before = self.readings;
         let old_bins = self.bins;
-        let was_playing = self.last_playing.is_some();
-        if playing && !was_playing {
-            self.new_highs = true;
-            self.bins.fill(0.);
-        }
         let seen = self.seen;
         let slices = news.ask.slices(&mut self.seen);
+        let was_song = self.ear.is_song;
+        let is_live = self.ear.hear(&slices, news);
+        let was_live = std::mem::replace(&mut self.is_live, is_live);
+        let begins = self.ear.is_song && !was_song;
+        self.new_highs |= begins;
+        if begins || is_live && !was_live {
+            self.bins.fill(0.);
+            self.shaped = None;
+        }
         // The window was closed for so long that it does not know what it has missed, or the
         // device was made anew meanwhile.
         self.new_highs |= self.seen < seen || self.seen - seen > slices.len() as u64;
         for (at, slice) in slices {
             if at.is_none() {
-                // A window can miss a short stop between two pictures.
+                // A window can miss a short stop between two pictures. What one plays while the
+                // song stands is not a part of it.
                 self.new_highs = true;
                 continue;
             }
@@ -522,16 +532,17 @@ impl Gain {
             };
             self.readings.high = Some([high[0].max(slice.input), high[1].max(slice.output)]);
         }
+        let (mut left, mut right) = ([0.; 2048], [0.; 2048]);
+        // None while the device writes, and none of a bypassed one: then the last picture stays.
+        // Asked also in silence, so that the samples are there when a sound begins.
+        let n = news.ask.pair(&mut left, &mut right);
         self.readings.bars = [[0.; 2]; 2];
-        if playing {
+        if is_live {
             self.readings.bars =
                 [news.meters.input, news.meters.output].map(|side| side.map(meter_way));
-            let (mut left, mut right) = ([0.; 2048], [0.; 2048]);
-            // None while the device writes, and none of a bypassed one: then the last picture stays.
-            let n = news.ask.pair(&mut left, &mut right);
-            let last = *self.last_playing.get_or_insert(news.now);
+            let last = *self.shaped.get_or_insert(news.now);
             if n > 0 {
-                self.last_playing = Some(news.now);
+                self.shaped = Some(news.now);
                 let dt = news.now.saturating_duration_since(last).as_secs_f64();
                 let fall = (-1.6 * dt).exp();
                 let (bins, correlation) = pair_stats(&left[..n], &right[..n]);
@@ -542,12 +553,11 @@ impl Gain {
                 self.readings.correlation = correlation;
             }
         } else {
-            self.last_playing = None;
             self.readings.correlation = None;
         }
         self.readings != before
             || self.bins != old_bins
-            || (playing != was_playing && self.bins.iter().any(|&bin| bin > 0.))
+            || (is_live != was_live && self.bins.iter().any(|&bin| bin > 0.))
     }
 }
 
@@ -558,17 +568,17 @@ impl Alive for Gain {
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
         let on = shown.is_on;
-        let playing = shown.song.is_playing && on;
-        let bars = if playing {
+        let is_live = self.is_live && on;
+        let bars = if is_live {
             self.readings.bars
         } else {
             [[0.; 2]; 2]
         };
-        let correlation = self.readings.correlation.filter(|_| playing);
+        let correlation = self.readings.correlation.filter(|_| is_live);
         vec![
             grid_picture(layout, on),
             meters(layout, bars, on),
-            contour(layout, self.bins, playing, on),
+            contour(layout, self.bins, is_live, on),
             directions(layout, shown.heard, shown.values, on),
             correlation_picture(layout, correlation, on),
         ]
@@ -579,7 +589,7 @@ impl Alive for Gain {
         let Readings {
             high, correlation, ..
         } = self.readings;
-        let correlation = correlation.filter(|_| on && shown.song.is_playing);
+        let correlation = correlation.filter(|_| on);
         let warning = correlation.filter(|&r| r < 0.).map(|_| warning_word(on));
         let number = |text: String, tint, size| {
             axis_word(text)
@@ -740,8 +750,8 @@ fn radii(bins: [f64; BINS]) -> [f64; BINS] {
     radii
 }
 
-fn contour(layout: Layout, bins: [f64; BINS], playing: bool, on: bool) -> Picture {
-    let strength: f32 = if playing { 1. } else { 0.5 };
+fn contour(layout: Layout, bins: [f64; BINS], is_live: bool, on: bool) -> Picture {
+    let strength: f32 = if is_live { 1. } else { 0.5 };
     let has_shape = bins != [0.; BINS];
     let strength_in_picture = if has_shape { f64::from(strength) } else { 0. };
     Picture {
@@ -906,8 +916,28 @@ pub(in crate::effect_panel) mod captures {
                 prepare: Some(|panels, data, cx| {
                     let (slot, mut bench) = prepare(panels, data, &[], &[], cx);
                     bench.show(2., (&guitars, None), slot, panels, cx);
-                    bench.stand(480, &|_| [0.; 2]);
+                    bench.stand(9_600, &|_| [0.; 2]);
                     bench.tell(|news| panels.hear(slot, news, cx));
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-gain-live",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let (slot, mut bench) = prepare(panels, data, &[], &[], cx);
+                    bench.show(2., (&guitars, None), slot, panels, cx);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                    let sound = |frame| {
+                        let [left, right] = guitars(frame);
+                        [left * 0.5, right]
+                    };
+                    for _ in 0..2 {
+                        bench.stand(4_096, &sound);
+                        bench.tell(|news| panels.hear(slot, news, cx));
+                    }
                 }),
                 ..PLAIN
             },

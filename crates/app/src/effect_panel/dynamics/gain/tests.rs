@@ -1,7 +1,7 @@
 //! Compare the Gain window with a device and use its controls in a test window.
 
 use super::bench::Bench;
-use super::test_parts::{self, paint, parameters, peak, room, tone, values, width};
+use super::test_parts::{self, paint, parameters, peak, room, silence, tone, values, width};
 use super::*;
 use crate::effect_panel::family::homes::{self, Look};
 use crate::effect_panel::tests::center;
@@ -275,6 +275,8 @@ fn the_highest_begin_anew_with_play_and_not_with_a_loop() {
     let stopped = own.readings.high.unwrap();
     assert!((db(stopped[0]) - peak(&last)).abs() < 1e-6);
     assert!((db(stopped[1]) - peak(&last)).abs() < 1e-6);
+    bench.stand(9_600, &silence);
+    assert!(hear(&mut own, &bench));
     assert_eq!(own.readings.bars, [[0.; 2]; 2]);
     assert_eq!(own.readings.correlation, None);
     assert!(!hear(&mut own, &bench));
@@ -629,6 +631,85 @@ fn what_does_nothing_is_quiet_and_says_why(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn live_gain_moves_the_bars_fan_and_correlation_and_keeps_the_song_peaks(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let live = cx.read(|cx| {
+        let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+        panel.family.as_ref().unwrap().1.clone()
+    });
+    let picture = |cx: &mut VisualTestContext| {
+        paint(cx);
+        cx.read(|cx| {
+            let live = live.read(cx);
+            (
+                live.kept.made_of(1),
+                live.kept.made_of(2),
+                live.kept.made_of(4)[0],
+            )
+        })
+    };
+    let mut bench = bench(&[]);
+    for _ in 0..2 {
+        bench.play(4_096, &tone(-18.), None);
+        tell(&panels, &bench, cx);
+    }
+    let (_, song_fan, _) = picture(cx);
+    assert_eq!(song_fan[BINS], 1.);
+    let high = cx.read(|cx| live.read(cx).shown().own::<Gain>().readings.high.unwrap());
+    assert!(high.into_iter().all(|peak| (db(peak) + 18.).abs() < 0.1));
+    bench.stand(9_600, &silence);
+    tell(&panels, &bench, cx);
+    let (_, resting_fan, resting_correlation) = picture(cx);
+    assert_eq!(&resting_fan[..BINS], &song_fan[..BINS]);
+    assert_eq!(resting_fan[BINS], 0.5);
+
+    let tone = tone(-6.);
+    let sound = move |frame| {
+        let sample = tone(frame)[0];
+        [sample, -0.5 * sample]
+    };
+    bench.stand(4_096, &sound);
+    tell(&panels, &bench, cx);
+    let (bars, live_fan, correlation) = picture(cx);
+    let [left_in, right_in, left_out, right_out] = bars[..4] else {
+        panic!("two bars for each side");
+    };
+    assert!(left_in > right_in && right_in > 0.);
+    assert!(left_out > right_out && right_out > 0.);
+    // It begins empty, without the shape of the song.
+    let directions = live_fan[..BINS].iter().filter(|&&bin| bin > 0.);
+    assert_eq!(directions.count(), 1);
+    assert_eq!(live_fan[BINS], 1.);
+    assert!((correlation + 1.).abs() < 1e-6);
+    cx.read(|cx| {
+        let shown = live.read(cx).shown();
+        let own = shown.own::<Gain>();
+        assert!(own.is_live && !shown.song.is_playing);
+        assert_eq!(own.readings.high, Some(high));
+    });
+
+    bench.stand(9_600, &silence);
+    tell(&panels, &bench, cx);
+    let (bars, fan, correlation) = picture(cx);
+    assert_eq!(bars[..4], [0.; 4]);
+    assert_eq!(&fan[..BINS], &live_fan[..BINS]);
+    assert_eq!(fan[BINS], 0.5);
+    assert_eq!(correlation, resting_correlation);
+    cx.read(|cx| {
+        let shown = live.read(cx).shown();
+        let own = shown.own::<Gain>();
+        assert!(!own.is_live);
+        assert_eq!(own.readings.correlation, None);
+        assert_eq!(own.readings.high, Some(high));
+    });
+    for _ in 0..10 {
+        bench.stand(1_440, &silence);
+        let (_, wants) = live.update(cx, |live, cx| bench.tell(|news| live.hear(news, cx)));
+        assert!(!wants.pictures);
+    }
+}
+
+#[gpui::test]
 fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx, &[]);
     let live = cx.read(|cx| {
@@ -657,11 +738,11 @@ fn at_rest_nothing_is_drawn(cx: &mut TestAppContext) {
         tell(&panels, &bench, cx);
     }
     assert_ne!(made(cx), expected);
-    bench.stand(480, &tone(0.));
+    bench.stand(9_600, &silence);
     tell(&panels, &bench, cx);
     let stopped = made(cx);
     for _ in 0..10 {
-        bench.stand(480, &tone(0.));
+        bench.stand(480, &silence);
         tell(&panels, &bench, cx);
         assert_eq!(made(cx), stopped);
     }
@@ -835,4 +916,30 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
     fits(t!("Peak Change"), width(t!("Peak Change"), 12.), 100.);
     fits("peak change", width("−96.0 dB", 25.), PEAK_CHANGE.2 - 100.);
     fits("correlation", width("−100", 12.) + 3., CORRELATION_VALUE.2);
+}
+
+#[gpui::test]
+fn the_song_begins_without_the_fan_of_the_count_in(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let fan = |cx: &mut VisualTestContext| {
+        cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            let own = panel.own::<Gain>(cx);
+            let sides = own.bins.iter().filter(|&&bin| bin > 0.).count();
+            (own.is_live, sides)
+        })
+    };
+    let mut bench = bench(&[]);
+    tell(&panels, &bench, cx);
+    bench.count_in(4_096, &|frame| [tone(-6.)(frame)[0], 0.]);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (true, 1));
+    bench.count_in(9_600, &silence);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (false, 1));
+    bench.count_in(4_096, &|frame| [tone(-6.)(frame)[0], 0.]);
+    tell(&panels, &bench, cx);
+    bench.play(4_096, &|frame| [0., tone(-6.)(frame)[0]], None);
+    tell(&panels, &bench, cx);
+    assert_eq!(fan(cx), (true, 1));
 }
