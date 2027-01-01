@@ -6254,6 +6254,9 @@ msgstr "“一起播放”帮助"
 msgid "Play Together is on"
 msgstr "已打开“一起播放”"
 
+msgid "Play Together is waiting to share the tempo change. Check that the disk is connected and has free space."
+msgstr "“一起播放”正在等待共享速度更改。请检查磁盘是否已连接、是否有可用空间。"
+
 msgid "Play Together works only in Main. You are in “{alternative}”."
 msgstr "“一起播放”只能在主版本中使用。你在“{alternative}”中。"
 
@@ -7887,8 +7890,8 @@ msgstr "有人在 Compressor 聆听时改了它的设置。请重新匹配响度
 msgid "Somebody else has edited the song at the same moment as you, and Moss could not put both together: {error}. Check that the music is where it belongs."
 msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{error}。请检查音乐是否在正确的位置。"
 
-msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Check that the disk is connected and has free space. The others get it after your next edit."
-msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能存储：{error}。请检查磁盘是否已连接、是否有可用空间。你下次编辑之后，其他人就会收到。"
+msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Moss will try again. Check that the disk is connected and has free space."
+msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能保存：{error}。Moss 会重试。请检查磁盘是否已连接、是否有可用空间。"
 
 msgid "Somebody else is in there"
 msgstr "有其他人在里面"

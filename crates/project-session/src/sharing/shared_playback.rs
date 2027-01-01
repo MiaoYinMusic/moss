@@ -81,6 +81,8 @@ pub(super) struct SharedPlayback {
     /// The others do not have the tempo of this computer yet, because this edit still waits for
     /// the disk here.
     pub waits_for: Option<ChangeId>,
+    /// A listener waiting at rest gets one notice until the wait ends.
+    has_told_disk_wait: bool,
 }
 
 struct Pending {
@@ -473,6 +475,7 @@ impl SharedPlayback {
         }
         if !command.playing {
             self.start = None;
+            self.has_told_disk_wait = false;
             if core.transport.playing || core.playing_from_rest() {
                 core.stop_playing();
             }
@@ -522,6 +525,7 @@ impl SharedPlayback {
             self.connection_lost(core);
         }
         let Some(client) = client else {
+            self.has_told_disk_wait = false;
             if let Some(start) = self.start.take().filter(|start| !start.plays_on) {
                 core.play_from(start.tick);
             }
@@ -551,11 +555,25 @@ impl SharedPlayback {
             return;
         }
         let Some(command) = self.command.filter(|it| self.is_in_step && it.playing) else {
+            self.has_told_disk_wait = false;
             return;
         };
         let heard = now + lead(core);
+        let has_tempo = !self.needs_anchor && has_tempo(&command, core.editor.project().tempo());
+        let disk_wait = !has_tempo
+            && self.waits_for.is_some()
+            && self
+                .start
+                .is_some_and(|start| !start.plays_on && heard >= start.at - NOW)
+            && !core.editor.is_written();
+        if disk_wait && !self.has_told_disk_wait {
+            core.notice(
+                "Play Together is waiting to share the tempo change. Check that the disk is \
+                 connected and has free space.",
+            );
+        }
+        self.has_told_disk_wait = disk_wait;
         let tempo = core.editor.project().tempo();
-        let has_tempo = !self.needs_anchor && has_tempo(&command, tempo);
         if let Some(start) = self.start
             && has_tempo
         {

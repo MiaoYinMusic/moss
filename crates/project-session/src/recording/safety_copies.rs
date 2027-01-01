@@ -71,6 +71,8 @@ pub(super) struct SafetyCopies {
     again_at: Option<u64>,
     /// How often the disk has refused since it last did what it was told.
     refusals: u32,
+    /// When to retry a refused append, in host time, and how often it has failed.
+    write_retry: Option<(u64, u32)>,
     /// The person knows that one of these was about a take.
     has_told_refusal: bool,
     /// The person knows that only Save As helps.
@@ -188,6 +190,7 @@ impl SafetyCopies {
     /// when all edits of a tick are written, because the next ones wait for the flush.
     pub fn look(&mut self, core: &mut Core, is_shared: bool) -> Vec<FileHash> {
         let mut found = self.poll_flush(core);
+        self.retry_write(core);
         self.look_for_edits(core);
         if !is_shared && self.landed.is_empty() && self.flushing.is_none() {
             // Nobody waits for them. Once there is a take, somebody can share the song before the
@@ -203,6 +206,29 @@ impl SafetyCopies {
             found.extend(self.wait(core));
         }
         found
+    }
+
+    fn retry_write(&mut self, core: &mut Core) {
+        if core.editor.is_written() {
+            self.write_retry = None;
+            return;
+        }
+        let now = core.engine.host_time();
+        match self.write_retry {
+            None => self.write_retry = Some((retry_at(now, 0, 0), 1)),
+            Some((at, refusals)) if at <= now && self.flushing.is_none() => {
+                if core.editor.folder().is_some_and(ProjectFolder::is_replaced) {
+                    self.tell_loss(core);
+                } else {
+                    core.editor.write_waiting();
+                }
+                let ended = core.engine.host_time();
+                let rest = ended.saturating_sub(now) * PART_OF_THE_TIME;
+                self.write_retry = (!core.editor.is_written())
+                    .then(|| (retry_at(ended, refusals, rest), refusals + 1));
+            }
+            Some(_) => {}
+        }
     }
 
     /// Without a sound device, the time stands still until the next tick.
@@ -255,6 +281,7 @@ impl SafetyCopies {
     pub fn disk_is_well(&mut self, core: &mut Core) {
         self.again_at = None;
         self.refusals = 0;
+        self.write_retry = None;
         self.look_for_edits(core);
         self.saved_edits = self.waiting.len();
         if let Some(flushing) = &mut self.flushing {
@@ -282,6 +309,7 @@ impl SafetyCopies {
         self.saved_edits = 0;
         self.again_at = None;
         self.refusals = 0;
+        self.write_retry = None;
         self.has_told_refusal = false;
         self.has_told_loss = false;
     }
@@ -423,9 +451,7 @@ impl SafetyCopies {
             Err(_) => {
                 let is_about_a_take = !takes.is_empty();
                 self.landed.splice(0..0, takes);
-                let pause = host_time_from_nanos(AGAIN_NANOS << self.refusals.min(12));
-                let most = host_time_from_nanos(AGAIN_AT_LATEST_NANOS).max(rest);
-                self.again_at = Some(now + pause.min(most));
+                self.again_at = Some(retry_at(now, self.refusals, rest));
                 let has_lost = core.editor.folder().is_some_and(ProjectFolder::has_lost);
                 if has_lost {
                     self.tell_loss(core);
@@ -445,6 +471,12 @@ impl SafetyCopies {
             }
         }
     }
+}
+
+fn retry_at(now: u64, refusals: u32, rest: u64) -> u64 {
+    let pause = host_time_from_nanos(AGAIN_NANOS << refusals.min(12));
+    let most = host_time_from_nanos(AGAIN_AT_LATEST_NANOS).max(rest);
+    now + pause.min(most)
 }
 
 /// The log names the audio files, so these have to be there before it.
