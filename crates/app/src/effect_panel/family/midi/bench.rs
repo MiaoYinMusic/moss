@@ -7,6 +7,7 @@ use moss_project_model::{
     KeySignature, MidiChain, MidiEffect, MidiLights, MidiPlayer, Performance, PlayNote,
     TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
 };
+use std::cell::Cell;
 use std::time::Instant;
 
 const BPM: f64 = 120.;
@@ -23,6 +24,8 @@ pub(in crate::effect_panel::family) struct Bench {
     pub notes: Vec<PlayNote>,
     /// The key changes of this song, for the picture and the score.
     pub keys: Vec<(Ticks, KeySignature)>,
+    /// How often the window has asked for the chain.
+    pub asked: Cell<usize>,
     lights: MidiLights,
     player: MidiPlayer,
 }
@@ -103,7 +106,12 @@ pub(in crate::effect_panel::family) fn drag(
 }
 
 impl Ask for Bench {
+    fn song_key(&self, at: Ticks) -> KeySignature {
+        self.chain_of_song().song_key(at)
+    }
+
     fn chain(&self) -> Option<MidiChain> {
+        self.asked.set(self.asked.get() + 1);
         Some(self.chain_of_song())
     }
 
@@ -129,6 +137,7 @@ impl Bench {
             is_playing: false,
             notes: Vec::new(),
             keys: Vec::new(),
+            asked: Cell::new(0),
             lights: MidiLights::default(),
             player: MidiPlayer::default(),
         }

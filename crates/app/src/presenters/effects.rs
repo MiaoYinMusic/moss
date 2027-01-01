@@ -6,7 +6,8 @@ use std::time::Instant;
 use gpui::{App, AppContext, Entity};
 use moss_effects::Loudness;
 use moss_project_model::{
-    Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+    Automated, Bars, KeySignature, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+    Ticks,
 };
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
 use moss_project_session::wave_synth::{
@@ -86,6 +87,10 @@ impl Ask for Asked<'_> {
 
     fn sampler(&self) -> Option<sampler::View> {
         self.session.sampler_shown(self.slot)
+    }
+
+    fn song_key(&self, at: Ticks) -> KeySignature {
+        self.session.project().keys().at(at)
     }
 
     fn chain(&self) -> Option<MidiChain> {

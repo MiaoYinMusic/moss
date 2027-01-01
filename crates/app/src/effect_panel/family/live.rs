@@ -9,7 +9,7 @@ use gpui::{
     px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
-use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
+use moss_project_model::{Bars, KeySignature, MidiChain, MidiLights, Ticks, chord_start};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
@@ -107,6 +107,10 @@ pub trait Ask {
     }
     fn sampler(&self) -> Option<sampler::View> {
         None
+    }
+    /// The written key of the song at this place.
+    fn song_key(&self, _at: Ticks) -> KeySignature {
+        KeySignature::default()
     }
     /// A MIDI effect alone, with all that it is heard with: the knob and the steps in a hand, the
     /// curves, the bars, the tempo and the key of the song. It says what becomes of notes and

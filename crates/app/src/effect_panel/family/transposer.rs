@@ -345,8 +345,17 @@ impl Transposer {
         }
     }
 
-    fn ways(&self, map: &Map) -> Vec<Way> {
-        match self.strikes.state() {
+    /// While it is off, it shows what it would do.
+    fn state(&self, on: bool) -> State {
+        if on {
+            self.strikes.state()
+        } else {
+            State::Example
+        }
+    }
+
+    fn ways(&self, map: &Map, state: State) -> Vec<Way> {
+        match state {
             State::Example => EXAMPLE
                 .map(|key| {
                     let Route { to, corrected } = map.route(key);
@@ -372,8 +381,7 @@ impl Transposer {
         }
     }
 
-    fn lit(&self, map: &Map, ways: &[Way]) -> Vec<pictures::Lit> {
-        let state = self.strikes.state();
+    fn lit(&self, map: &Map, state: State, ways: &[Way]) -> Vec<pictures::Lit> {
         if state == State::LastPlayed {
             return Vec::new();
         }
@@ -398,8 +406,7 @@ impl Transposer {
 impl Alive for Transposer {
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let at = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
-        let song_key = news.ask.chain().map(|chain| chain.song_key(at));
-        let mut wants = self.follow(news.heard, song_key.unwrap_or_default());
+        let mut wants = self.follow(news.heard, news.ask.song_key(at));
         let Self {
             strikes,
             held,
@@ -428,19 +435,21 @@ impl Alive for Transposer {
     }
 
     fn pictures(&self, shown: &Shown, _: Layout) -> Vec<Picture> {
-        let map = self.shown_map(shown.heard);
+        let (map, state) = (self.shown_map(shown.heard), self.state(shown.is_on));
+        let lit = self.lit(&map, state, &self.ways(&map, state));
         vec![
             pictures::keyboards(&map, shown.is_on),
             pictures::ruler(map.setting.by, shown.is_on),
-            pictures::playing(&map, self.lit(&map, &self.ways(&map)), shown.is_on),
+            pictures::playing(&map, lit, shown.is_on),
         ]
     }
 
     fn words(&self, shown: &Shown, _: Layout) -> Vec<(Frame, Div)> {
         let map = self.shown_map(shown.heard);
-        let ways = self.ways(&map);
-        let lit = self.lit(&map, &ways);
-        pictures::words(&map, self.strikes.state(), &ways, &lit, shown.is_on)
+        let state = self.state(shown.is_on);
+        let ways = self.ways(&map, state);
+        let lit = self.lit(&map, state, &ways);
+        pictures::words(&map, state, &ways, &lit, shown.is_on)
     }
 }
 

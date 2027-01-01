@@ -357,12 +357,29 @@ fn at_rest_it_draws_nothing(cx: &mut TestAppContext) {
 #[gpui::test]
 fn it_is_grey_while_it_is_off(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[(MORE, SONG_KEY)]);
+    desk.bench.notes = vec![held(66, 0., 1.)];
+    desk.play_to(2.);
     let mut data = desk.cx.read(|cx| desk.panel.read(cx).data.clone());
     data.bypassed = true;
     let set = |panels: &mut Panels, cx: &mut Context<Panels>| panels.set_data(vec![data], cx);
     desk.panels.update(desk.cx, set);
     desk.paint();
-    desk.with_shown(|_, shown| assert!(!shown.is_on));
+    desk.with_shown(|own, shown| {
+        assert!(!shown.is_on);
+        // It shows what it would do, and not what was played last.
+        let picture = own.pictures(shown, LAYOUT).pop().unwrap();
+        assert!(!(picture.draw)(live::bounds(picture.at)).is_empty());
+    });
+}
+
+#[gpui::test]
+fn it_makes_no_chain_while_nothing_happens(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[(MORE, SONG_KEY)]);
+    let asked = desk.bench.asked.get();
+    for _ in 0..10 {
+        desk.hear();
+    }
+    assert_eq!(desk.bench.asked.get(), asked);
 }
 
 #[gpui::test]
@@ -655,7 +672,12 @@ fn without_a_tone_nothing_is_corrected(cx: &mut TestAppContext) {
     }
     hands.own(|own| {
         let map = own.map();
-        let row = pictures::Row::new(map.setting, State::Example, &own.ways(&map), true);
+        let row = pictures::Row::new(
+            map.setting,
+            State::Example,
+            &own.ways(&map, State::Example),
+            true,
+        );
         assert_eq!(row.hint, Some("No Tones · Unchanged"));
     });
 }
@@ -704,6 +726,29 @@ fn one_sets_a_scale_with_the_keys_alone(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace z");
     frame(cx);
     assert_eq!(knobs(cx), expected);
+    // A click brings the keys here, also from a number that belongs to the window alone.
+    for _ in 0..24 {
+        cx.simulate_keystrokes("tab");
+        frame(cx);
+        let name = name_in_focus(cx);
+        if name.starts_with("Scale") && !name.starts_with("Scale Steps") {
+            break;
+        }
+    }
+    assert!(name_in_focus(cx).starts_with("Scale"));
+    let keys = Keys {
+        from: 72,
+        count: 24,
+    };
+    let key = keys
+        .place(cx.debug_bounds(EDIT_SCALE).unwrap(), 74)
+        .unwrap();
+    let at = gpui::point(key.center().x, key.bottom() - px(5.));
+    cx.simulate_click(at, Modifiers::none());
+    frame(cx);
+    cx.simulate_keystrokes("right");
+    frame(cx);
+    assert_eq!(name_in_focus(cx), "Edit scale, E♭4, in the scale");
     cx.simulate_keystrokes("space");
     frame(cx);
     assert!(cx.read(|cx| whole.document.read(cx).session().transport().playing));
@@ -764,8 +809,8 @@ fn a_held_note_keeps_its_way_when_the_key_changes(cx: &mut TestAppContext) {
         desk.play_to(beat);
         desk.own(|own| {
             let map = own.map();
-            let ways = own.ways(&map);
-            let lit = own.lit(&map, &ways);
+            let ways = own.ways(&map, State::Playing);
+            let lit = own.lit(&map, State::Playing, &ways);
             assert_eq!(ways.len(), expected);
             for (way, lit) in ways.iter().zip(lit) {
                 let sounds = at_start(&sounds, way.note.tick);
@@ -790,8 +835,8 @@ fn a_note_far_away_is_drawn_in_the_octave_that_is_there(cx: &mut TestAppContext)
     desk.play_to(0.5);
     desk.own(|own| {
         let map = own.map();
-        let ways = own.ways(&map);
-        let lit = own.lit(&map, &ways);
+        let ways = own.ways(&map, State::Playing);
+        let lit = own.lit(&map, State::Playing, &ways);
         assert_eq!(lit.len(), 1);
         let to = at_start(&sounds, 0).unwrap();
         assert_eq!(ways[0].to, Some(to));
@@ -819,7 +864,12 @@ fn five_held_notes_are_four_pairs_and_a_number(cx: &mut TestAppContext) {
     desk.play_to(1.);
     let row = |own: &Transposer| {
         let map = own.map();
-        pictures::Row::new(map.setting, own.strikes.state(), &own.ways(&map), true)
+        pictures::Row::new(
+            map.setting,
+            own.state(true),
+            &own.ways(&map, own.state(true)),
+            true,
+        )
     };
     let playing = desk.own(row);
     assert_eq!(playing.more.as_deref(), Some("+1"));
@@ -834,7 +884,7 @@ fn five_held_notes_are_four_pairs_and_a_number(cx: &mut TestAppContext) {
     assert_eq!(playing.pairs, pairs);
     desk.with_shown(|own, shown| {
         let map = own.map();
-        let lit = own.lit(&map, &own.ways(&map)[..4]);
+        let lit = own.lit(&map, State::Playing, &own.ways(&map, State::Playing)[..4]);
         let pieces = |picture: Picture| {
             let shapes = (picture.draw)(live::bounds(picture.at));
             let count = shapes.iter().map(|shape| drawing::places(shape).len());
