@@ -90,8 +90,53 @@ pub(crate) fn settings_lost(plugin: &str, track: &str) -> String {
     format!("Moss did not get the last settings of “{plugin}” on “{track}”.")
 }
 
-/// How many edits of one agent that others have crossed the window tells one by one.
+/// How many details the window shows before a total.
 const SHOWN_CROSSINGS: usize = 3;
+
+/// Notices about a person's own edits from one round of settling alternatives.
+#[derive(Default)]
+struct CrossingNotices {
+    place: Option<usize>,
+    details: Vec<(String, usize)>,
+    edits: HashSet<ChangeId>,
+    reports: usize,
+}
+
+impl CrossingNotices {
+    fn add(&mut self, why: String, changes: Vec<ChangeId>, place: usize) {
+        self.place = Some(place);
+        self.edits.extend(changes);
+        self.reports += 1;
+        if let Some((_, count)) = self.details.iter_mut().find(|(text, _)| *text == why) {
+            *count += 1;
+        } else if self.details.len() < SHOWN_CROSSINGS {
+            self.details.push((why, 1));
+        }
+    }
+
+    fn show(self, core: &mut Core) {
+        let Some(place) = self.place else {
+            return;
+        };
+        let end = core.changed.notices.len();
+        for (why, n) in self.details {
+            if n == 1 {
+                core.notice(why);
+            } else {
+                let repeated = format!("Repeated {n} times.");
+                core.notice(format!("{why} {repeated}"));
+            }
+        }
+        if self.reports > SHOWN_CROSSINGS {
+            let n = self.edits.len();
+            core.notice(format!(
+                "This has happened to {n} of your edits in all. Look at Undo History."
+            ));
+        }
+        // A later notice, such as a disk error, should still be the banner.
+        core.changed.notices[place..].rotate_left(end - place);
+    }
+}
 
 /// Kept with a job until its one edit is ready to commit.
 #[derive(Clone)]
@@ -181,12 +226,12 @@ impl Session {
 
     /// Takes back what does not fit together with what others did at the same time. Tells
     /// the person in the window, and keeps it for the agent that has done it.
-    fn settle_crossings(&mut self) {
+    fn settle_crossings(&mut self, notices: &mut CrossingNotices) {
         if self.is_in_a_recording() {
             return;
         }
         match self.core.editor.settle_crossings() {
-            Ok(crossings) => self.tell(None, crossings),
+            Ok(crossings) => self.tell(None, crossings, notices),
             // The song shows it already. What their authors should know comes in the next tick.
             Err(EditError::Disk(error)) => self.core.notice(format!(
                 "Somebody else has edited the song at the same moment as you. Moss has put both \
@@ -202,11 +247,11 @@ impl Session {
 
     /// The same in the alternatives that are closed here, some time after it has come. A thread
     /// does the work.
-    fn settle_elsewhere(&mut self) {
+    fn settle_elsewhere(&mut self, notices: &mut CrossingNotices) {
         let is_recording = self.is_in_a_recording();
         let told = (self.sharing).settle_elsewhere(&mut self.core, is_recording);
         match told {
-            Some((id, Ok(crossings))) => self.tell(Some(id), crossings),
+            Some((id, Ok(crossings))) => self.tell(Some(id), crossings, notices),
             Some((id, Err(why))) => {
                 let why = why.trim_end_matches('.');
                 self.core.notice(self.in_place(
@@ -242,7 +287,12 @@ impl Session {
 
     /// What has become of edits of this person and their agents, in the open alternative or in a
     /// closed one.
-    fn tell(&mut self, closed: Option<ChangeId>, crossings: Vec<EditConflict>) {
+    fn tell(
+        &mut self,
+        closed: Option<ChangeId>,
+        crossings: Vec<EditConflict>,
+        notices: &mut CrossingNotices,
+    ) {
         // An agent can have made hundreds of steps without a connection.
         let mut of_agents = BTreeMap::<String, usize>::new();
         for crossing in crossings {
@@ -250,10 +300,13 @@ impl Session {
             // names can be others, but not the edits.
             let key = (crossing.changes.clone(), crossing.theirs, crossing.outcome);
             let is_new = self.told_crossings.insert(key);
-            let why = self.in_place(closed, crossing.text.clone());
             let Some(agent) = &crossing.author.agent else {
                 if is_new {
-                    self.core.notice(why);
+                    notices.add(
+                        self.in_place(closed, crossing.text),
+                        crossing.changes,
+                        self.core.changed.notices.len(),
+                    );
                 }
                 continue;
             };
@@ -263,6 +316,7 @@ impl Session {
                 *count += 1;
                 if *count <= SHOWN_CROSSINGS {
                     let agent = &agent.name;
+                    let why = self.in_place(closed, crossing.text.clone());
                     self.core.notice(format!("For {agent}: {why}"));
                 }
             }
@@ -557,14 +611,16 @@ impl Session {
         }
         self.stop_file();
         // The others get it with the original. In the copy, everything counts as done.
-        self.settle_crossings();
+        let mut notices = CrossingNotices::default();
+        self.settle_crossings(&mut notices);
         let mut not_settled = Vec::new();
         for (id, told) in self.sharing.settle_all_elsewhere(&mut self.core) {
             match told {
-                Ok(crossings) => self.tell(Some(id), crossings),
+                Ok(crossings) => self.tell(Some(id), crossings, &mut notices),
                 Err(why) => not_settled.push((id, why)),
             }
         }
+        notices.show(&mut self.core);
         // This song stays behind, and nobody asks the disk for it any more.
         self.finish_copies();
         // If this fails, a take that the disk has refused must still wait here.
@@ -1896,8 +1952,10 @@ impl Session {
         // Somebody else may stop the room.
         self.recording.hear(core);
         self.sharing.receive(core);
-        self.settle_crossings();
-        self.settle_elsewhere();
+        let mut notices = CrossingNotices::default();
+        self.settle_crossings(&mut notices);
+        self.settle_elsewhere(&mut notices);
+        notices.show(&mut self.core);
         self.sharing.look_at_take_backs(&mut self.core);
         if self.core.transport.playing && self.core.is_heard_alone() {
             // The room plays. Its first automation must not land where one listened alone.

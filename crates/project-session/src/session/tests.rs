@@ -400,6 +400,57 @@ fn recording_lets_go_of_region_gains_and_defers_new_ones() {
     assert!((after - gain_of(-6.)).abs() < 0.001, "{after}");
 }
 
+fn sync_edits(a: &mut Rig, b: &mut Rig) {
+    let next = a.editor().seen() + 1;
+    let changes: Vec<_> = a
+        .editor()
+        .unsent()
+        .chain(b.editor().unsent())
+        .cloned()
+        .collect();
+    for rig in [a, b] {
+        rig.core
+            .editor
+            .receive((next..).zip(changes.iter().cloned()))
+            .unwrap();
+    }
+}
+
+#[test]
+fn ten_crossed_edits_give_three_details_and_a_total() {
+    let (mut anna, mut ben) = (Rig::new("Anna"), Rig::new("Ben"));
+    let track = anna
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let regions: Vec<_> = (0..10)
+        .map(|i| {
+            anna.edit(|e| e.add_midi_clip(track, i * BAR, BAR, &format!("Region {i}")))
+                .unwrap()
+        })
+        .collect();
+    sync_edits(&mut anna, &mut ben);
+    for region in regions {
+        ben.edit(|e| e.set_clip_gain(&[region], -3.0)).unwrap();
+        anna.edit(|e| e.delete_clips(&[region])).unwrap();
+    }
+    sync_edits(&mut anna, &mut ben);
+    ben.tick();
+
+    let notices = ben.notices();
+    assert_eq!(notices.len(), 4, "{notices:?}");
+    assert!(
+        notices[..3]
+            .iter()
+            .all(|text| text.contains("Anna did “Delete Region”"))
+    );
+    assert_eq!(
+        notices[3],
+        "This has happened to 10 of your edits in all. Look at Undo History."
+    );
+    ben.tick();
+    assert_eq!(ben.notices(), notices);
+}
+
 #[test]
 fn both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect() {
     use moss_media_files::{Format, write_wav};
@@ -421,33 +472,18 @@ fn both_people_can_draw_effect_curves_even_when_only_one_hears_the_effect() {
     let voice = a.edit(|e| e.add_track(TrackKind::Audio, "", None)).unwrap();
     a.edit(|e| e.add_recording(voice, recording, 0, 0, ""))
         .unwrap();
-    let sync = |a: &mut Rig, b: &mut Rig| {
-        let next = a.editor().seen() + 1;
-        let changes: Vec<_> = a
-            .editor()
-            .unsent()
-            .chain(b.editor().unsent())
-            .cloned()
-            .collect();
-        for rig in [a, b] {
-            rig.core
-                .editor
-                .receive((next..).zip(changes.iter().cloned()))
-                .unwrap();
-        }
-    };
     let group = a.edit(|e| e.group_into_bus(&[voice], "Group")).unwrap();
     let mut lanes = Vec::new();
     for track in [voice, group, TrackId::OUTPUT] {
         let slot = a.insert_plugin(track, effect(), None).unwrap();
         lanes.push((track, slot, Automated::Parameter(slot, 7)));
     }
-    sync(&mut a, &mut b);
+    sync_edits(&mut a, &mut b);
     for &(_, _, of) in &lanes {
         a.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
         b.edit(|e| e.add_points(of, &[(BAR, 0.5)])).unwrap();
     }
-    sync(&mut a, &mut b);
+    sync_edits(&mut a, &mut b);
     assert_eq!(a.editor().document(), b.editor().document());
     for rig in [&mut a, &mut b] {
         rig.until("the recording", |s| {

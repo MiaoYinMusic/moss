@@ -6836,6 +6836,9 @@ msgstr "重复片段"
 msgid "Repeated hits that vary"
 msgstr "每次都不同的单击"
 
+msgid "Repeated {n} times."
+msgstr "共发生 {n} 次。"
+
 msgid "Repeats"
 msgstr "重复"
 
@@ -9104,6 +9107,9 @@ msgstr "这一项已移除。"
 
 msgid "This has happened to {count} of its edits in all."
 msgstr "它一共有 {count} 个编辑遇到了这种情况。"
+
+msgid "This has happened to {n} of your edits in all. Look at Undo History."
+msgstr "你的编辑共有 {n} 项遇到了这种情况。请查看“撤销历史记录”。"
 
 msgid "This input has only one channel. Choose input 1 and a mono format."
 msgstr "这个输入只有一个通道。请选取输入 1 和单声道格式。"

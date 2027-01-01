@@ -56,6 +56,8 @@ Splitting one region at different positions leaves both cuts. Two cuts at the sa
 
 If someone else has already built on that work, both operations stand. Moss tells you where to check. Recordings always survive. See the [simultaneous edits table](../development/project-model.md#when-two-people-edit-at-once) for more cases.
 
+When Moss reports crossed edits together, it shows up to three details across the alternatives. Identical messages show how often they occurred. If there are more than three reports before grouping, a final message gives the total number of affected edits and points to Undo History.
+
 ### A step is not taken back yet
 
 Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. If that person has another [alternative](../guide/key-commands.md#project-alternatives) open, it takes a few seconds more. Up to 0.2.14, Moss does it only in Main. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
