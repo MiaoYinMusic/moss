@@ -104,7 +104,7 @@ const MODS_PLAYING: FamilyCapture = modulation_page(|panels, data, cx| {
     play_modulation(panels, cx);
 });
 
-const MAP: FamilyCapture = on_the_map(|panels, data, cx| map_piano(panels, data, cx));
+const MAP: FamilyCapture = on_the_map(map_piano);
 const MAP_KIT: FamilyCapture = on_the_map(|panels, mut data, cx| {
     example::kit(&mut data);
     show(panels, data, "Whole Hits", example::mapped(7), cx);
