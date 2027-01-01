@@ -848,6 +848,45 @@ fn only_the_light_goes_when_the_key_comes_up(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn an_open_velocity_window_shows_the_example_in_another_song(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    play(&mut desk, 67, 84, 0., 0.5);
+    desk.play_to(1.5);
+    assert_eq!(desk.own(|own| own.state(true)), State::LastPlayed);
+
+    desk.panels
+        .update(desk.cx, |panels, cx| panels.song_changed(cx));
+    desk.paint();
+    desk.own(|own| {
+        let state = own.state(true);
+        assert_eq!(state, State::Example);
+        assert_eq!(own.pairs(state).len(), KEPT);
+    });
+}
+
+#[gpui::test]
+fn a_closed_velocity_window_shows_the_example_when_reopened_in_another_song(
+    cx: &mut TestAppContext,
+) {
+    let mut desk = open(cx);
+    play(&mut desk, 67, 84, 0., 0.5);
+    desk.play_to(1.5);
+    assert_eq!(desk.own(|own| own.state(true)), State::LastPlayed);
+
+    let data = desk.panel.read_with(desk.cx, |panel, _| panel.data.clone());
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.close(7, cx);
+        panels.song_changed(cx);
+        panels.open_as(data, Some(&VELOCITY), cx);
+    });
+    desk.panel = desk
+        .panels
+        .read_with(desk.cx, |panels, _| panels.get(7).unwrap().panel.clone());
+    desk.paint();
+    assert_eq!(desk.own(|own| own.state(true)), State::Example);
+}
+
+#[gpui::test]
 fn the_names_that_fit_leave_the_bars_clear(cx: &mut TestAppContext) {
     const TEST: &str = concat!(
         "effect_panel::family::velocity::tests::",

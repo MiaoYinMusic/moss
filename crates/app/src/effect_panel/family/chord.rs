@@ -233,6 +233,10 @@ impl Chords {
 }
 
 impl Alive for Chords {
+    fn forget(&mut self) {
+        self.strikes.forget();
+    }
+
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let numbers = Numbers(news.heard);
         let mut is_new = self.strikes.hear(news);

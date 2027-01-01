@@ -113,6 +113,10 @@ impl Strikes {
         }
     }
 
+    pub fn forget(&mut self) {
+        *self = Self::new(self.reach);
+    }
+
     /// For [`Alive::hear`], with each picture. Returns whether something is different now. It
     /// asks for the chain only if a note has come in.
     ///

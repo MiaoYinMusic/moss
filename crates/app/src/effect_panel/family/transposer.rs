@@ -405,6 +405,12 @@ impl Transposer {
 }
 
 impl Alive for Transposer {
+    fn forget(&mut self) {
+        self.strikes.forget();
+        self.held.clear();
+        self.recent.clear();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let at = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
         let mut wants = self.follow(news.heard, news.ask.song_key(at));

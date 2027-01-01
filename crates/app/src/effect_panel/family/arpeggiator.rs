@@ -328,6 +328,11 @@ impl Arpeggio {
 }
 
 impl Alive for Arpeggio {
+    fn forget(&mut self) {
+        self.strikes.forget();
+        self.keys = Keys::default();
+    }
+
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let numbers = Numbers(news.heard);
         self.written = None;

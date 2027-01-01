@@ -300,6 +300,12 @@ impl Velocity {
 }
 
 impl Alive for Velocity {
+    fn forget(&mut self) {
+        self.strikes.forget();
+        self.played.clear();
+        self.group = (Ticks::MIN, BTreeSet::new());
+    }
+
     fn holding(&mut self, grip: Option<u16>, on: bool) {
         self.curve_in_hand =
             (grip == Some(CURVE)).then(|| self.curve_in_hand.unwrap_or_else(|| self.shown_key(on)));

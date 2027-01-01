@@ -300,6 +300,11 @@ impl Repeater {
 }
 
 impl Alive for Repeater {
+    fn forget(&mut self) {
+        self.strikes.forget();
+        self.played = None;
+    }
+
     fn holding(&mut self, grip: Option<u16>, on: bool) {
         self.is_held = grip.is_some();
         self.pitch_in_hand = (grip == Some(PITCH)).then(|| {

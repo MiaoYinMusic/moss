@@ -594,7 +594,12 @@ impl Panels {
     }
 
     /// The same samples can be in the other song, and the same device with other values.
-    pub fn song_changed(&self, cx: &mut App) {
+    pub fn song_changed(&mut self, cx: &mut App) {
+        for (_, left) in self.left.values_mut() {
+            if let Some(alive) = &mut left.alive {
+                alive.forget();
+            }
+        }
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
@@ -603,9 +608,11 @@ impl Panels {
                 p.let_go(false, cx);
                 p.close_card(false, cx);
                 p.stop_waiting(cx);
-                if std::mem::take(&mut p.solo) {
-                    cx.notify();
+                p.solo = false;
+                if let Some((_, live)) = &p.family {
+                    live.update(cx, Live::forget);
                 }
+                cx.notify();
             });
         }
     }

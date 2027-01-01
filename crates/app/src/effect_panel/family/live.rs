@@ -263,6 +263,9 @@ impl Panel {
 /// What moves in a window, and what the window keeps for itself and not in the song: the lane that
 /// is open, a zoom, a stroke in the hand. It stays while the window is closed.
 pub(in crate::effect_panel) trait Alive: Any {
+    /// Another song: what was played belongs to the old one.
+    fn forget(&mut self) {}
+
     /// Before each picture, with the page, the tile and the band, pad or zone that are open.
     fn hear(&mut self, _: &News, _: Open) -> Wants {
         Wants::default()
@@ -402,6 +405,11 @@ impl Live {
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
         self.alive.holding(None, !self.data.bypassed);
         std::mem::replace(&mut self.alive, (self.family.live)())
+    }
+
+    pub(in crate::effect_panel) fn forget(&mut self, cx: &mut Context<Self>) {
+        self.alive.forget();
+        cx.notify();
     }
 
     /// The number that a hand has now, also one that it has not turned yet, and the open card.
