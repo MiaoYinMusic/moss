@@ -79,11 +79,23 @@ fn shade(y: f32, blur: f32, color: u32) -> BoxShadow {
 }
 
 pub(in crate::effect_panel) fn frame(frame: Div) -> Div {
-    frame.rounded(px(8.)).bg(rgb(FRAME)).shadow(vec![
+    let mut shadows = frame_shadows();
+    shadows.push(shade(0., 0., EDGE).spread_radius(px(1.)).inset());
+    frame.rounded(px(8.)).bg(rgb(FRAME)).shadow(shadows)
+}
+
+/// The same for a window whose controls begin inside its line. That is a border and not a third
+/// shadow over the whole window, which takes the graphics card longer.
+pub(in crate::effect_panel) fn frame_with_border(frame: Div) -> Div {
+    let frame = frame.rounded(px(8.)).bg(rgb(FRAME)).shadow(frame_shadows());
+    frame.border_1().border_color(rgba(EDGE))
+}
+
+fn frame_shadows() -> Vec<BoxShadow> {
+    vec![
         shade(10., 30., FRAME_SHADOW[0]),
         shade(2., 6., FRAME_SHADOW[1]),
-        shade(0., 0., EDGE).spread_radius(px(1.)).inset(),
-    ])
+    ]
 }
 
 pub(in crate::effect_panel) fn title_edge() -> Hsla {

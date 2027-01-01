@@ -1556,7 +1556,10 @@ impl Panel {
             .filter(|_| form.old.is_none())
             .map(|&name| {
                 let name = category_name(name);
-                let face = look::plain_button(false, false).px(px(10.)).gap(px(8.));
+                let face = look::plain_button(false, false)
+                    .pl(px(18.))
+                    .pr(px(10.))
+                    .gap(px(8.));
                 let face = face
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(icon(Icon::TriangleDown, 12., theme::text_dim()));

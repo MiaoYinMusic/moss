@@ -13,7 +13,8 @@ impl Panel {
         let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
         let face = look::plain_button(false, false)
             .min_w_0()
-            .px(px(10.))
+            .pl(px(16.))
+            .pr(px(10.))
             .gap(px(6.))
             .child(div().min_w_0().truncate().child(source.to_owned()))
             .child(
