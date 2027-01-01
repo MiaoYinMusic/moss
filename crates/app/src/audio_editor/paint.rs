@@ -629,7 +629,8 @@ impl AudioEditor {
                     self.paint_wave(region, &map, pass, &waves, ink, window);
                     if let [_, (_, right)] = waves.as_slice() {
                         let height = px(1.0 / window.scale_factor());
-                        let line = Rect::new(right.origin, size(body.size.width, height));
+                        let start = point(body.left(), window.pixel_snap(right.top()));
+                        let line = Rect::new(start, size(body.size.width, height));
                         rect(window, line, theme::border().opacity(strength));
                     }
                     if period != clip.length {
@@ -740,7 +741,7 @@ impl AudioEditor {
         let mut waves: Vec<_> = (waves.iter())
             .map(|&(channel, body)| {
                 // The middle line shows where there is silence.
-                let start = point(body.left(), body.center().y);
+                let start = point(body.left(), window.pixel_snap(body.center().y));
                 rect(window, Rect::new(start, size(body.size.width, pixel)), ink);
                 let span = wave_span(body, body, gain, self.wave_zoom, pixel);
                 (channel, body, span, Vec::new())

@@ -1039,6 +1039,31 @@ fn many_short_regions_beside_each_other_leave_no_gap(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn silence_is_a_line_on_every_display_and_at_every_height(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let window = rig.cx.window_handle();
+        rig.cx.simulate_window_scale_factor_change(window, scale);
+        for height in 200..360 {
+            rig.cx.simulate_resize(size(px(1040.0), px(height as f32)));
+            rig.cx.run_until_parked();
+            let middle = rig.read(|e| e.waves().center().y);
+            let ink = rig.drawn(|e| e.regions()[0].colors.wave);
+            let mut border = rig.drawn(|_| crate::widgets::theme::border());
+            border.retain(|it| (it.top() - middle).abs() <= px(1.0));
+            let pixel = px(0.99 / scale);
+            let lines = [ink, border].map(|drawn| {
+                let wide = drawn.iter().filter(|it| it.size.width > px(100.0));
+                wide.filter(|it| it.size.height >= pixel).count()
+            });
+            // One for each channel, and one between them.
+            assert_eq!(lines, [2, 1], "at {scale}, {height} high");
+        }
+    }
+}
+
+#[gpui::test]
 fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     let held = |frame: i64| FlexPoint::new(frame, frame);

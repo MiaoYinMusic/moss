@@ -1289,6 +1289,71 @@ fn gain_scales_the_waveform_and_zoom_alone_never_marks_a_peak() {
     assert!(bottom <= top);
 }
 
+#[gpui::test]
+fn silence_is_a_line_on_every_display_wherever_it_lies(cx: &mut gpui::TestAppContext) {
+    use gpui::{IntoElement, Styled, VisualContext};
+
+    struct Silence(moss_media_files::Peaks);
+    impl gpui::Render for Silence {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            let paint = move |place: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+                let mut viewport = Viewport::default();
+                let extent = crate::timeline::viewport::Extent {
+                    width: 100.,
+                    height: 100.,
+                    end: 100 * TICKS_PER_SHOWN_TICK,
+                    tracks: 1,
+                    between: 0.,
+                };
+                viewport.zoom_at(0., 1e9, extent);
+                let mut painter = Painter {
+                    device_pixel: 1.0 / window.scale_factor(),
+                    window,
+                    quads: 0,
+                    labels: Vec::new(),
+                    first_label: 0,
+                };
+                for i in 0..2_000 {
+                    // One column, whose middle is on a pixel or just between two.
+                    let pixel = painter.device_pixel;
+                    let origin = place.origin + point(px(0.), px(i as f32 / 2. * pixel));
+                    let bounds = Bounds::new(origin, size(px(pixel), px(60.)));
+                    let body = Body {
+                        visible: bounds,
+                        bounds,
+                        lanes: bounds,
+                        viewport: &viewport,
+                        ink: gpui::white(),
+                        title: gpui::white(),
+                    };
+                    let wave = Waveform::Even {
+                        peaks: &view.read(cx).0,
+                        level: 0,
+                        ticks_per_column: viewport.ticks_per_px(),
+                        offset: 0.,
+                        scale: 1.,
+                    };
+                    body.wave(wave, 0, extent.end, 1., &mut painter);
+                }
+            };
+            gpui::canvas(|_, _, _| (), paint).w(px(100.)).h(px(1_060.))
+        }
+    }
+    let mut peaks = moss_media_files::Peaks::new();
+    peaks.append(&[0.; 2 * 48_000]).unwrap();
+    let (_, cx) = cx.add_window_view(|_, _| Silence(peaks));
+    cx.simulate_resize(size(px(100.), px(1_060.)));
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let window = cx.window_handle();
+        cx.simulate_window_scale_factor_change(window, scale);
+        cx.run_until_parked();
+        let quads = cx.update(|window, _| window.painted_quads());
+        let there = quads.iter().filter(|quad| quad.bounds.size.height.0 == 1.);
+        assert_eq!(there.count(), 2_000, "at {scale}");
+    }
+}
+
 impl Body<'_> {
     /// The `signs` come before the name, and before them is room for `indent`.
     fn title(&self, signs: impl Iterator<Item = Icon>, name: String, indent: f32, p: &mut Painter) {
@@ -1358,7 +1423,12 @@ impl Body<'_> {
         for column in first..last {
             let from = column as f64 * per_column - start as f64;
             let to = (from + per_column).min((end - start) as f64);
-            let (top, bottom, over) = span(wave.column(from.max(0.)..to));
+            let (mut top, mut bottom, over) = span(wave.column(from.max(0.)..to));
+            // The line of silence is as thin as a pixel, and between two it could be lost.
+            if bottom == top + px(pixel) {
+                top = p.window.pixel_snap(top);
+                bottom = top + px(pixel);
+            }
             // The columns stay where they are while a region is trimmed, so the
             // first and the last can lie partly outside of it.
             let right = (x(column) + px(pixel)).min(visible.right());
