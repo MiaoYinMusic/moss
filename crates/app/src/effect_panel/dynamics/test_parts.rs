@@ -110,7 +110,7 @@ pub(super) fn room(id: &str, cx: &mut VisualTestContext) -> f32 {
 
 /// The other tests count the pictures that are made. This one is about drawing the window at all.
 #[test]
-fn a_window_asks_for_nothing_while_the_song_stands() {
+fn a_window_asks_for_nothing_in_silence_while_the_song_stands() {
     for (effect, family) in DEVICES {
         let mut own = (family.live)();
         let mut bench = Bench::new(effect, &values(Face::Fx(effect), &[]));
