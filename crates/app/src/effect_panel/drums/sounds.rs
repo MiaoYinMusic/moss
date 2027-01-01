@@ -282,12 +282,13 @@ fn in_preset(panel: &Panel, pad: usize, cx: &App) -> Option<Numbers> {
 }
 
 fn reset(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) {
+    let Some(knobs) = in_preset(panel, pad, cx) else {
+        return;
+    };
     // What somebody tries in the card is gone then.
     panel.tell(cx, |own: &mut Beat| own.tried = None);
-    if let Some(knobs) = in_preset(panel, pad, cx) {
-        let slot = panel.data.slot;
-        cx.emit(PanelEvent::ChangePad { slot, knobs });
-    }
+    let slot = panel.data.slot;
+    cx.emit(PanelEvent::ChangePad { slot, knobs });
 }
 
 /// Puts what is on one pad now onto another one, which keeps its key.
