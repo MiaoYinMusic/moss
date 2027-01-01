@@ -9,6 +9,7 @@ use look::{Ring::*, Share, Slot};
 use moss_effects::{delay_echoes, delay_times};
 use moss_project_model::{TICKS_PER_QUARTER, Ticks};
 use parts::Frame;
+use parts::says::{say_off, say_short};
 use sketch::{Ink, Sketch};
 use sounding::{QUIET_WHILE_HELD, Sounding};
 use std::cell::RefCell;
@@ -118,7 +119,7 @@ fn say_offset(note: &mut Note, value: f64) {
         _ => "R ",
     };
     let size = value.abs();
-    space::say_short(note, p, size);
+    say_short(note, p, size);
     let says = note.says.take().unwrap_or_else(|| value_of(p, size));
     note.says = Some(format!("{side}{says}"));
     if let Some(tip) = &mut note.tip {
@@ -160,7 +161,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     // From 10 dB on this one has no room either.
     let ducking = (shown.values[&DUCKING] >= 10.).then_some(DUCKING);
     for id in SHORT.into_iter().chain(ducking) {
-        space::say_short(notes.entry(id).or_default(), p(id), shown.values[&id]);
+        say_short(notes.entry(id).or_default(), p(id), shown.values[&id]);
     }
     say_offset(notes.entry(OFFSET).or_default(), shown.values[&OFFSET]);
     for (id, off) in [
@@ -171,7 +172,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     ] {
         // Tape and Analog bend the sound a little without Drive, too.
         if id != DRIVE || shown.values[&CHARACTER] == 0. {
-            space::say_off(notes.entry(id).or_default(), off, shown.values[&id]);
+            say_off(notes.entry(id).or_default(), off, shown.values[&id]);
         }
     }
     notes.entry(RATE).or_default().whole_name = Some(t!("Modulation Rate"));
