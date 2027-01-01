@@ -131,7 +131,7 @@ impl Panel {
     }
 
     /// The knobs that this number of `Family::own` turns.
-    fn knobs_of(&self, id: u16, cx: &App) -> Vec<u16> {
+    pub(super) fn knobs_of(&self, id: u16, cx: &App) -> Vec<u16> {
         let own = self
             .family
             .as_ref()
@@ -150,7 +150,9 @@ impl Panel {
         }
         let in_use = set.read(cx).in_use();
         let name = |id: u16| match self.numbers.as_ref() == Some(set) {
-            true => self.knobs_of(id, cx).iter().find_map(|id| others.get(id)),
+            // One of a sample turns no knob and stands for itself.
+            true => (others.get(&id))
+                .or_else(|| self.knobs_of(id, cx).iter().find_map(|id| others.get(id))),
             false => others.get(&id),
         };
         let ids = set.read(cx).values().keys().copied();
