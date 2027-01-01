@@ -395,6 +395,8 @@ fn length_in(song: &Path) -> u64 {
 
 const REFUSED: &str =
     "The disk did not confirm the last recording. Moss tries again. Check the disk.";
+const EDITS_REFUSED: &str =
+    "The disk did not confirm the latest edits. Check the disk, then save the project again.";
 const LOST: &str = "Use Save As to keep it";
 
 /// What Moss has told the person. Where it cannot read audio files yet, it says that of each of
@@ -732,7 +734,7 @@ fn save_as_keeps_the_original_while_a_disk_retry_is_pending() {
     let mut copy = write().unwrap();
 
     let session = &mut *player.rig;
-    session.recording.copies.disk_is_well();
+    session.recording.copies.disk_is_well(&mut session.core);
     session.recording.look_at_copies(&mut session.core, false);
     assert!(session.recording.copies.is_flushing());
     let result = session.finish_save_as(&mut copy);
@@ -1493,6 +1495,20 @@ fn until_all_is_sent(player: &mut Player, partner: &mut Rig) {
     });
 }
 
+/// The built-in instrument makes no background edits for plug-in settings or renders.
+fn share_with_synth() -> (Player, Rc<TestServer>, Rig) {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let track = player.rig.project().tracks_in_order()[0].id;
+    let slot = player.rig.project().instrument(track).unwrap().id;
+    player.rig.edit(|e| e.remove_slot(slot)).unwrap();
+    player
+        .rig
+        .insert_instrument(track, crate::Instrument::Synth)
+        .unwrap();
+    let (server, partner) = share(&mut player);
+    (player, server, partner)
+}
+
 #[test]
 fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     let mut player = Player::new(What::Notes, How::Straight);
@@ -1517,6 +1533,55 @@ fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     player.rig.tick();
     player.answer(true);
     assert_eq!(player.disk.asked(), 2);
+}
+
+#[test]
+fn a_disk_that_keeps_refusing_shared_edits_is_reported_once() {
+    let (mut player, _server, _partner) = share_with_synth();
+    edit(&mut player, 9);
+    player.answer(false);
+    assert!(told(&player.rig).is_empty());
+
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    assert!(player.rig.save().is_err());
+    player.rig.core.editor.folder_mut().unwrap().mend_log();
+
+    for (bar, pause) in [(10, 11), (11, 21)] {
+        edit(&mut player, bar);
+        player.rig.advance(Duration::from_secs(pause));
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+    }
+}
+
+#[test]
+fn shared_edits_can_warn_again_after_the_disk_has_recovered() {
+    for saves in [true, false] {
+        let (mut player, _server, _partner) = share_with_synth();
+        edit(&mut player, 9);
+        player.answer(false);
+        player.rig.advance(Duration::from_secs(11));
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+
+        if saves {
+            player.rig.save().unwrap();
+        } else {
+            player.rig.advance(Duration::from_secs(21));
+            player.answer(true);
+        }
+        player.rig.advance(Duration::from_millis(300));
+        player.rig.tick();
+        assert!(!player.rig.recording.copies.is_flushing());
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+
+        edit(&mut player, 10);
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+        player.rig.advance(Duration::from_secs(11));
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED, EDITS_REFUSED]);
+    }
 }
 
 /// While its log is damaged, the server says no to everybody. When its owner has put it back,
@@ -1627,6 +1692,58 @@ fn a_refusal_from_before_command_s_is_no_reason_to_wait() {
     let song = edit(&mut player, 10);
     player.rig.advance(Duration::from_millis(300));
     // No time passes, so nothing goes out without its word.
+    send_to(&mut player, &mut partner, &song);
+}
+
+#[test]
+fn command_s_releases_edits_while_an_older_flush_is_pending() {
+    for confirms in [false, true] {
+        let (mut player, _server, mut partner) = share_with_synth();
+        let first = edit(&mut player, 9);
+        player.answer(false);
+        player.rig.advance(Duration::from_secs(11));
+        let song = edit(&mut player, 10);
+        let disk = player.disk.0.clone();
+        player.until("the disk is asked", |_| disk.waits_for_an_answer());
+        send_to(&mut player, &mut partner, &first);
+        assert!(player.rig.recording.held_back(&player.rig.core).is_some());
+
+        player.rig.save().unwrap();
+        send_to(&mut player, &mut partner, &song);
+        assert!(disk.waits_for_an_answer());
+
+        player.answer(confirms);
+        player.rig.advance(Duration::from_millis(300));
+        player.rig.tick();
+        assert!(!player.rig.recording.copies.is_flushing());
+        assert!(told(&player.rig).is_empty());
+
+        let song = edit(&mut player, 11);
+        player.answer(true);
+        send_to(&mut player, &mut partner, &song);
+    }
+}
+
+#[test]
+fn command_s_leaves_a_take_waiting_for_its_own_flush() {
+    let (mut player, _server, mut partner) = share_with_synth();
+    let before = player.before.clone();
+    player.rig.record().unwrap();
+    player.perform(2);
+    player.stop();
+    let song = music(player.rig.project());
+    let disk = player.disk.0.clone();
+    player.until("the disk is asked", |_| disk.waits_for_an_answer());
+
+    player.rig.save().unwrap();
+    player.rig.tick();
+    assert!(player.rig.recording.held_back(&player.rig.core).is_some());
+    assert_eq!(copies(&player.rig).len(), 1);
+    stays(&mut player, &mut partner, &before);
+    player.answer(true);
+    player.rig.advance(Duration::from_millis(300));
+    player.rig.tick();
+    assert!(!player.rig.recording.copies.is_flushing());
     send_to(&mut player, &mut partner, &song);
 }
 
@@ -2350,16 +2467,23 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
 /// A message about an edit must not hide the one about a take.
 #[test]
 fn a_disk_that_has_refused_an_edit_still_says_so_of_a_take() {
-    let mut player = Player::new(What::Notes, How::Straight);
-    let (_server, _partner) = share(&mut player);
-    edit(&mut player, 9);
-    player.rig.tick();
-    player.answer(false);
-    assert_eq!(told(&player.rig), Vec::<String>::new());
-    player.record();
-    player.stop();
-    player.answer(false);
-    assert_eq!(told(&player.rig), [REFUSED]);
+    for refusals in [1, 2] {
+        let (mut player, _server, _partner) = share_with_synth();
+        edit(&mut player, 9);
+        player.answer(false);
+        let mut notices = Vec::new();
+        if refusals == 2 {
+            player.rig.advance(Duration::from_secs(11));
+            player.answer(false);
+            notices.push(EDITS_REFUSED);
+        }
+        assert_eq!(told(&player.rig), notices);
+        player.record();
+        player.stop();
+        player.answer(false);
+        notices.push(REFUSED);
+        assert_eq!(told(&player.rig), notices);
+    }
 }
 
 /// A knob or an agent makes many edits, and while the disk is asked, the next one waits.
@@ -2616,6 +2740,22 @@ fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
 fn refuse(player: &mut Player) {
     player.answer(false);
     player.rig.editor().folder().unwrap().doubt_the_disk();
+}
+
+#[test]
+fn a_shared_edit_that_the_disk_has_lost_calls_for_save_as() {
+    let (mut player, _server, _partner) = share_with_synth();
+    edit(&mut player, 9);
+    refuse(&mut player);
+    let log = player.rig.song().join("changes.log");
+    let file = File::options().write(true).open(&log).unwrap();
+    file.set_len(player.on_disk).unwrap();
+
+    player.rig.advance(Duration::from_secs(11));
+    player.answer(true);
+    let notices = told(&player.rig);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(LOST), "{notices:?}");
 }
 
 /// The system can throw away what the disk has refused. Then nothing can write the end of the

@@ -8477,6 +8477,9 @@ msgstr "设备没有送来声音，或者声音太小，看不出来。请检查
 msgid "The disk did not confirm the last recording. Moss tries again. Check the disk."
 msgstr "磁盘没有确认上一次的录音。Moss 会再次尝试。请检查磁盘。"
 
+msgid "The disk did not confirm the latest edits. Check the disk, then save the project again."
+msgstr "磁盘没有确认最近的编辑。请检查磁盘，然后再次保存项目。"
+
 msgid "The disk did not confirm the new project. Check the disk, and then save the project again."
 msgstr "磁盘没有确认新保存的项目。请检查磁盘，然后再次保存项目。"
 

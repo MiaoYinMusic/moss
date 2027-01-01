@@ -60,6 +60,8 @@ pub(super) struct SafetyCopies {
     /// What the disk has not confirmed: the first edit of each tick, and until when the others
     /// wait for that, in host time.
     waiting: VecDeque<(ChangeId, u64)>,
+    /// The prefix of `waiting` that Save has confirmed in the log. Takes may still need files.
+    saved_edits: usize,
     /// The last edit that was looked at for this.
     newest: Option<ChangeId>,
     /// When to ask the disk again if there is no take, in host time.
@@ -249,12 +251,26 @@ impl SafetyCopies {
         }
     }
 
-    /// The disk has just confirmed the log for somebody else, so nobody waits for the next try.
-    pub fn disk_is_well(&mut self) {
+    /// Save confirmed the log, including its new history entry.
+    pub fn disk_is_well(&mut self, core: &mut Core) {
         self.again_at = None;
         self.refusals = 0;
+        self.look_for_edits(core);
+        self.saved_edits = self.waiting.len();
         if let Some(flushing) = &mut self.flushing {
             flushing.is_older = true;
+        }
+        self.release_saved_edits();
+    }
+
+    /// A take still needs its own flush before it and the edits after it can leave the queue.
+    fn release_saved_edits(&mut self) {
+        if self.landed.is_empty() && self.flushing.as_ref().is_none_or(|it| it.takes.is_empty()) {
+            let saved = std::mem::take(&mut self.saved_edits);
+            self.waiting.drain(..saved);
+            if let Some(flushing) = &mut self.flushing {
+                flushing.edits = flushing.edits.saturating_sub(saved);
+            }
         }
     }
 
@@ -263,6 +279,7 @@ impl SafetyCopies {
     pub fn song_moved(&mut self) {
         self.landed.clear();
         self.waiting.clear();
+        self.saved_edits = 0;
         self.again_at = None;
         self.refusals = 0;
         self.has_told_refusal = false;
@@ -389,6 +406,8 @@ impl SafetyCopies {
         match result {
             Ok(found) => {
                 self.waiting.drain(..ended.edits);
+                self.saved_edits = self.saved_edits.saturating_sub(ended.edits);
+                self.release_saved_edits();
                 // What cannot be removed is looked at again after the next start.
                 let copies = takes.iter().filter_map(|it| it.copy.as_deref());
                 let copies = copies.filter(|copy| super::is_here(core, copy));
@@ -414,6 +433,11 @@ impl SafetyCopies {
                     core.notice(
                         "The disk did not confirm the last recording. Moss tries again. Check \
                          the disk.",
+                    );
+                } else if !is_about_a_take && self.refusals == 1 {
+                    core.notice(
+                        "The disk did not confirm the latest edits. Check the disk, then save \
+                         the project again.",
                     );
                 }
                 self.refusals += 1;

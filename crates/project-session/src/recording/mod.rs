@@ -1964,8 +1964,8 @@ impl Recording {
     }
 
     /// ⌘S has worked.
-    pub fn disk_is_well(&mut self) {
-        self.copies.disk_is_well();
+    pub fn disk_is_well(&mut self, core: &mut Core) {
+        self.copies.disk_is_well(core);
     }
 
     /// What the disk has refused until the end, with the names of the tracks. It is
