@@ -151,7 +151,7 @@ fn note(path: &Path) -> String {
     text
 }
 
-pub fn hear_keys_that_come_up_under_command() {}
+pub fn install_key_monitor() {}
 
 pub fn list_windows_in(_title: &str) {}
 

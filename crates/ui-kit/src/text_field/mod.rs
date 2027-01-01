@@ -195,6 +195,7 @@ pub struct TextField {
     undo: Vec<Value>,
     redo: Vec<Value>,
     dragging: bool,
+    has_typed_key: bool,
     layout: Option<Layout>,
     blink: Option<Task<()>>,
     caret_visible: bool,
@@ -238,6 +239,7 @@ impl TextField {
             undo: Vec::new(),
             redo: Vec::new(),
             dragging: false,
+            has_typed_key: false,
             layout: None,
             blink: None,
             caret_visible: true,
@@ -428,7 +430,13 @@ impl TextField {
         let windows = cfg!(windows) || cx.has_global::<tests::WindowsKeys>();
         #[cfg(not(test))]
         let windows = cfg!(windows);
+        let is_held = crate::is_held(event, cx);
         let typed = typed_text(event, windows);
+        // The shortcut that opened the field may still be down.
+        self.has_typed_key |= typed.is_some() && !is_held;
+        if typed.is_some() && !self.has_typed_key {
+            return;
+        }
         let altgr = (windows || !cfg!(target_os = "macos")) && m.control && m.alt;
         if altgr && typed.is_none() {
             return;
@@ -451,8 +459,8 @@ impl TextField {
         }
         let end = self.text().len();
         let to = match key {
-            "enter" if !crate::is_held(event, cx) => return cx.emit(TextFieldEvent::Confirmed),
-            "escape" if !crate::is_held(event, cx) => return cx.emit(TextFieldEvent::Cancelled),
+            "enter" if !is_held => return cx.emit(TextFieldEvent::Confirmed),
+            "escape" if !is_held => return cx.emit(TextFieldEvent::Cancelled),
             "backspace" | "delete" => return self.delete(key == "delete", m, window, cx),
             "home" | "up" => 0,
             "end" | "down" => end,
@@ -867,6 +875,7 @@ impl Render for TextField {
             self.marked = None;
             self.dead_key = false;
             self.dragging = false;
+            self.has_typed_key = false;
         }
         if focused && self.value.selection().is_empty() && self.marked.is_none() {
             self.blink(cx);

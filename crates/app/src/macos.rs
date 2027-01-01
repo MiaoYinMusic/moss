@@ -189,17 +189,30 @@ const COMMAND: u64 = 1 << 20;
 thread_local! {
     // A direct NSWindow dispatch need not update NSApplication.currentEvent.
     static FORWARDED_KEY_UP: Cell<Option<(Object, u16)>> = const { Cell::new(None) };
+    static FIELD_OPENER: Cell<Option<(Object, u16)>> = const { Cell::new(None) };
 }
 
 /// GPUI's key events carry the translated key. AppKit still has its physical code.
 pub fn physical_key_code(window: &Window, down: bool) -> Option<u16> {
+    physical_key(window, down).map(|(_, code)| code)
+}
+
+fn physical_key(window: &Window, down: bool) -> Option<(Object, u16)> {
     let native = native_window(window)?;
     let kind = if down { KEY_DOWN } else { KEY_UP };
     // SAFETY: native_window returned a non-null window and currentEvent returns an NSEvent or nil.
     unsafe {
-        key_code_for_window(native, kind, || {
+        let code = key_code_for_window(native, kind, || {
             send(NSApp, sel_registerName(c"currentEvent".as_ptr()))
-        })
+        })?;
+        Some((native, code))
+    }
+}
+
+/// Use the physical key because AppKit can offer it to the input method before GPUI sees it.
+pub(crate) fn consume_field_opener(window: &Window) {
+    if let Some(key) = physical_key(window, true) {
+        FIELD_OPENER.set(Some(key));
     }
 }
 
@@ -229,33 +242,43 @@ unsafe fn key_code_for_window(
     }
 }
 
-/// AppKit is said to keep it from a window that a key has come up while ⌘ is down, and only a real
-/// key can show it. A note of Musical Typing would sound on, so the window gets that from here.
-/// To be called once.
-pub fn hear_keys_that_come_up_under_command() {
+/// Install once, before AppKit offers key events to the window or its input method.
+pub fn install_key_monitor() {
     // SAFETY: +addLocalMonitorForEventsMatchingMask:handler: takes an NSEventMask and a block that
     // gets an NSEvent and returns one. AppKit keeps the monitor that it returns.
     unsafe {
         send_options(
             objc_getClass(c"NSEvent".as_ptr()),
             sel_registerName(c"addLocalMonitorForEventsMatchingMask:handler:".as_ptr()),
-            1 << KEY_UP,
-            ptr::from_ref(&TELL_THE_WINDOW).cast(),
+            (1 << KEY_DOWN) | (1 << KEY_UP),
+            ptr::from_ref(&KEY_MONITOR).cast(),
         );
     }
 }
 
-static TELL_THE_WINDOW: Block<extern "C" fn(Object, Object) -> Object> =
-    Block::new(tell_the_window);
+static KEY_MONITOR: Block<extern "C" fn(Object, Object) -> Object> = Block::new(monitor_key);
 
 /// AppKit goes on with the event that this returns.
-extern "C" fn tell_the_window(_: Object, event: Object) -> Object {
+extern "C" fn monitor_key(_: Object, event: Object) -> Object {
     // SAFETY: AppKit calls this on the main thread with an NSEvent, whose type and modifiers are
-    // an NSUInteger each. A key-up has an unsigned short key code and may have no window.
+    // an NSUInteger each. Key events have an unsigned short key code and may have no window.
     unsafe {
         let kind = send_for_bits(event, sel_registerName(c"type".as_ptr()));
-        let modifiers = send_for_bits(event, sel_registerName(c"modifierFlags".as_ptr()));
-        if kind == KEY_UP && modifiers & COMMAND != 0 {
+        if let Some((window, code)) = FIELD_OPENER.get()
+            && send_for_key_code(event, sel_registerName(c"keyCode".as_ptr())) == code
+        {
+            if kind == KEY_DOWN && send_for_bool(event, sel_registerName(c"isARepeat".as_ptr())) {
+                if send(event, sel_registerName(c"window".as_ptr())) == window {
+                    return ptr::null();
+                }
+            } else {
+                FIELD_OPENER.set(None);
+            }
+        }
+        // AppKit can keep a key-up under Command from the window. Musical Typing needs it.
+        if kind == KEY_UP
+            && send_for_bits(event, sel_registerName(c"modifierFlags".as_ptr())) & COMMAND != 0
+        {
             let window = send(event, sel_registerName(c"window".as_ptr()));
             if !window.is_null() {
                 let code = send_for_key_code(event, sel_registerName(c"keyCode".as_ptr()));
@@ -613,6 +636,78 @@ unsafe fn string(text: *const c_char) -> Object {
 mod tests {
     use super::*;
 
+    #[link(name = "objc")]
+    #[allow(clashing_extern_declarations, reason = "see objc_msgSend above")]
+    unsafe extern "C" {
+        #[link_name = "objc_msgSend"]
+        fn key_event(
+            class: Object,
+            selector: Object,
+            kind: u64,
+            at: Place,
+            modifiers: u64,
+            time: f64,
+            window: isize,
+            context: Object,
+            text: Object,
+            plain_text: Object,
+            is_repeat: bool,
+            key: u16,
+        ) -> Object;
+    }
+
+    fn event(kind: u64, modifiers: u64, code: u16, is_repeat: bool) -> Object {
+        let selector = c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:\
+            context:characters:charactersIgnoringModifiers:isARepeat:keyCode:";
+        // SAFETY: the arguments match the selector, and this event has no window or context.
+        let event = unsafe {
+            key_event(
+                objc_getClass(c"NSEvent".as_ptr()),
+                sel_registerName(selector.as_ptr()),
+                kind,
+                Place { x: 0., y: 0. },
+                modifiers,
+                0.,
+                0,
+                ptr::null(),
+                string(c"a".as_ptr()),
+                string(c"a".as_ptr()),
+                is_repeat,
+                code,
+            )
+        };
+        assert!(!event.is_null());
+        event
+    }
+
+    #[test]
+    fn the_key_that_opened_a_field_stops_before_appkit_text_input() {
+        const OPENER: u16 = 15;
+        const OTHER: u16 = 0;
+        const SHIFT: u64 = 1 << 17;
+        let repeat = event(KEY_DOWN, 0, OPENER, true);
+        let shifted = event(KEY_DOWN, SHIFT, OPENER, true);
+        let other_fresh = event(KEY_DOWN, 0, OTHER, false);
+        let other_repeat = event(KEY_DOWN, 0, OTHER, true);
+        let release = event(KEY_UP, 0, OPENER, false);
+        let other_release = event(KEY_UP, 0, OTHER, false);
+        let fresh = event(KEY_DOWN, 0, OPENER, false);
+        let arm = || FIELD_OPENER.set(Some((ptr::null(), OPENER)));
+        let monitor = |event| (KEY_MONITOR.invoke)(ptr::null(), event);
+        arm();
+        assert_eq!(monitor(shifted), ptr::null());
+        assert_eq!(monitor(other_fresh), other_fresh);
+        assert_eq!(monitor(other_repeat), other_repeat);
+        assert_eq!(monitor(other_release), other_release);
+        assert_eq!(monitor(repeat), ptr::null());
+        assert_eq!(monitor(release), release);
+        assert_eq!(monitor(repeat), repeat);
+
+        arm();
+        assert_eq!(monitor(fresh), fresh);
+        assert_eq!(monitor(repeat), repeat);
+    }
+
     /// Nothing is there, so nothing reaches the Trash of whoever runs this.
     #[test]
     fn the_trash_says_why_it_refuses() {
@@ -649,21 +744,6 @@ mod tests {
                 method: *const c_void,
                 types: *const c_char,
             ) -> bool;
-            #[link_name = "objc_msgSend"]
-            fn key_event(
-                class: Object,
-                selector: Object,
-                kind: u64,
-                at: Place,
-                modifiers: u64,
-                time: f64,
-                window: isize,
-                context: Object,
-                text: Object,
-                plain_text: Object,
-                is_repeat: bool,
-                key: u16,
-            ) -> Object;
         }
         static KIND: AtomicU64 = AtomicU64::new(0);
         static MODIFIERS: AtomicU64 = AtomicU64::new(0);
@@ -690,7 +770,7 @@ mod tests {
         }
         // SAFETY: the methods have the signatures that their names and types say. The new class
         // has another name in each run, and its object is never released.
-        let (fake, real) = unsafe {
+        let fake = unsafe {
             let name = std::ffi::CString::new(format!("MossEvent{}", std::process::id())).unwrap();
             let parent = objc_getClass(c"NSObject".as_ptr());
             let class = objc_allocateClassPair(parent, name.as_ptr(), 0);
@@ -705,25 +785,7 @@ mod tests {
                 assert!(class_addMethod(class, selector, method, types.as_ptr()));
             }
             objc_registerClassPair(class);
-            let real = |kind, modifiers| {
-                let selector = c"keyEventWithType:location:modifierFlags:timestamp:windowNumber:\
-                    context:characters:charactersIgnoringModifiers:isARepeat:keyCode:";
-                key_event(
-                    objc_getClass(c"NSEvent".as_ptr()),
-                    sel_registerName(selector.as_ptr()),
-                    kind,
-                    Place { x: 0., y: 0. },
-                    modifiers,
-                    0.,
-                    0,
-                    ptr::null(),
-                    string(c"a".as_ptr()),
-                    string(c"a".as_ptr()),
-                    false,
-                    0,
-                )
-            };
-            (send(class, sel_registerName(c"new".as_ptr())), real)
+            send(class, sel_registerName(c"new".as_ptr()))
         };
         const SHIFT: u64 = 1 << 17;
         for (kind, modifiers, is_sent) in [
@@ -738,9 +800,9 @@ mod tests {
             SENT.store(0, Relaxed);
             CODE.store(u64::MAX, Relaxed);
             // The block gives back what it got, also without a window.
-            for event in [fake, real(kind, modifiers)] {
+            for event in [fake, event(kind, modifiers, 0, false)] {
                 assert!(!event.is_null());
-                assert_eq!((TELL_THE_WINDOW.invoke)(ptr::null(), event), event);
+                assert_eq!((KEY_MONITOR.invoke)(ptr::null(), event), event);
             }
             assert_eq!(
                 SENT.load(Relaxed),

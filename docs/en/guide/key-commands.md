@@ -6,6 +6,8 @@ Click the area you want to edit, then use the keys in the tables. See [Region bo
 
 ⌃ means Control, ⌥ Option, ⇧ Shift, ⌘ Command and ⌫ Backspace. In text fields you can type normally, including spaces, and with AltGr where the keyboard has it. Moss treats the Chinese punctuation ，。；·／ as comma, period, semicolon, backtick and slash respectively.
 
+Holding the shortcut for Rename Marker, Go to Position or Rename Regions keeps the text that was in the field when it opened. A letter pressed in the field still repeats.
+
 On Windows and Linux, use the keys in the column **Windows and Linux**. ⌘ is Ctrl, ⌥ is Alt, ⇧ is Shift and ⌃ is Ctrl+Shift. No key needs Ctrl and Alt together, because on many keyboards the two are AltGr, which types a sign such as @ or €. Alt+Shift takes their place. Same means that the key or gesture is the one a Mac uses.
 
 Some keys differ from this rule, so that they do not clash with another command or a key that other programs keep:

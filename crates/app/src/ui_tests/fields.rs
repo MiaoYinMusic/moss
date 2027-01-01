@@ -1,9 +1,10 @@
-//! Leaving a text field in the ordinary ways.
+//! How a text field gets the keys and gives them back.
 
 use gpui::FocusHandle;
 
 use super::*;
 use crate::commands;
+use crate::project_window::track_dialogs::Dialog;
 
 type Act = fn(&mut Rig);
 type Way = (&'static str, Act);
@@ -52,6 +53,158 @@ fn open(rig: &mut Rig, field: &'static str) {
     let at = rig.center(field);
     rig.double_click(at);
     rig.frames();
+}
+
+#[gpui::test]
+fn a_held_shortcut_keeps_the_text_it_opens(cx: &mut TestAppContext) {
+    hold_the_keys_for_fields(true, cx);
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn a_held_shortcut_keeps_the_text_it_opens_on_x11(cx: &mut TestAppContext) {
+    hold_the_keys_for_fields(false, cx);
+}
+
+fn hold_the_keys_for_fields(says_it_repeats: bool, cx: &mut TestAppContext) {
+    let region_sign = cfg!(target_os = "macos").then_some("‰");
+    for (key, typed, row) in [
+        ("shift-'", Some("\""), 0),
+        ("/", Some("/"), 0),
+        ("alt-shift-r", region_sign, 0),
+        ("alt-shift-r", region_sign, 1),
+    ] {
+        let mut cx = cx.new_app();
+        let mut rig = rig(&mut cx);
+        #[cfg(target_os = "linux")]
+        if !says_it_repeats {
+            super::held_keys::as_on_x11(&mut rig);
+        }
+        rig.cx.dispatch_action(commands::GoToBeginning);
+        rig.tick();
+        let mut marker = None;
+        rig.edit(|e| {
+            marker = Some(e.add_marker(0, "Intro").unwrap());
+        });
+        if row != 0 {
+            let (_, start) = rig.clip(DRUMS);
+            let at = rig.at(start + TICKS_PER_QUARTER, row);
+            rig.click(at);
+            rig.tick();
+            assert_eq!(rig.selected(), [DRUMS]);
+        }
+        let region = rig.selected()[0];
+        let region_name = rig.project(|p| p.clip(region).unwrap().name.clone());
+        rig.frames();
+
+        let press = |rig: &mut Rig, key: &str, typed: Option<&str>, is_held| {
+            rig.cx.simulate_event(KeyDownEvent {
+                keystroke: Keystroke {
+                    key_char: typed.map(Into::into),
+                    ..commands::pressed_keystroke(key)
+                },
+                is_held,
+                prefer_character_input: false,
+            });
+        };
+        press(&mut rig, key, typed, false);
+        rig.frames();
+        let field = if key == "/" {
+            rig.shell(|shell| shell.entry.as_ref().unwrap().field.clone())
+        } else {
+            rig.timeline(|timeline| match timeline.dialog.as_ref() {
+                Some(Dialog::Rename(_, editor)) => editor.field.clone(),
+                _ => panic!("{key} did not open a rename field"),
+            })
+        };
+        let before = field.read_with(rig.cx, |f, _| f.text().to_owned());
+        match key {
+            "/" => assert!(!before.is_empty()),
+            "shift-'" => assert_eq!(before, "Intro"),
+            _ => assert_eq!(before, region_name),
+        }
+        #[cfg(target_os = "linux")]
+        if !says_it_repeats {
+            // The window can get the first repeat late after a stall.
+            rig.cx.executor().advance_clock(Duration::from_millis(1200));
+        }
+        for _ in 0..4 {
+            press(&mut rig, key, typed, says_it_repeats);
+        }
+        #[cfg(target_os = "linux")]
+        let key = match (says_it_repeats, key) {
+            (false, "shift-'") => {
+                rig.cx.simulate_event(gpui::KeyUpEvent {
+                    keystroke: Keystroke {
+                        key: "shift".into(),
+                        ..Default::default()
+                    },
+                });
+                press(&mut rig, "'", Some("'"), false);
+                "'"
+            }
+            (false, "/") => {
+                rig.cx.simulate_modifiers_change(Modifiers::shift());
+                press(&mut rig, "?", Some("?"), false);
+                "?"
+            }
+            _ => key,
+        };
+        assert_eq!(
+            field.read_with(rig.cx, |f, _| f.text().to_owned()),
+            before,
+            "{key}"
+        );
+        super::question::release(&mut rig, key);
+        #[cfg(target_os = "linux")]
+        if !says_it_repeats && matches!(key, "'" | "?") {
+            press(&mut rig, key, Some(key), false);
+            assert_eq!(field.read_with(rig.cx, |f, _| f.text().to_owned()), key);
+            super::question::release(&mut rig, key);
+            rig.cx.simulate_keystrokes(&commands::pressed("cmd-z"));
+            assert_eq!(field.read_with(rig.cx, |f, _| f.text().to_owned()), before);
+        }
+        rig.press("enter", false);
+        rig.frames();
+        assert!(rig.shell(|s| s.entry.is_none()));
+        assert!(rig.timeline(|t| t.dialog.is_none()));
+        assert_eq!(rig.playhead(), 0.);
+        assert_eq!(
+            rig.project(|p| p.clip(region).unwrap().name.clone()),
+            region_name
+        );
+        let marker = marker.unwrap();
+        let name = rig.project(|p| {
+            p.markers()
+                .iter()
+                .find(|m| m.id == marker)
+                .unwrap()
+                .name
+                .clone()
+        });
+        assert_eq!(name, "Intro");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+fn the_shortcut_works_again_after_the_field_loses_focus_on_x11(cx: &mut TestAppContext) {
+    let mut rig = rig(cx);
+    super::held_keys::as_on_x11(&mut rig);
+    rig.press("/", false);
+    rig.frames();
+    assert!(rig.shell(|s| s.entry.is_some()));
+
+    rig.cx.deactivate_window();
+    rig.frames();
+    assert!(rig.shell(|s| s.entry.is_none()));
+    rig.cx.executor().advance_clock(Duration::from_millis(1200));
+    rig.cx.update(|window, _| window.activate_window());
+    rig.frames();
+    rig.press("/", false);
+    rig.frames();
+    assert!(rig.shell(|s| s.entry.is_some()));
+    super::question::release(&mut rig, "/");
 }
 
 #[gpui::test]

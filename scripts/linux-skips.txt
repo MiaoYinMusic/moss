@@ -31,6 +31,9 @@ plugins
 # The AAC encoder of macOS. The names of its tests stand below.
 bounce-m4a
 
+# The AppKit key event monitor.
+macos::tests::the_key_that_opened_a_field_stops_before_appkit_text_input
+
 # Disks that refuse a full flush on macOS.
 profile::tests::the_profile_keeps_the_server_port_without_a_full_flush
 project_file::a_disk_without_a_full_flush_is_asked_in_another_way

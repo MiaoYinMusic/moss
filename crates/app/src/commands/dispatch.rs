@@ -88,7 +88,11 @@ impl ProjectWindow {
                 Self::go_to_end_of_last_region,
             ))
             .on_action(in_window::<GoToPosition>(cx, |this, window, cx| {
+                #[cfg(target_os = "macos")]
+                crate::macos::consume_field_opener(window);
                 this.open_entry(Subject::Position, true, window, cx);
+                #[cfg(target_os = "linux")]
+                crate::app_menu::consume_field_opener("/", window, cx);
             }))
             .on_action(in_timeline::<GoToBeginning>(cx, |t, cx| t.go_to(0, cx)))
             .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
