@@ -2404,59 +2404,6 @@ fn a_tempo_that_came_from_somebody_else_leaves_our_edits_waiting() {
 }
 
 #[test]
-fn a_tempo_undone_before_play_leaves_our_edits_waiting() {
-    let mut player = Player::new(What::Notes, How::Straight);
-    let (_server, mut carla) = share(&mut player);
-    follow_each_other(&mut player.rig, &mut carla);
-    let song = edit(&mut player, 9);
-    let waiting = player.rig.editor().outgoing().last().unwrap().id;
-    let bpm = Bpm::new(200.).unwrap();
-    player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
-    player.rig.tick();
-    player.rig.undo(UndoScope::Edits).unwrap();
-    assert_eq!(player.rig.project().tempo(), carla.project().tempo());
-    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting]);
-    player.rig.redo(UndoScope::Edits).unwrap();
-    player.rig.play_from(0);
-    wait_for_message(
-        [&mut player.rig, &mut carla],
-        "Carla gets the redone tempo before the disk answers",
-        |[_, carla]| carla.project().bpm() == bpm && music(carla.project()) == song,
-    );
-}
-
-#[test]
-fn a_tempo_the_others_already_have_leaves_our_edits_waiting() {
-    let mut player = Player::new(What::Notes, How::Straight);
-    let (_server, mut carla) = share(&mut player);
-    follow_each_other(&mut player.rig, &mut carla);
-    let song = edit(&mut player, 9);
-    let waiting = player.rig.editor().outgoing().last().unwrap().id;
-    let bpm = Bpm::new(200.).unwrap();
-    // Carla's write must count for her even though it loses in Ben's document.
-    player.rig.core.editor.set_clock_correction(3_600_000);
-    player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
-    let bens_tempo = player.rig.editor().outgoing().last().unwrap().id;
-    player.rig.tick();
-    carla.edit(|e| e.set_bpm(bpm)).unwrap();
-    let carlas_tempo = carla.editor().outgoing().last().unwrap().id;
-    assert!(carlas_tempo < bens_tempo);
-    wait_for_message(
-        [&mut player.rig, &mut carla],
-        "Ben has Carla's edit",
-        |[ben, _]| {
-            ben.editor()
-                .history()
-                .iter()
-                .any(|it| it.id == carlas_tempo)
-        },
-    );
-    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting, bens_tempo]);
-    player.disk.let_go();
-    send_to(&mut player, &mut carla, &song);
-}
-
-#[test]
 fn play_sends_the_held_tempo_and_leaves_a_later_edit_in_the_same_batch_waiting() {
     let mut player = Player::new(What::Notes, How::Straight);
     let (_server, mut carla) = share(&mut player);
@@ -2688,8 +2635,7 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
             }
             ben.edit(|e| e.set_bpm(bpm)).unwrap();
             ben.tick();
-            // If Ben stands, he still names the place, and Carla can go forward to it.
-            let carla_before_rejoining = (!stands).then(|| (carla.playhead(), carla.core.jumps));
+            let carla_before_rejoining = Some((carla.playhead(), carla.core.jumps));
             ben.follow(true);
             ben.tick();
             if changes_mind {
@@ -2700,12 +2646,11 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
             }
             let case =
                 format!("slow {is_slow}, stands {stands}, seeks {seeks}, changes {changes_mind}");
-            let leader = if stands { ben_id } else { carla_id };
             go_on_together(
                 ben,
                 &mut carla,
                 bpm,
-                (ben_id, leader),
+                (ben_id, carla_id),
                 carla_before_rejoining,
                 &case,
             );

@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
 use moss_project_model::FileHash;
-use moss_sharing::{ClosedProject, HostedProject, Id, Server};
+use moss_sharing::{ClosedProject, Id, Server};
 
 use crate::profile::server_folder;
 use crate::{Profile, SessionError};
@@ -76,17 +76,6 @@ impl LocalServer {
         self.address
     }
 
-    pub fn host_project(self: Arc<Self>, project: Id) -> Result<Hosted, SessionError> {
-        let server = self.server.as_ref().expect("running local server");
-        let project = server
-            .host_project(project)
-            .map_err(|error| SessionError::Io(UNUSABLE, error))?;
-        Ok(Hosted {
-            _project: project,
-            _server: self,
-        })
-    }
-
     /// How many changes the server has, if somebody works on the project.
     pub fn count_changes(&self, project: &Id) -> Option<u64> {
         self.server.as_ref()?.count_changes(*project)
@@ -100,12 +89,6 @@ impl LocalServer {
             _host: self,
         })
     }
-}
-
-/// Keeps a project open to guests and keeps its server running, in that drop order.
-pub(super) struct Hosted {
-    _project: HostedProject,
-    _server: Arc<LocalServer>,
 }
 
 /// A project that is about to leave this Mac.
@@ -142,13 +125,13 @@ pub(super) fn retire(profile: &Profile, project: &Id) -> io::Result<()> {
 
 fn start_server(folder: &Path, port: Option<u16>) -> io::Result<Server> {
     if let Some(port) = port {
-        match Server::start_local(folder, port) {
+        match Server::start(folder, port) {
             Err(error) if error.kind() == io::ErrorKind::AddrInUse => {}
             result => return result,
         }
     }
     // Port 0 lets the system choose a free one.
-    Server::start_local(folder, 0)
+    Server::start(folder, 0)
 }
 
 impl Drop for LocalServer {
@@ -233,7 +216,6 @@ mod tests {
         let invite = moss_sharing::Invite::new(host.address()).unwrap();
         assert!(!is_host_of(profile.folder(), &invite.project));
         make_room_for(&profile, &invite.project).unwrap();
-        let _hosted = host.host_project(invite.project).unwrap();
         let client = moss_sharing::Client::create(moss_sharing::ClientConfig {
             address: invite.address,
             key: None,

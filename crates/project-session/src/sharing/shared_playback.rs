@@ -36,6 +36,9 @@ const PATIENCE: Duration = Duration::from_millis(200);
 const TOLD: f64 = 2_000_000.0;
 /// Minimum wait for a Play echo before starting alone.
 const NO_ANSWER: Duration = Duration::from_secs(1);
+/// Who returns with another tempo waits so long for those who play to tell it to the room. They
+/// do that after 1.5 s, and it is on its way for up to two.
+const NOBODY_TELLS: Duration = Duration::from_secs(5);
 
 fn lead_time(client: &Client) -> i64 {
     if !client.is_remote() {
@@ -189,7 +192,8 @@ impl SharedPlayback {
     /// If somebody plays in the room, so does this computer now; otherwise what I play goes
     /// there. Until the server has said who is there and what time it is, this has to wait. If
     /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back. So
-    /// does what I play while the others do not have its tempo yet.
+    /// does what I play while the others do not have its tempo yet. With another tempo than the
+    /// room, I wait for those who play there. If they have returned like me, nobody would say it.
     pub fn decide(&mut self, core: &mut Core, client: &Client, people: &People, others: bool) {
         if !self.is_undecided || self.waiting_for_clock.is_some() {
             return;
@@ -198,14 +202,23 @@ impl SharedPlayback {
             if self.start.is_none_or(|start| !start.plays_on) {
                 self.obey(core, client.server_time_us(), None);
             }
-        } else if core.transport.playing
-            && self.waits_for.is_none()
-            && !(self.command.is_some_and(|it| it.playing) && people.has_unknown_status())
+            let catches_up = self.start.is_some_and(|start| start.plays_on);
+            if !self.is_undecided || catches_up || self.waits_for.is_some() {
+                self.wrong_since = None;
+                return;
+            }
+            if self.wrong_since.get_or_insert_with(Instant::now).elapsed() <= NOBODY_TELLS {
+                return;
+            }
+        } else if !core.transport.playing
+            || self.waits_for.is_some()
+            || self.command.is_some_and(|it| it.playing) && people.has_unknown_status()
         {
-            // Until the answer comes, the last command says nothing about this place.
-            self.is_in_step = false;
-            self.go_on(core, client);
+            return;
         }
+        // Until the answer comes, the last command says nothing about this place.
+        self.is_in_step = false;
+        self.go_on(core, client);
     }
 
     fn needs_priority(&self) -> bool {
@@ -650,7 +663,13 @@ impl SharedPlayback {
             // Somebody who is not in the room has changed it. The leader has to say
             // so, or if there is none any more, anybody.
             let is_mine = self.leader() == Some(core.editor.me());
-            let patience = if is_mine { 500 } else { 1_500 };
+            // Whoever comes late and does not play yet knows the place least.
+            let waits_at_rest = self.start.is_some_and(|it| it.is_late && !it.plays_on);
+            let patience = match is_mine {
+                _ if waits_at_rest => 3_000,
+                true => 500,
+                false => 1_500,
+            };
             // Far from the server, its answer to that takes longer.
             if let Some(client) = tempo_client
                 && self.pending.is_none()
@@ -690,7 +709,7 @@ impl SharedPlayback {
 
     /// What was sent last may be lost. Then this computer does it alone.
     pub fn connection_lost(&mut self, core: &mut Core) {
-        self.waiting_for_clock = None;
+        (self.waiting_for_clock, self.wrong_since) = (None, None);
         if self.is_undecided && self.start.is_some_and(|start| start.plays_on) {
             (self.start, self.is_in_step) = (None, false);
         }
@@ -1733,6 +1752,29 @@ mod tests {
                 assert_eq!(core.engine.playhead(), ticks(anchor.beat) as f64);
             }
         }
+    }
+
+    /// Anna has returned with another tempo at the same moment, and waits for Ben.
+    #[test]
+    fn who_returns_with_another_tempo_says_it_if_nobody_else_does() {
+        let mut rig = alone_with_another_tempo(130., false);
+        let _clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        session.follow(true);
+        for is_over in [false, true] {
+            let room = &mut session.sharing.room;
+            let waited = if is_over {
+                NOBODY_TELLS
+            } else {
+                NOBODY_TELLS / 2
+            };
+            room.wrong_since = Some(Instant::now() - waited);
+            hear_who_is_there(session, Some(62.));
+            assert_eq!(session.sharing.room.pending.is_some(), is_over);
+            assert!(session.transport().playing);
+        }
+        let told = what_is_told(session.sharing.client.as_ref().unwrap());
+        assert_eq!((told.playing, told.bpm), (true, 130.));
     }
 
     #[test]

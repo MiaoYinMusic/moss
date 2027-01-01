@@ -23,7 +23,6 @@ use crate::project_folder::{
 mod frozen;
 mod landing;
 mod others;
-mod outgoing_tempo;
 mod settling;
 
 pub use landing::Landed;
@@ -151,7 +150,6 @@ pub struct Editor {
     pub(crate) gesture: Option<crate::project::mixing::GroupGesture>,
     dirty: Dirty,
     outgoing: Vec<Change>,
-    outgoing_tempo: Option<outgoing_tempo::CheckedTempo>,
     seen: u64,
     /// The same on the server before. The new one gives the changes the same numbers again,
     /// see [`Self::unsent`], but that takes a while.
@@ -606,7 +604,6 @@ impl Editor {
             gesture: None,
             dirty: Dirty::default(),
             outgoing: Vec::new(),
-            outgoing_tempo: None,
             seen: 0,
             former_seen: 0,
             has_left_server: false,
@@ -1229,7 +1226,6 @@ impl Editor {
 
     fn forget_numbers(&mut self) {
         self.outgoing.clear();
-        self.outgoing_tempo = None;
         self.history.forget_numbers();
         self.alternatives.forget_numbers();
         self.former_seen = self.knows_until();
@@ -1283,6 +1279,29 @@ impl Editor {
         // A take of nothing holds back what was there before it, also what the disk has refused.
         let place = place.filter(|_| self.is_written());
         self.outgoing.drain(..place.unwrap_or(0)).collect()
+    }
+
+    /// The last edit in there that sets the tempo of Main, the only alternative where people play
+    /// together.
+    pub fn outgoing_tempo(&self) -> Option<ChangeId> {
+        let is_point = |value: &Value| {
+            let of = Automated::Tempo;
+            matches!(value, Value::Birth(Birth::Point { of: it, .. }) if *it == of)
+        };
+        let is_tempo = |(write, before): (&Write, &Option<Entry>)| match write.object {
+            ObjectId::PROJECT => matches!(write.field, Field::BPM | Field::BEND),
+            // Undo can have taken the point away.
+            point => {
+                is_point(self.document.value(point, Field::BIRTH))
+                    || write.field == Field::BIRTH
+                        && before.as_ref().is_some_and(|it| is_point(&it.value))
+            }
+        };
+        let sets_tempo = |step: &Step| step.change.writes.iter().zip(&step.before).any(is_tempo);
+        let mut edits = self.outgoing.iter().rev().map(|edit| edit.id);
+        edits
+            .find(|id| self.history.step(*id).is_some_and(sets_tempo))
+            .filter(|_| self.alternative() == ChangeId::MAIN)
     }
 
     /// The same including this edit, for a start that needs the held tempo.
