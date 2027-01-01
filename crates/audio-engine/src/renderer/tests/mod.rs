@@ -3744,7 +3744,16 @@ fn a_chord_knob_before_an_arpeggiator_changes_the_held_chord() {
         plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&music, [4 * BEAT])));
         plan
     };
-    for is_live in [false, true] {
+    let cases = [None, Some(0.), Some(100.)].map(|chance| [(chance, false), (chance, true)]);
+    let mut repeater = None;
+    for (chance, is_live) in cases.into_iter().flatten() {
+        if let Some(chance) = chance {
+            let slot = *repeater.get_or_insert_with(|| {
+                let first = Some(0);
+                (editor.insert_midi_effect(track, MidiEffect::NoteRepeater, first)).unwrap()
+            });
+            editor.turn_knobs(slot, &[(4354, Some(chance))]).unwrap();
+        }
         editor.turn_knobs(chord, &[(3012, Some(4.))]).unwrap();
         let mut rig = fx_rig(compile(&editor, is_live));
         rig.send(Message::Play);
@@ -3753,7 +3762,7 @@ fn a_chord_knob_before_an_arpeggiator_changes_the_held_chord() {
         }
         rig.run(FRAMES_PER_BEAT, 100);
         let has = |rig: &Rig, key| strikes(rig).iter().any(|&(_, k)| k == key);
-        assert!(has(&rig, 64), "live {is_live}");
+        assert!(has(&rig, 64), "{chance:?}, live {is_live}");
 
         editor.turn_knobs(chord, &[(3012, Some(3.))]).unwrap();
         rig.set_plan(compile(&editor, is_live));
