@@ -33,6 +33,10 @@ pub trait Handle: 'static {
     fn is_knob(&self) -> bool {
         false
     }
+    /// Whether its owner reads the keys at this stop, such as arrows that go to the next place.
+    fn reads_keys(&self) -> bool {
+        false
+    }
     /// Whether a press is for this handle. It leaves the others to its owner.
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
@@ -274,6 +278,13 @@ impl Parameters {
         // Of a choice that lies open, only the chosen item stands for it.
         let is_part = matches!(&target, Target::Tab(_, i) if p.item(value) != *i);
         let is_grip = matches!(&target, Target::Handle(h) if !h.is_knob());
+        if !is_grip && !self.is_asked() {
+            let mut own = self.stops.own_keys.borrow_mut();
+            match &target {
+                Target::Handle(h) if h.reads_keys() => own.insert(id),
+                _ => own.remove(&id),
+            };
+        }
         let element = element.id(key.clone());
         let element = match is_part {
             true => element,

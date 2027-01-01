@@ -87,7 +87,7 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
             numbers
         };
         let pull = match stop == Some(grip.id) || grip.id == BORDER {
-            true => pull.with_stop(),
+            true => pull.with_own_keys(),
             false => pull,
         };
         let face = grip_at(set, grip.at, grip.way, pull);
@@ -256,7 +256,7 @@ fn first_slice(scene: &Scene, numbers: &Parameters, cx: &Context<Panel>) -> Div 
     let at = first_key(scene);
     let pull = Pull::to("first-slice".into(), vec![BORDER], at, |_| Vec::new());
     let face = div().size_full().rounded(px(3.));
-    let face = numbers.handle(face, pull.with_stop());
+    let face = numbers.handle(face, pull.with_own_keys());
     // There is nothing to pull.
     let face = div().size_full().child(face);
     let face = face.capture_any_mouse_down(cx.listener(|panel, _: &MouseDownEvent, w, cx| {

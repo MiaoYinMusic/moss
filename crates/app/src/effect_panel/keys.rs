@@ -96,6 +96,9 @@ impl Panel {
         // A control with the focus comes before the list, and Return presses the button that Tab
         // has reached.
         if self.family.is_some() {
+            if self.sets().any(|set| set.read(cx).reads_own_keys(w)) {
+                return false;
+            }
             if (self.sets()).any(|set| set.update(cx, |p, cx| p.key(event, w, cx))) {
                 return true;
             }

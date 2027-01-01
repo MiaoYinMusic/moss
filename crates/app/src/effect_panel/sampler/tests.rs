@@ -39,6 +39,21 @@ impl Stand {
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
         cx.update(|w, _| w.activate_window());
+        let front = panels.clone();
+        // The window of the song asks the panels before anything in them gets a key.
+        let ask = move |event: &gpui::KeystrokeEvent, w: &mut Window, cx: &mut App| {
+            let around = w.context_stack();
+            let typing = around.iter().any(|it| it.contains("TextField"));
+            let event = KeyDownEvent {
+                keystroke: event.keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            if front.update(cx, |panels, cx| panels.page_key(&event, typing, w, cx)) {
+                cx.stop_propagation();
+            }
+        };
+        cx.update(|_, cx| cx.intercept_keystrokes(ask).detach());
         let data = cx.read(|cx| {
             panels
                 .read(cx)

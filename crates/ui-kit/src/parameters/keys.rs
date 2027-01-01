@@ -67,6 +67,8 @@ pub(super) struct Stops {
     pub(super) before: Option<FocusHandle>,
     /// The choices that are drawn as a row, with each item in sight.
     pub(super) rows: RefCell<BTreeSet<u16>>,
+    /// The numbers whose place reads its own keys.
+    pub(super) own_keys: RefCell<BTreeSet<u16>>,
     /// The numbers with a place for their field in this picture, and in the last one.
     pub(super) fields: RefCell<BTreeSet<u16>>,
     had_fields: RefCell<BTreeSet<u16>>,
@@ -84,6 +86,7 @@ impl Stops {
             drawn: RefCell::default(),
             before: None,
             rows: RefCell::default(),
+            own_keys: RefCell::default(),
             fields: RefCell::default(),
             had_fields: RefCell::default(),
         }
@@ -257,6 +260,11 @@ impl Parameters {
     /// The knob or field that has the keys.
     pub fn focused(&self, w: &Window) -> Option<u16> {
         self.stops.knob(w)
+    }
+
+    /// Whether the knob that has the keys reads them itself, so that nobody may take them first.
+    pub fn reads_own_keys(&self, w: &Window) -> bool {
+        (self.focused(w)).is_some_and(|id| self.stops.own_keys.borrow().contains(&id))
     }
 
     /// How many knobs and fields of each parameter one sees in the last picture, for the tests of

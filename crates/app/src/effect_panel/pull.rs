@@ -16,6 +16,7 @@ pub(super) struct Pull {
     with_option: Option<Place>,
     tip: Option<String>,
     is_knob: bool,
+    own_keys: bool,
     direct: bool,
 }
 
@@ -55,6 +56,7 @@ impl Pull {
             with_option: None,
             tip: None,
             is_knob: false,
+            own_keys: false,
             direct: false,
         }
     }
@@ -74,6 +76,7 @@ impl Pull {
             with_option: None,
             tip: None,
             is_knob: false,
+            own_keys: false,
             direct: false,
         }
     }
@@ -110,6 +113,12 @@ impl Pull {
         self.is_knob = true;
         self
     }
+
+    /// The same, where the picture around it reads the keys.
+    pub(super) fn with_own_keys(mut self) -> Self {
+        self.own_keys = true;
+        self.with_stop()
+    }
 }
 
 impl Handle for Pull {
@@ -138,6 +147,9 @@ impl Handle for Pull {
     }
     fn is_knob(&self) -> bool {
         self.is_knob
+    }
+    fn reads_keys(&self) -> bool {
+        self.own_keys
     }
     fn drag(&self) -> Box<Movement> {
         let ways = match &self.grip {

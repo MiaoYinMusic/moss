@@ -316,7 +316,7 @@ impl Cell {
             },
         )
         .says(format!("{name} · {value_text}"));
-        let pull = if chosen { pull.with_stop() } else { pull };
+        let pull = if chosen { pull.with_own_keys() } else { pull };
         let grip = params
             .handle(face, pull)
             .aria_label(name)
