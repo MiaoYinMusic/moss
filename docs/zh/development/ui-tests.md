@@ -180,7 +180,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置，效果器的面板上也有。带大图的新窗口（例如 Drums）里是 `#preset-name`。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
+- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置。带大图的新窗口（Drums 和所有效果器）里是 `#preset-name`。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
 - `#zone-0` 选第一个区域，`#sample-0` 到 `#sample-4` 依次为开头、结尾、循环开头、循环结尾和交叉渐变长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整区域下方从左到右的各项。
 

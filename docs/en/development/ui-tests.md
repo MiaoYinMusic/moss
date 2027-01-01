@@ -180,7 +180,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 In the state dump, `everybody` owns the `slot`. After `zone` come the file hash, root note, frame range and reverse switch. `here sample Ready` means the file has arrived locally.
 
-- `#instrument-slot` opens the panel. `#instrument-presets` shows presets, also in the panel of an effect. In a window with a stage, as that of the Drums, it is `#preset-name`. `#preset-0` is the first. `#preset-list` scrolls if they do not fit, as those of the Sampler.
+- `#instrument-slot` opens the panel. `#instrument-presets` shows presets. In a window with a stage, as those of the Drums and of all effects, it is `#preset-name`. `#preset-0` is the first. `#preset-list` scrolls if they do not fit, as those of the Sampler.
 - In the window of the Drums `#pad-38` selects and strikes the snare, `#strike-decay` is the grip at the end of the hit, `#layer-2223` the name of its noise, `#part-1` the tile Shape, `#View-1` the page Mix with bars such as `#mix-level-1`, and `#knob-2220` opens the sounds, of which `#card-item-7` is one. Drag `#knob-2001` of the Synth to change cutoff.
 - `#zone-0` selects the first zone. `#sample-0` through `#sample-4` control start, end, loop start, loop end and crossfade length in order. Click `#sampler-Loop` first for the last three. Drag `#zone-field-0` through `#zone-field-8` vertically to adjust the fields below the zone in left-to-right order.
 
