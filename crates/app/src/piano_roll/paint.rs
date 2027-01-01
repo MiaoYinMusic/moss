@@ -3,7 +3,7 @@ use super::*;
 use crate::commands::{
     self, DeleteSelection, ToggleSnap, ZoomIn, ZoomOut, ZoomVerticalIn, ZoomVerticalOut,
 };
-use crate::menus::{ForceLegato, RemoveOverlaps};
+use crate::menus::{ForceLegato, RemoveOverlaps, zoom_slider};
 use crate::musical_time::Position;
 use crate::project_window::inspector::{QField, Quantize};
 use crate::timeline::grid::Snap;
@@ -18,6 +18,12 @@ use gpui::{
     Render, canvas, div, fill, hsla,
 };
 use moss_ui_kit::words;
+
+/// What the bar needs with all that can be in it, in English, which has the longest words. If it
+/// is narrower, the sliders for zoom go first, because there are keys for them, and then the
+/// fields beside Quantize. Otherwise the tools would be out of sight.
+pub(super) const ZOOM_ROOM: f32 = 1024.0;
+pub(super) const FIELDS_ROOM: f32 = 862.0;
 
 /// The key that turns the Pointer into the Pencil, and back.
 #[cfg(target_os = "macos")]
@@ -90,7 +96,11 @@ impl Render for PianoRoll {
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hit, window, cx| {
                 view.update(cx, |roll, cx| {
-                    roll.prepare(bounds);
+                    if roll.prepare(bounds) {
+                        // The toolbar was built before the lanes had their new size.
+                        let roll = cx.entity();
+                        cx.defer(move |cx| roll.update(cx, |_, cx| cx.notify()));
+                    }
                     window.with_content_mask(Some(ContentMask { bounds }), |window| {
                         roll.paint(bounds, window, cx);
                     });
@@ -169,7 +179,7 @@ impl Render for PianoRoll {
                     .on_action(note_action::<ZoomVerticalIn>(cx))
                     .on_action(note_action::<ZoomVerticalOut>(cx))
             })
-            .child(self.toolbar(cx))
+            .child(self.toolbar(window, cx))
             .child(
                 div()
                     .flex_1()
@@ -290,7 +300,7 @@ impl PianoRoll {
             .on_action(note_action::<DeleteSelection>(cx))
     }
 
-    fn toolbar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let c = self.content.as_ref();
         let title = c.map_or_else(|| t!("No Region Selected").to_owned(), |c| c.name.clone());
         let locked = c.and_then(|c| c.locked_by.as_ref());
@@ -300,6 +310,10 @@ impl PianoRoll {
         );
         let snap = self.grid.snap.label().look_up();
         let chosen = self.selected.len() + self.selected_in_strip();
+        let width = f32::from(self.areas.keys.size.width + self.areas.lanes.size.width);
+        // Before the first picture, the width is not known.
+        let [has_zoom, has_fields] =
+            [ZOOM_ROOM, FIELDS_ROOM].map(|room| width == 0.0 || width >= room);
         let tool = |id, label, shape, tip, pencil| {
             widgets::icon_button(id, label, shape, self.pencil == pencil)
                 .tooltip(widgets::tip(tip))
@@ -337,7 +351,7 @@ impl PianoRoll {
                 div()
                     .id("roll-caption")
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(if has_zoom { 48.0 } else { 0.0 }))
                     .flex()
                     .items_center()
                     .gap(px(5.0))
@@ -370,7 +384,9 @@ impl PianoRoll {
                         .child(t!("{n} selected", n = chosen)),
                 )
             })
-            .when(locked.is_none(), |bar| bar.child(self.quantize_button(cx)))
+            .when(locked.is_none(), |bar| {
+                bar.child(self.quantize_button(has_fields, cx))
+            })
             .child(
                 widgets::group()
                     .child(tool(
@@ -412,9 +428,24 @@ impl PianoRoll {
                     )
                     .child(self.snap_button(snap, cx)),
             )
+            .when(has_zoom, |bar| {
+                let levels = self.viewport.zoom_levels(self.key_heights());
+                bar.children(
+                    [
+                        ("roll-zoom-vertical", Axis::Vertical, levels.vertical),
+                        ("roll-zoom-horizontal", Axis::Horizontal, levels.horizontal),
+                    ]
+                    .map(|(id, axis, level)| {
+                        let roll = cx.entity();
+                        zoom_slider(id, axis, level, false, window, cx, move |value, _, cx| {
+                            roll.update(cx, |roll, cx| roll.set_zoom_level(axis, value, cx));
+                        })
+                    }),
+                )
+            })
     }
 
-    fn quantize_button(&self, cx: &Context<Self>) -> Div {
+    fn quantize_button(&self, has_fields: bool, cx: &Context<Self>) -> Div {
         let options = QField::ALL.map(|field| {
             let mut row = div()
                 .flex()
@@ -470,7 +501,8 @@ impl PianoRoll {
         if self.q_menu {
             button = button.child(self.menu_below(cx));
         }
-        widgets::group().child(button).children(options)
+        let fields = options.into_iter().filter(|_| has_fields);
+        widgets::group().child(button).children(fields)
     }
 
     fn menu_below(&self, cx: &Context<Self>) -> Div {
