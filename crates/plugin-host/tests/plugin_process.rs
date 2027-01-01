@@ -1018,8 +1018,12 @@ fn a_plugin_gets_no_dock_icon(plugins: &Plugins) {
         });
     };
     loses_its_icon(1);
+    let opened = Instant::now();
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
     loses_its_icon(2);
+    // Sooner, the window may not have the keyboard yet, and such icons can pile up in the Dock.
+    let time = opened.elapsed();
+    assert!(time > Duration::from_millis(900), "{time:?}");
 }
 
 /// Neither in the scan, which has run before the tests, nor in a plug-in.
