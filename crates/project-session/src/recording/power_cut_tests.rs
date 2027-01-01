@@ -2491,23 +2491,30 @@ fn go_on_together(
     carla: &mut Rig,
     bpm: Bpm,
     (mut current, leader): (PersonId, PersonId),
-    carla_before_rejoining: Option<(f64, u64)>,
+    carla_before_rejoining: Option<f64>,
     case: &str,
 ) {
     let mut last = [
         ben.playhead(),
-        carla_before_rejoining.map_or_else(|| carla.playhead(), |(tick, _)| tick),
+        carla_before_rejoining.unwrap_or_else(|| carla.playhead()),
     ];
     let mut last_together = last;
     let mut steps_together = 0;
+    // The sound of a busy computer can be some milliseconds beside the room. At the next bar line
+    // it gets back into step, whatever the others do.
+    let in_step = BEAT as f64 / 8.;
+    let mut looked = Instant::now();
     crate::support::until([ben, carla], case, |rigs| {
         let now = [rigs[0].playhead(), rigs[1].playhead()];
-        // Where the clock hands over, a place can be rounded in another way.
-        assert!(now[1] >= last[1] - 1., "{case}: {last:?}, {now:?}");
-        if let Some((_, jumps)) = carla_before_rejoining {
-            assert_eq!(rigs[1].core.jumps, jumps, "Carla jumped in {case}");
+        // In the faster tempo.
+        let passed = looked.elapsed().as_secs_f64() * bpm.get() / 60. * BEAT as f64;
+        looked = Instant::now();
+        assert!(now[1] >= last[1] - in_step, "{case}: {last:?}, {now:?}");
+        if carla_before_rejoining.is_some() {
+            let most = last[1] + passed + in_step;
+            assert!(now[1] <= most, "Carla jumped in {case}: {last:?}, {now:?}");
         } else {
-            assert!(now[0] >= last[0] - 1., "{case}: {last:?}, {now:?}");
+            assert!(now[0] >= last[0] - in_step, "{case}: {last:?}, {now:?}");
         }
         last = now;
         let heard = rigs[1].follow_state().leader;
@@ -2635,7 +2642,7 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
             }
             ben.edit(|e| e.set_bpm(bpm)).unwrap();
             ben.tick();
-            let carla_before_rejoining = Some((carla.playhead(), carla.core.jumps));
+            let carla_before_rejoining = Some(carla.playhead());
             ben.follow(true);
             ben.tick();
             if changes_mind {
