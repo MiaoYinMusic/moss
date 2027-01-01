@@ -422,8 +422,24 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     }
 
     let mut quiet = |id, why| notes.entry(id).or_default().quiet = Some(why);
+    let shaping = [CURVE, DYNAMICS, CENTER, SCALE];
+    if key_range(shown.heard).is_empty() {
+        for id in shaping
+            .into_iter()
+            .chain([FIXED, KEY_TRACK, MINIMUM, MAXIMUM])
+        {
+            quiet(id, t!("The key range is empty"));
+        }
+        return notes;
+    }
+    if heard(MINIMUM) > heard(MAXIMUM) {
+        for id in shaping.into_iter().chain([FIXED, KEY_TRACK]) {
+            quiet(id, t!("Minimum is above Maximum"));
+        }
+        return notes;
+    }
     if heard(FIXED) != 0 {
-        for id in [CURVE, DYNAMICS, CENTER, SCALE] {
+        for id in shaping {
             quiet(id, t!("Fixed replaces it"));
         }
         return notes;

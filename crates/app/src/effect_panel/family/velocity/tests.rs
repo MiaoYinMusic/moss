@@ -243,6 +243,8 @@ fn the_window_says_why_a_knob_is_quiet(cx: &mut TestAppContext) {
     let usual = desk.bench.values.clone();
     let fixed = t!("Fixed replaces it");
     let scaled = t!("Scale is 0 %");
+    let empty = t!("The key range is empty");
+    let crossed = t!("Minimum is above Maximum");
     for (setting, quiet) in [
         (
             &[(DYNAMICS, 100.)][..],
@@ -262,6 +264,30 @@ fn the_window_says_why_a_knob_is_quiet(cx: &mut TestAppContext) {
             &[(SCALE, 0.), (DYNAMICS, 60.)],
             &[(CURVE, scaled), (DYNAMICS, scaled), (CENTER, scaled)],
         ),
+        (
+            &[(LOW, 90.), (HIGH, 20.), (FIXED, 32.)],
+            &[
+                (CURVE, empty),
+                (DYNAMICS, empty),
+                (CENTER, empty),
+                (SCALE, empty),
+                (FIXED, empty),
+                (KEY_TRACK, empty),
+                (MINIMUM, empty),
+                (MAXIMUM, empty),
+            ],
+        ),
+        (
+            &[(MINIMUM, 90.), (MAXIMUM, 40.), (FIXED, 32.)],
+            &[
+                (CURVE, crossed),
+                (DYNAMICS, crossed),
+                (CENTER, crossed),
+                (SCALE, crossed),
+                (FIXED, crossed),
+                (KEY_TRACK, crossed),
+            ],
+        ),
     ] {
         desk.bench.values.clone_from(&usual);
         desk.set(setting);
@@ -277,12 +303,20 @@ fn the_window_says_why_a_knob_is_quiet(cx: &mut TestAppContext) {
         });
         assert_eq!(said, expected, "{setting:?}");
         for &(id, _) in quiet {
-            let mut bench = Bench::new(MidiEffect::Velocity, setting);
-            let outputs = ends(id).map(|end| {
-                bench.values.insert(id, end);
-                sound(&mut bench, (1..=127).map(|input| (67, input)))
+            let [low, high] = ends(id).map(|end| {
+                let mut values = BTreeMap::from_iter(setting.iter().copied());
+                values.insert(id, end);
+                values
             });
-            assert_eq!(outputs[0], outputs[1], "{setting:?}, {id}");
+            for key in 0..=127 {
+                for input in 1..=127 {
+                    assert_eq!(
+                        touch(&low, key, input),
+                        touch(&high, key, input),
+                        "{setting:?}, {id}, key {key}, input {input}"
+                    );
+                }
+            }
         }
     }
 }
