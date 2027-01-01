@@ -375,20 +375,18 @@ pub(super) fn grips(params: &Parameters, own: &Velocity, shown: &Shown) -> Div {
         rect.origin -= origin;
         rect
     };
-    let setting = |id| params.parameter(id).clamp(params.value(id)).round() as u8;
-    let value_y = |id| velocity_y(setting(id));
-    let before = shown
-        .before
-        .filter(|_| params.holds(MAXIMUM) || params.holds(MINIMUM));
-    let limit_y = |id| before.map_or_else(|| value_y(id), |old| velocity_y(number(old, id) as u8));
-    let close = (limit_y(MAXIMUM) - limit_y(MINIMUM)).abs() < 24.;
-    let maximum = at(if close { 532. } else { 378. }, value_y(MAXIMUM));
-    let minimum = at(378., value_y(MINIMUM));
+    let now = params.values();
+    // What decides on which side something stands, so that nothing jumps during a pull.
+    let at_press = shown.before.unwrap_or(now);
+    let limit_y = |values, id| velocity_y(number(values, id) as u8);
+    let apart = limit_y(at_press, MAXIMUM) - limit_y(at_press, MINIMUM);
+    let side = if apart.abs() < 24. { 532. } else { 378. };
+    let maximum = at(side, limit_y(now, MAXIMUM));
+    let minimum = at(378., limit_y(now, MINIMUM));
 
-    let center = at(curve_x(setting(CENTER)), AXIS);
+    let center = at(curve_x(number(now, CENTER) as u8), AXIS);
     let key = own.curve_key(shown);
-    let mid = touch(params.values(), key, 64);
-    let curve = at(curve_x(64), velocity_y(mid));
+    let curve = at(curve_x(64), velocity_y(touch(now, key, 64)));
     let center_pull = Pull::to("center".into(), vec![CENTER], center, |at| {
         let value = 1. + (f32::from(at.x) - 392.) * 126. / 140.;
         vec![(CENTER, f64::from(value.round()))]
@@ -396,7 +394,11 @@ pub(super) fn grips(params: &Parameters, own: &Velocity, shown: &Shown) -> Div {
     let curve_pull = curve_pull(params, key, curve);
 
     let mut taken = taken(own.pairs(own.state(shown.is_on)), &own.curve(shown));
-    let curve_side = if mid < 64 { Side::Right } else { Side::Left };
+    // On the side of the diagonal where the curve is, and away from it.
+    let curve_side = match touch(at_press, key, 64) {
+        ..64 => Side::At(curve - origin + at(2., 22.)),
+        _ => Side::EndsAt(curve - origin + at(-2., -22.)),
+    };
     let mut tags = Vec::new();
     for (id, at, side) in [
         (MAXIMUM, maximum, Side::Left),
@@ -406,12 +408,9 @@ pub(super) fn grips(params: &Parameters, own: &Velocity, shown: &Shown) -> Div {
     ] {
         let mut tag = look::name(params, at - origin, &[id]).side(side);
         let held = tag.is_held || tag.hand.is_some();
-        if id == CURVE {
-            if tag.is_quiet && !held {
-                taken.push(Rect::centered_at(at, size(px(16.), px(16.))));
-                continue;
-            }
-            tag = tag.within(local(live::bounds(CURVE_PLOT)));
+        if id == CURVE && tag.is_quiet && !held {
+            taken.push(Rect::centered_at(at, size(px(16.), px(16.))));
+            continue;
         }
         if !held {
             tag.says[0].1.clear();

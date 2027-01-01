@@ -7,7 +7,7 @@ use midi::bench::{Bench, drag, held};
 
 const DEVICE: Face = Face::Midi(MidiEffect::Velocity);
 const PLAIN: FamilyCapture = prepared(|panels, data, cx| softer(panels, data, &[], cx));
-// Curve 47 and 48 give the same height. Approaching from above chooses 48.
+// 47 and 48 give the same height, and the one nearer to the press is taken.
 const BEFORE: FamilyCapture = prepared(|p, d, cx| softer(p, d, &[(CURVE, 60.)], cx));
 
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
