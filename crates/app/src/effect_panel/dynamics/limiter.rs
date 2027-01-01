@@ -226,6 +226,8 @@ fn number(db: Option<f64>) -> String {
 struct Limiter {
     pass: Pass,
     readings: Readings,
+    /// A curve can turn it on, and then the notice comes.
+    delta: bool,
 }
 
 impl Alive for Limiter {
@@ -233,7 +235,11 @@ impl Alive for Limiter {
         let history = self
             .pass
             .hear(news, |reading| reading.level - reading.reduction);
-        Wants::pictures(self.readings.hear(news) || history)
+        let delta = news.heard.get(&DELTA).is_some_and(|value| *value != 0.);
+        Wants {
+            pictures: self.readings.hear(news) || history,
+            controls: std::mem::replace(&mut self.delta, delta) != delta,
+        }
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
@@ -798,6 +804,18 @@ mod tests {
             highest
         );
         assert!(events.try_recv().is_err());
+    }
+
+    #[gpui::test]
+    fn a_curve_on_delta_brings_the_notice_and_takes_it_away(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[]);
+        for delta in [1., 0.] {
+            let bench = Bench::new(Effect::Limiter, &values(DEVICE, &[(DELTA, delta)]));
+            tell(&panels, &bench, cx);
+            cx.run_until_parked();
+            let has_notice = cx.debug_bounds("monitor-notice").is_some();
+            assert_eq!(has_notice, delta == 1.);
+        }
     }
 
     #[gpui::test]
