@@ -218,7 +218,7 @@ fn loudness(tone: &stroke::Tone) -> f32 {
 }
 
 fn bow(keys: Keys, above: u8, below: u8) -> Vec<(f32, f32)> {
-    let ends = [above, below].map(|key| midi::far_middle(keys, ABOVE, key));
+    let ends = [above, below].map(|key| midi::far_middle(keys, ABOVE, i16::from(key)));
     midi::bow(BETWEEN, ends)
 }
 

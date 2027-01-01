@@ -555,9 +555,10 @@ fn above(panel: &Panel, cx: &Context<Panel>) -> Div {
         id: "touch-above",
         keys: panel.own::<Chords>(cx).keys(),
         cursor: Some(key),
+        menu: None,
         play: touched(choose, cx),
     };
-    board(panel, ABOVE, (KEYS_ABOVE, name), touch, type_above, cx)
+    board(panel, ABOVE, (KEYS_ABOVE, name), &[], touch, type_above, cx)
 }
 
 /// The window is about this key from now on, until somebody plays another one.
@@ -612,10 +613,11 @@ fn below(panel: &Panel, cx: &Context<Panel>) -> Div {
         id: "touch-below",
         keys: own.keys(),
         cursor: Some(at),
+        menu: None,
         play: touched(press_below, cx),
     };
     let name = (KEYS_BELOW, name.join(t!(", " as list)));
-    board(panel, BELOW, name, touch, type_below, cx)
+    board(panel, BELOW, name, &[], touch, type_below, cx)
 }
 
 /// Adds a voice at this key, or takes that away which sounds there.

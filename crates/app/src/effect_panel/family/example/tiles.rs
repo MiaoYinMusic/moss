@@ -231,6 +231,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             id: "example-keyboard",
             keys: KEYS,
             cursor: None,
+            menu: None,
             play: sounding(cx),
         };
         return stage.child(parts::placed(keyboard(layout)).child(touch));

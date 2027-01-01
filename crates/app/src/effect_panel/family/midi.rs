@@ -99,15 +99,16 @@ impl Sheet {
 }
 
 /// The middle of a key in the window, also of one that has no room there.
-pub(super) fn far_middle(keys: Keys, at: Frame, key: u8) -> f32 {
+pub(super) fn far_middle(keys: Keys, at: Frame, key: i16) -> f32 {
     let middle = |key| {
         let place = keys.place(live::bounds(at), key);
         place.map_or(0., |place| f32::from(place.center().x))
     };
     let octave = middle(keys.from + 12) - middle(keys.from);
-    let end = (keys.from + keys.count).min(128);
+    let from = i16::from(keys.from);
+    let end = (from + i16::from(keys.count)).min(128);
     let (mut near, mut away) = (key, 0.);
-    while near < keys.from {
+    while near < from {
         near += 12;
         away -= octave;
     }
@@ -115,12 +116,12 @@ pub(super) fn far_middle(keys: Keys, at: Frame, key: u8) -> f32 {
         near -= 12;
         away += octave;
     }
-    middle(near) + away
+    middle(near as u8) + away
 }
 
 /// The same, but not beyond the edge of the keyboard.
 pub(super) fn middle(keys: Keys, at: Frame, key: u8) -> f32 {
-    far_middle(keys, at, key).clamp(at.0, at.0 + at.2)
+    far_middle(keys, at, i16::from(key)).clamp(at.0, at.0 + at.2)
 }
 
 /// A line from a key above to one of its notes below. It ends at the edge of the keyboards if one
@@ -128,6 +129,9 @@ pub(super) fn middle(keys: Keys, at: Frame, key: u8) -> f32 {
 pub(super) fn bow(between: Frame, [from, to]: [f32; 2]) -> Vec<(f32, f32)> {
     const STEPS: u8 = 12;
     let (left, top, wide, high) = between;
+    if from == to {
+        return vec![(from, top), (to, top + high)];
+    }
     let places = (0..=STEPS).map(|n| {
         let t = f32::from(n) / f32::from(STEPS);
         let bent = t * t * (3. - 2. * t);
@@ -147,18 +151,6 @@ pub(super) fn bow(between: Frame, [from, to]: [f32; 2]) -> Vec<(f32, f32)> {
         break;
     }
     line
-}
-
-/// The keyboard is one stop for Tab, even if several of its tones are parameters.
-pub(super) fn board_stop(
-    panel: &Panel,
-    stop: &'static str,
-    name: String,
-    ids: &[u16],
-    cx: &Context<Panel>,
-) -> Stateful<Div> {
-    let face = named(div(), stop.into(), name);
-    panel.parameters.read(cx).stop_for(face, stop, ids, cx)
 }
 
 /// A keyboard. One sees the key at which the arrows are only while they are there.
@@ -181,12 +173,16 @@ pub(super) fn board(
     panel: &Panel,
     at: Frame,
     (stop, name): (&'static str, String),
+    ids: &[u16],
     touch: Touch,
     typed: fn(&mut Panel, &KeyDownEvent, &mut Context<Panel>),
     cx: &Context<Panel>,
 ) -> Div {
-    let focus = panel.parameters.read(cx).stop_focus(stop, cx);
-    let face = board_stop(panel, stop, name, &[], cx)
+    let params = panel.parameters.read(cx);
+    let focus = params.stop_focus(stop, cx);
+    let face = named(div(), stop.into(), name);
+    let face = params
+        .stop_for(face, stop, ids, cx)
         // The edge of a key says it better than one around all of them.
         .focus_visible(|s| s)
         .on_key_down(cx.listener(move |panel, e, _, cx| typed(panel, e, cx)))

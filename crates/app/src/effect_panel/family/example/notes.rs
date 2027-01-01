@@ -63,6 +63,7 @@ fn stage(_: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         id: "velocity-keyboard",
         keys: KEYBOARD,
         cursor: None,
+        menu: None,
         play: sounding(cx),
     };
     div()
@@ -182,6 +183,7 @@ mod tests {
                     id: "keys",
                     keys: KEYBOARD,
                     cursor: None,
+                    menu: None,
                     play: Rc::new(play),
                 })
             }

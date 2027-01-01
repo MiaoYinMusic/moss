@@ -109,11 +109,7 @@ impl Keys {
                 let look = look.map(|&(_, look)| look);
                 let is_inside = (marks.range).is_none_or(|(lo, hi)| (lo..=hi).contains(&key));
                 if is_inside || matches!(look, Some(Look::Pressed | Look::Sounds)) {
-                    let mut place = rect;
-                    if look == Some(Look::Pressed) {
-                        place.origin.y += px(TRAVEL);
-                        place.size.height -= px(TRAVEL);
-                    }
+                    let place = key_face(rect, look);
                     let colors = look.map_or(default, |look| look.colors(sharps));
                     face(&mut faces, place, colors);
                 } else {
@@ -147,6 +143,35 @@ impl Keys {
                 .filter_map(|(path, color)| filled(path?, [color; 2], on)),
             );
         }
+        shapes
+    }
+
+    /// Covers just the lit keys, leaving the resting keyboard in the picture below.
+    pub fn highlights(self, b: Rect, marks: &Marks, named: &[u8], on: bool) -> Vec<Shape> {
+        let mut dots = None;
+        let mut shapes = Vec::new();
+        for &(key, look) in &marks.lit {
+            let Some(rect) = self.place(b, key) else {
+                continue;
+            };
+            let mut path = PathBuilder::fill();
+            let face = key_face(rect, Some(look));
+            if sharp(key) {
+                rectangle(&mut path, face);
+            } else {
+                path.add_polygon(&self.corners(b, key, face, px(0.)), true);
+            }
+            shapes.extend(filled(path, look.colors(sharp(key)), on));
+            if marks.dots.contains(&key) {
+                let at = if named.contains(&key) {
+                    point(rect.center().x, rect.bottom() - px(21.))
+                } else {
+                    dot_place(key, false, rect)
+                };
+                circle_contour(dots.get_or_insert_with(PathBuilder::fill), at, px(2.));
+            }
+        }
+        shapes.extend(dots.and_then(|dots| filled(dots, [DARK; 2], on)));
         shapes
     }
 
@@ -236,10 +261,12 @@ impl Keys {
         self,
         at: Frame,
         bright: &[u8],
-        name: impl Fn(u8) -> String,
+        name: impl Fn(u8) -> Option<String>,
     ) -> Vec<(Frame, Div)> {
         self.dark_names(at, bright, |key, is_bright| {
-            (key.is_multiple_of(12) || is_bright).then(|| name(key))
+            (key.is_multiple_of(12) || is_bright)
+                .then(|| name(key))
+                .flatten()
         })
     }
 
@@ -315,9 +342,11 @@ pub(in crate::effect_panel) struct Touch {
     /// Gets the key that is pressed and its velocity, which is higher near the foot of the key.
     /// Gets it again with `None` when the hand lets go, wherever that is.
     pub play: Rc<Play>,
+    pub menu: Option<Rc<KeyMenu>>,
 }
 
 pub(in crate::effect_panel) type Play = dyn Fn(u8, Option<u8>, &mut App);
+pub(in crate::effect_panel) type KeyMenu = dyn Fn(u8, Pos, &mut App);
 
 /// The device of this window plays what is touched.
 pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
@@ -373,7 +402,13 @@ struct Finger {
 
 impl RenderOnce for Touch {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, keys, play, .. } = self;
+        let Self {
+            id,
+            keys,
+            play,
+            menu,
+            ..
+        } = self;
         let last = play.clone();
         let finger = w.use_keyed_state(id, cx, move |_, cx| {
             // The picture has gone from under the hand, and nobody else would end the key.
@@ -435,8 +470,17 @@ impl RenderOnce for Touch {
                     left(None, cx);
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
-                if let Some((key, depth)) = struck_at(e.position, w) {
+            .on_any_mouse_down(move |e, w, cx| {
+                if widgets::wants_menu(e)
+                    && let Some(menu) = &menu
+                {
+                    if let Some((key, _)) = struck_at(e.position, w) {
+                        cx.stop_propagation();
+                        menu(key, e.position, cx);
+                    }
+                } else if e.button == MouseButton::Left
+                    && let Some((key, depth)) = struck_at(e.position, w)
+                {
                     cx.stop_propagation();
                     finger.update(cx, |finger, _| finger.down = Some(key));
                     play(key, Some(velocity(depth)), cx);
@@ -499,6 +543,14 @@ fn name_on(key: u8, name: String, rect: Rect, beside: f32, ink: u32) -> (Frame, 
         .debug_selector(move || format!("key-name-{key}"))
         .child(name);
     ((x - beside, foot - 17., wide + 2. * beside, 16.), text)
+}
+
+fn key_face(mut rect: Rect, look: Option<Look>) -> Rect {
+    if look == Some(Look::Pressed) {
+        rect.origin.y += px(TRAVEL);
+        rect.size.height -= px(TRAVEL);
+    }
+    rect
 }
 
 fn face(faces: &mut Vec<([u32; 2], PathBuilder)>, rect: Rect, colors: [u32; 2]) {
@@ -723,6 +775,7 @@ mod tests {
                     id: "keys",
                     keys: KEYS,
                     cursor: None,
+                    menu: None,
                     play: Rc::new(play),
                 })
             }
