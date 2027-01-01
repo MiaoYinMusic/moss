@@ -158,6 +158,15 @@ pub(in crate::effect_panel) fn names(
         let mut all: Vec<_> = names.into_iter().zip(lines).map(Some).collect();
         let placed = places.into_iter().map(|(index, mut at)| {
             let (name, line) = all[index].take().expect("each name has one place");
+            // Words of a canvas have no place that a test could ask for.
+            #[cfg(test)]
+            let name = Name {
+                handle: name.handle.or_else(|| {
+                    let says = format!("tag-{}", name.says[0].0);
+                    Some(div().id(index).size_full().debug_selector(|| says))
+                }),
+                ..name
+            };
             let leader =
                 leader(&grips[index], at).map(|end| [name.at, end].map(|at| b.origin + at));
             at.origin += b.origin;
