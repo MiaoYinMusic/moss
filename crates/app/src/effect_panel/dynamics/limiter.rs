@@ -232,10 +232,9 @@ struct Limiter {
 
 impl Alive for Limiter {
     fn hear(&mut self, news: &News, _: Open) -> Wants {
-        // No picture shows the level of now.
-        let history = self.pass.hear(news, f32::INFINITY, |reading| {
-            reading.level - reading.reduction
-        });
+        let output = |reading: &Reading| reading.level - reading.reduction;
+        // This window has no dot.
+        let history = self.pass.hear(news, |_| [0.; 2], output);
         let delta = news.heard.get(&DELTA).is_some_and(|value| *value != 0.);
         Wants {
             pictures: self.readings.hear(news) || history,

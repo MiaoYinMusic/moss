@@ -551,7 +551,7 @@ impl Alive for Compressor {
             _ => unmonitored(&heard, reading),
         };
         Wants {
-            pictures: self.pass.hear(news, -SEEN, output),
+            pictures: self.pass.hear(news, |now| [now.level, 0.], output),
             controls,
         }
     }

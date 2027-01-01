@@ -92,9 +92,10 @@ const OUTPUT: usize = 1;
 const REDUCTION: usize = 2;
 const KEY: usize = 3;
 
-/// `later` is the slice in which the sound of the first one comes out.
+/// `later` is the slice in which the sound of the first one comes out. The detector does not count:
+/// it can fall slowly behind a sound, and nobody hears what a side chain does to silence.
 fn sounds(came: &EffectSlice, later: &EffectSlice) -> bool {
-    came.input.max(came.level).max(later.output) > SILENT
+    came.input.max(later.output) > SILENT
 }
 
 /// When the last sound was there. Somebody can play or speak while the song stands.
@@ -152,10 +153,14 @@ pub(super) struct Pass {
 }
 
 impl Pass {
-    /// `foot` is the lowest level in dB where the window shows what the detector finds, and
-    /// `output` is what the line of the output shows for a reading. True if a picture or a word
-    /// changes.
-    pub fn hear(&mut self, news: &News, foot: f32, output: impl Fn(&Reading) -> f32) -> bool {
+    /// `dot` is what moves the dot of this window, in dB, and `output` is what the line of the
+    /// output shows for a reading. True if a picture or a word changes.
+    pub fn hear(
+        &mut self,
+        news: &News,
+        dot: impl Fn(Now) -> [f32; 2],
+        output: impl Fn(&Reading) -> f32,
+    ) -> bool {
         let Song {
             beat,
             bpm,
@@ -165,7 +170,7 @@ impl Pass {
         let length = EffectSlice::FRAMES as f64;
         let late = (f64::from(news.ask.latency()) / length).round() as usize;
         let quarters = length / rate * bpm / 60.;
-        let before = self.seen_of_now(foot);
+        let before = self.seen_of_now(&dot);
         let mut is_new = false;
         // The first answer is from before the window was open. Only its end is now.
         let is_first = !std::mem::replace(&mut self.has_asked, true);
@@ -179,7 +184,7 @@ impl Pass {
                 let (at, came) = self.waiting.pop_front().expect("more than are late");
                 let reading = Reading::of(&came, &slice, before);
                 // Between two sounds of a song that stands, the last one is still now.
-                if at.is_some() || sounds(&came, &slice) {
+                if at.is_some() || !is_playing && sounds(&came, &slice) {
                     let most = now.filter(|_| !is_first).map_or(0., |now| now.most);
                     now = Some(Now {
                         most: most.max(reading.reduction),
@@ -214,14 +219,14 @@ impl Pass {
         let beats = beats(news.ask.bars(), from);
         let has_other_beats = self.beats != beats;
         self.beats = beats;
-        is_new || has_other_beats || before != self.seen_of_now(foot)
+        is_new || has_other_beats || before != self.seen_of_now(&dot)
     }
 
-    /// What changes in the window with [`Self::now`] and Max. Noise below the foot moves nothing.
-    fn seen_of_now(&self, foot: f32) -> (Option<[i32; 3]>, Option<i32>) {
+    /// What one sees of [`Self::now`] and of Max.
+    fn seen_of_now(&self, dot: impl Fn(Now) -> [f32; 2]) -> (Option<[i32; 3]>, Option<i32>) {
         let now = self.now.map(|now| {
-            let level = now.level.max(foot);
-            [now.most, level, now.reduction].map(tenths)
+            let [x, y] = dot(now);
+            [now.most, x, y].map(tenths)
         });
         (now, self.max.map(tenths))
     }
@@ -708,7 +713,8 @@ mod tests {
     }
 
     fn hear(pass: &mut Pass, bench: &Bench) -> bool {
-        bench.tell(|news| pass.hear(news, -120., |reading| reading.output))
+        let dot = |now: Now| [now.level, now.reduction];
+        bench.tell(|news| pass.hear(news, dot, |reading| reading.output))
     }
 
     fn compressor(values: &[(u16, f64)]) -> Bench {

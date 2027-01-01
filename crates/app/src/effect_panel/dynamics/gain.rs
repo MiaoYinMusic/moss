@@ -534,13 +534,14 @@ impl Gain {
             };
             self.readings.high = Some([high[0].max(slice.input), high[1].max(slice.output)]);
         }
+        let (mut left, mut right) = ([0.; 2048], [0.; 2048]);
+        // None while the device writes, and none of a bypassed one: then the last picture stays.
+        // Asked also in silence, so that the samples are there when a sound begins.
+        let n = news.ask.pair(&mut left, &mut right);
         self.readings.bars = [[0.; 2]; 2];
         if is_live {
             self.readings.bars =
                 [news.meters.input, news.meters.output].map(|side| side.map(meter_way));
-            let (mut left, mut right) = ([0.; 2048], [0.; 2048]);
-            // None while the device writes, and none of a bypassed one: then the last picture stays.
-            let n = news.ask.pair(&mut left, &mut right);
             let last = *self.shaped.get_or_insert(news.now);
             if n > 0 {
                 self.shaped = Some(news.now);

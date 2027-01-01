@@ -148,7 +148,13 @@ fn the_dot_shows_one_moment_and_the_number_the_most() {
     let mut bench = Bench::new(Effect::Gate, &values(&[(THRESHOLD, -20.), (RANGE, 18.)]));
     let mut pass = Pass::default();
     let hear = |bench: &Bench, pass: &mut Pass| {
-        bench.tell(|news| pass.hear(news, -120., |reading| reading.output));
+        bench.tell(|news| {
+            pass.hear(
+                news,
+                |now| [now.level, now.reduction],
+                |reading| reading.output,
+            )
+        });
     };
     hear(&bench, &mut pass);
     bench.play(9_600, &tone(-40.), None);

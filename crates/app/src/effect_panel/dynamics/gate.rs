@@ -138,12 +138,9 @@ impl Levels {
     }
 
     fn span(self) -> f32 {
-        if self.close < -60. { DEEP } else { 72. }
+        if self.close < -60. { 108. } else { 72. }
     }
 }
-
-/// How many dB one sees at most.
-const DEEP: f32 = 108.;
 
 fn every(seen: f32) -> f32 {
     if seen > 90. { 18. } else { 12. }
@@ -163,14 +160,13 @@ impl Alive for Gate {
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let listen = news.heard.get(&LISTEN).is_some_and(|value| *value != 0.);
         let controls = std::mem::replace(&mut self.listen, listen) != listen;
+        let output = |reading: &Reading| match listen {
+            true => reading.input - reading.begins,
+            false => reading.output,
+        };
+        let dot = |now: Now| [now.level, now.reduction];
         Wants {
-            pictures: self.pass.hear(news, -DEEP, |reading| {
-                if listen {
-                    reading.input - reading.begins
-                } else {
-                    reading.output
-                }
-            }),
+            pictures: self.pass.hear(news, dot, output),
             controls,
         }
     }
@@ -308,8 +304,9 @@ fn state(duck: bool, reduction: Option<f32>) -> (&'static str, bool) {
     }
 }
 
+/// As the number beside the word says it.
 fn is_open(reduction: f32) -> bool {
-    reduction < 1.
+    tenths(reduction) < 10
 }
 
 fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {

@@ -657,8 +657,7 @@ fn live_gain_moves_the_bars_fan_and_correlation_and_keeps_the_song_peaks(cx: &mu
     assert_eq!(song_fan[BINS], 1.);
     let high = cx.read(|cx| live.read(cx).shown().own::<Gain>().readings.high.unwrap());
     assert!(high.into_iter().all(|peak| (db(peak) + 18.).abs() < 0.1));
-    // The pair ring has one second of capture left after the last request.
-    bench.stand(48_000 + 9_600, &silence);
+    bench.stand(9_600, &silence);
     tell(&panels, &bench, cx);
     let (_, resting_fan, resting_correlation) = picture(cx);
     assert_eq!(&resting_fan[..BINS], &song_fan[..BINS]);
@@ -671,16 +670,15 @@ fn live_gain_moves_the_bars_fan_and_correlation_and_keeps_the_song_peaks(cx: &mu
     };
     bench.stand(4_096, &sound);
     tell(&panels, &bench, cx);
-    let (bars, fan, _) = picture(cx);
-    assert!(
-        bars.chunks_exact(2)
-            .all(|pair| pair[0] > pair[1] && pair[1] > 0.)
-    );
-    assert_eq!(&fan[..BINS], &[0.; BINS]);
-    bench.stand(4_096, &sound);
-    tell(&panels, &bench, cx);
-    let (_, live_fan, correlation) = picture(cx);
-    assert!(live_fan[..BINS].iter().any(|&bin| bin > 0.));
+    let (bars, live_fan, correlation) = picture(cx);
+    let [left_in, right_in, left_out, right_out] = bars[..4] else {
+        panic!("two bars for each side");
+    };
+    assert!(left_in > right_in && right_in > 0.);
+    assert!(left_out > right_out && right_out > 0.);
+    // It begins empty, without the shape of the song.
+    let directions = live_fan[..BINS].iter().filter(|&&bin| bin > 0.);
+    assert_eq!(directions.count(), 1);
     assert_eq!(live_fan[BINS], 1.);
     assert!((correlation + 1.).abs() < 1e-6);
     cx.read(|cx| {
