@@ -21,6 +21,7 @@ use moss_audio_engine::{
 };
 
 use moss_plugin_host::{AudioConfig, Health, PluginError, PluginInfo, PluginProcess, wait_for};
+use objc2_app_kit::{NSApplicationActivationPolicy, NSRunningApplication};
 
 #[global_allocator]
 static ALLOCATOR: CheckedAllocator = CheckedAllocator;
@@ -44,6 +45,7 @@ const LOADS_LATER: usize = 4;
 const OCTAVE: usize = 5;
 const HEARS_NOTES: usize = 6;
 const DRAWS_TEXT: usize = 7;
+const WANTS_A_DOCK_ICON: usize = 8;
 const WORK_IN_SET_STATE: u8 = b'w';
 const WAIT_WITHOUT_BLOCK: u8 = b'i';
 const DIE_IN_PROCESS: u8 = 0;
@@ -85,7 +87,7 @@ fn main() -> ExitCode {
         env::set_var("MOSS_TEST_HIDDEN_EDITOR", "1");
     }
     let scanned = moss_plugin_host::scan_bundle(&bundle, LONG).unwrap();
-    assert_eq!(scanned.len(), 8);
+    assert_eq!(scanned.len(), 9);
     let plugins = Arc::new(Plugins {
         infos: scanned,
         log,
@@ -143,6 +145,10 @@ fn main() -> ExitCode {
         (
             "Space in a drawn text box only types",
             space_in_a_drawn_text_box_only_types,
+        ),
+        (
+            "a plug-in gets no Dock icon of its own",
+            a_plugin_gets_no_dock_icon,
         ),
         (
             "a dying plugin only falls silent",
@@ -993,6 +999,26 @@ fn space_in_a_drawn_text_box_only_types(plugins: &Plugins) {
     assert_eq!(keys[..4], [("r", 0), (" ", 0), ("r", 0), (" ", 0)]);
     // A view that names a caret, but does not use Space, and not ⇧Space either.
     assert_eq!(keys[4..], [(" ", 0), (" ", shift)]);
+}
+
+/// Moss is there already, and a second icon looks as if it ran twice.
+fn a_plugin_gets_no_dock_icon(plugins: &Plugins) {
+    let rig = plugins.load(WANTS_A_DOCK_ICON).unwrap();
+    let id = rig.process.id();
+    let loses_its_icon = |time: usize| {
+        // Otherwise the plugin has not done what this is about.
+        let log = plugins.log_of(id);
+        let taken = log.iter().filter(|line| *line == "is an ordinary app");
+        assert_eq!(taken.count(), time);
+        wait_until("a program without a Dock icon", || {
+            NSRunningApplication::runningApplicationWithProcessIdentifier(id as i32).is_some_and(
+                |app| app.activationPolicy() == NSApplicationActivationPolicy::Accessory,
+            )
+        });
+    };
+    loses_its_icon(1);
+    wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
+    loses_its_icon(2);
 }
 
 fn a_dying_plugin_falls_silent(plugins: &Plugins) {
