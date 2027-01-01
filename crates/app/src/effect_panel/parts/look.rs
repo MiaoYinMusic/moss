@@ -461,7 +461,11 @@ pub(super) fn knob(params: &Parameters, slot: &Slot, on: bool) -> Div {
         .child(drawn_name(params, id))
         .children(automation(params, id, on))
         .children(hand_tag(params, id));
-    let dial = centered().w_full().flex_1().child(dial(params, slot, on));
+    let dial = centered()
+        .w_full()
+        .flex_1()
+        .pr(px(2. * slot.left))
+        .child(dial(params, slot, on));
     let value = centered()
         .h(px(17.))
         .text_size(px(if large { 14. } else { 12. }))
@@ -497,6 +501,7 @@ pub(in crate::effect_panel) struct Slot {
     is_level: bool,
     leads: bool,
     width: Option<f32>,
+    left: f32,
     beside: Vec<AnyElement>,
 }
 
@@ -508,6 +513,7 @@ impl Slot {
             is_level: false,
             leads: false,
             width: None,
+            left: 0.,
             beside: Vec::new(),
         }
     }
@@ -526,6 +532,13 @@ impl Slot {
 
     pub fn wide(mut self, points: f32) -> Self {
         self.width = Some(points);
+        self
+    }
+
+    /// Its ring stands so far left of the middle, and the button at the right end. The name and
+    /// the value get the whole slot, for a long one such as "1/16 D 187.5 ms".
+    pub fn ring_left(mut self, points: f32) -> Self {
+        self.left = points;
         self
     }
 
@@ -612,6 +625,7 @@ pub(super) fn cell(slot: Slot, dial: Div) -> Div {
     let Slot {
         ring,
         width,
+        left,
         beside,
         ..
     } = slot;
@@ -623,14 +637,18 @@ pub(super) fn cell(slot: Slot, dial: Div) -> Div {
     if beside.is_empty() {
         return cell.child(dial);
     }
+    let buttons = div().flex_none().flex().flex_col().gap(px(4.)).occlude();
+    if left > 0. {
+        let end = centered().absolute().top_0().bottom_0().right(px(8.));
+        return cell.child(dial).child(end.child(buttons.children(beside)));
+    }
     // The dial keeps room for its name. What the eye sees is centered: the ring, the gap and the
     // buttons.
     let edge = (DIAL - ring.diameter()) * 0.5;
     let gap = if ring.large() { 18. } else { 9. };
     let dial = div().flex_none().w(px(DIAL)).h_full().child(dial);
-    let buttons = div().flex_none().flex().flex_col().gap(px(4.));
     cell.child(dial.ml(px(-edge)).mr(px(gap - edge)))
-        .child(buttons.occlude().children(beside))
+        .child(buttons.children(beside))
 }
 
 pub(in crate::effect_panel) fn detail_card(
