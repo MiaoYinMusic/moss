@@ -114,15 +114,27 @@ impl Timeline {
             self.complain(error, cx);
             return None;
         }
-        if let Placement::Paste { at, targets, .. } = &mut placement {
-            let by = self.paste_start(w.project(), targets, *at) - *at;
+        let copy_existing = if let Placement::Paste { at, targets, .. } = &mut placement {
+            let copy_existing = self.clipboard.can_copy_existing(w.project());
+            let start = match self.paste_start(w.project(), targets, *at, copy_existing) {
+                Ok(start) => start,
+                Err(error) => {
+                    self.complain(error, cx);
+                    return None;
+                }
+            };
+            let by = start - *at;
             if by != 0 {
                 *at += by;
                 targets.iter_mut().for_each(|t| t.start += by);
+                // A new destination needs its own automation decision.
                 self.place(placement, cx);
                 return None;
             }
-        }
+            copy_existing
+        } else {
+            false
+        };
         let automation = match choice {
             MoveAutomation::Never => None,
             _ => placement.automation(w, &self.clipboard),
@@ -156,14 +168,18 @@ impl Timeline {
                 Some(())
             }),
             Placement::Paste { targets, track, at } => {
-                let ids = self.document.update(cx, |w, cx| {
-                    let (ids, skipped) =
-                        w.edit(cx, |e| paste(e, &self.clipboard, &targets, with, &standing))?;
+                let (ids, step) = self.document.update(cx, |w, cx| {
+                    let before = w.session().editor().history_len();
+                    let (ids, skipped) = w.edit(cx, |e| {
+                        paste(e, &self.clipboard, &targets, copy_existing, with, &standing)
+                    })?;
                     w.select(Some(track), ids.clone(), cx);
                     left_behind(w, &targets, &skipped);
-                    Some(ids)
+                    let editor = w.session().editor();
+                    let change = editor.changes_since(before).next_back()?.id;
+                    Some((ids, (editor.alternative(), change)))
                 })?;
-                self.pasted(ids, at, cx);
+                self.pasted(ids, at, step, cx);
                 Some(())
             }
             Placement::Cut(selection) => self.cut(selection, with, cx),
@@ -203,14 +219,17 @@ fn paste(
     editor: &mut Editor,
     clipboard: &Clipboard,
     targets: &[ClipTarget],
+    copy_existing: bool,
     with: bool,
     standing: &Standing,
 ) -> Result<(Vec<ClipId>, Vec<Automated>), EditError> {
     if !with {
-        return clipboard.paste_at(editor, targets).map(|ids| (ids, vec![]));
+        return clipboard
+            .paste_at(editor, targets, copy_existing)
+            .map(|ids| (ids, vec![]));
     }
     editor.group(n!("Paste Regions").0, |e| {
-        let ids = clipboard.paste_at(e, targets)?;
+        let ids = clipboard.paste_at(e, targets, copy_existing)?;
         let pairs: Vec<_> = targets
             .iter()
             .zip(&ids)

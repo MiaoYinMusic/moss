@@ -261,16 +261,20 @@ impl ProjectWindow {
                     let was_coming = (this.effects.panels).update(cx, |p, cx| p.cancel_coming(cx));
                     let is_tried = this.document.read(cx).session().slot_tried().is_some();
                     if !was_coming || is_tried {
+                        let before = this.document.read(cx).session().editor().history_len();
                         this.document.update(cx, |document, cx| document.undo(cx));
+                        this.timeline
+                            .update(cx, |t, cx| t.follow_history(before, cx));
                     }
-                    this.timeline.update(cx, Timeline::follow_history);
                 }))
             })
             .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
                     this.timeline.update(cx, Timeline::cancel_before_history);
+                    let before = this.document.read(cx).session().editor().history_len();
                     this.document.update(cx, |document, cx| document.redo(cx));
-                    this.timeline.update(cx, Timeline::follow_history);
+                    this.timeline
+                        .update(cx, |t, cx| t.follow_history(before, cx));
                 }))
             });
         // Menus dispatch actions directly, without checking key contexts.

@@ -32,6 +32,11 @@ impl Editor {
             .filter(|change| change.kind != ChangeKind::Automatic && !change.is_empty())
     }
 
+    /// The original edits that an undo or redo affects.
+    pub fn edits_of(&self, change: &Change) -> &[ChangeId] {
+        self.history.edits_of(change)
+    }
+
     /// Not by somebody else, and not by the same person on another computer.
     pub fn is_from_here(&self, change: &Change) -> bool {
         change.writing_session() == self.session

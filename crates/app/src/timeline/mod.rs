@@ -26,7 +26,7 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, PinchEvent, Pixels, Point, Render, ScrollEvent, TouchPhase,
     Window, point, prelude::*, px, size,
 };
-use moss_project_model::{Clip, ClipId, EditError, Ticks, TrackId};
+use moss_project_model::{ChangeId, Clip, ClipId, EditError, Ticks, TrackId};
 use serde::{Deserialize, Serialize};
 
 use crate::benchmark::Bench;
@@ -42,7 +42,7 @@ use crate::timeline::global_tracks::{BoxDrag, ChordDrag, Globals, Selected, Temp
 use crate::timeline::grid::Grid;
 use crate::timeline::paint::TimelineElement;
 use crate::timeline::region_clipboard::Clipboard;
-use crate::timeline::regions::{Band, Pasted, Preview, RegionDrag};
+use crate::timeline::regions::{Band, Preview, RegionDrag};
 use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
@@ -85,8 +85,10 @@ pub struct Timeline {
     pub files: Option<files::FileDrag>,
     pub preview: Preview,
     pub clipboard: Clipboard,
-    /// Since the last copy, in this order.
-    pub pasted: Vec<Pasted>,
+    /// The originals and each paste since the last copy or cut.
+    pasted: Vec<Vec<ClipId>>,
+    /// The start and end of a stopped paste, by alternative and change, for undo and redo.
+    paste_playheads: HashMap<(ChangeId, ChangeId), (Ticks, Ticks)>,
     pub before_drag: Selection,
     /// Of the last press.
     ctrl: CtrlOfPress,
@@ -292,6 +294,7 @@ impl Timeline {
             preview: Preview::default(),
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
+            paste_playheads: HashMap::new(),
             before_drag: Selection::default(),
             ctrl: CtrlOfPress::default(),
             held: Vec::new(),

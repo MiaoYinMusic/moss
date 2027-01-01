@@ -1,7 +1,7 @@
 //! Looping a region at its edge, and pasting regions one after the other.
 
 use gpui::{App, Window};
-use moss_project_model::{Clip, Loop};
+use moss_project_model::{Bpm, Clip, FileHash, Loop, MAX_TIME, NewRecording};
 
 use super::*;
 use crate::macos::LOOP_POINTER;
@@ -301,6 +301,56 @@ fn pasting_again_continues_after_what_was_pasted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_and_redo_of_a_deletion_leave_the_playhead_after_the_paste(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let at = edge(&mut r, 3 * BAR / 2, 0.5);
+    r.click(at);
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(4 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 4 * BAR]);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+
+    r.press("backspace", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    r.press("cmd-z", false);
+    assert_eq!(starts(&mut r), [BAR, 4 * BAR]);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+    r.press("cmd-shift-z", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+
+    r.press("cmd-z", false);
+    r.press("cmd-z", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    assert_eq!(r.playhead(), (4 * BAR) as f64);
+}
+
+#[gpui::test]
+fn undo_and_redo_follow_a_paste_after_another_copy(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let at = edge(&mut r, 3 * BAR / 2, 0.5);
+    r.click(at);
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(4 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 4 * BAR]);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+
+    r.press("cmd-c", false);
+    r.press("cmd-z", false);
+    assert_eq!(starts(&mut r), [BAR]);
+    assert_eq!(r.playhead(), (4 * BAR) as f64);
+    r.press("cmd-shift-z", false);
+    assert_eq!(starts(&mut r), [BAR, 4 * BAR]);
+    assert_eq!(r.playhead(), (5 * BAR) as f64);
+}
+
+#[gpui::test]
 fn pasting_during_playback_overlaps_nothing_and_playback_goes_on(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     beat(&mut r, BAR);
@@ -340,6 +390,56 @@ fn pasting_during_playback_overlaps_nothing_and_playback_goes_on(cx: &mut TestAp
     });
     r.press("cmd-v", false);
     assert_eq!(starts(&mut r)[2], first + BAR, "the gap that is there now");
+
+    r.press("space", false);
+    assert!(!r.is_playing());
+    let end = first + 2 * BAR;
+    r.timeline.update(r.cx, |t, cx| t.go_to(end, cx));
+    r.press("cmd-z", false);
+    assert_eq!(starts(&mut r)[2], first + 2 * BAR);
+    assert_eq!(r.playhead(), end as f64, "the paste did not move it");
+}
+
+#[gpui::test]
+fn paste_uses_the_transport_before_the_timeline_refreshes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    let at = edge(&mut r, 3 * BAR / 2, 0.5);
+    r.click(at);
+    assert_eq!(r.selected(), [id]);
+    r.press("cmd-c", false);
+
+    let at = 4 * BAR;
+    r.cx.update(|_, cx| {
+        r.document.update(cx, |w, cx| {
+            w.with_session(cx, |s| s.play_from(at));
+        });
+        r.timeline.update(cx, Timeline::paste);
+    });
+    assert_eq!(starts(&mut r), [BAR, at]);
+    assert_eq!(r.playhead(), at as f64);
+
+    r.cx.update(|_, cx| {
+        r.document.update(cx, |w, cx| {
+            w.with_session(cx, Session::stop);
+        });
+        r.timeline.update(cx, Timeline::paste);
+    });
+    assert_eq!(starts(&mut r), [BAR, at, at + BAR]);
+    let end = at + 2 * BAR;
+    assert_eq!(r.playhead(), end as f64);
+
+    r.cx.update(|_, cx| {
+        let before = r.document.update(cx, |w, cx| {
+            w.with_session(cx, |s| s.play_from(end));
+            let before = w.session().editor().history_len();
+            w.undo(cx);
+            before
+        });
+        r.timeline.update(cx, |t, cx| t.follow_history(before, cx));
+    });
+    assert_eq!(starts(&mut r), [BAR, at]);
+    assert_eq!(r.playhead(), end as f64);
 }
 
 #[gpui::test]
@@ -449,6 +549,150 @@ fn the_first_copy_is_not_pasted_onto_the_original(cx: &mut TestAppContext) {
     r.press("cmd-v", false);
     let pasted = r.selected()[0];
     assert_eq!(r.clip(pasted), (track, BAR));
+}
+
+#[gpui::test]
+fn a_later_region_that_would_cover_an_original_moves_the_whole_paste(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let first = beat(&mut r, BAR);
+    r.document.update(r.cx, |w, cx| {
+        let second = w.edit(cx, |e| {
+            let target = ClipTarget {
+                clip: first,
+                track: TRACK,
+                start: 2 * BAR,
+            };
+            e.move_clips(&[target])?;
+            e.add_midi_clip(TRACK, 4 * BAR, BAR, "Fill")
+        });
+        w.select(Some(TRACK), vec![first, second.unwrap()], cx);
+    });
+    r.cx.run_until_parked();
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(0);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [2 * BAR, 4 * BAR, 5 * BAR, 7 * BAR]);
+    assert_eq!(r.playhead(), (8 * BAR) as f64);
+
+    r.press("cmd-z", false);
+    let strip = r.in_seek_strip(3 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [2 * BAR, 3 * BAR, 4 * BAR, 5 * BAR]);
+}
+
+#[gpui::test]
+fn a_copy_that_reaches_into_an_earlier_paste_goes_behind_it(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    beat(&mut r, BAR);
+    let at = edge(&mut r, 3 * BAR / 2, 0.5);
+    r.click(at);
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(4 * BAR);
+    r.click(strip);
+    r.press("cmd-v", false);
+    let strip = r.in_seek_strip(7 * BAR / 2);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 4 * BAR, 5 * BAR]);
+}
+
+#[gpui::test]
+fn the_repeats_of_a_pasted_loop_have_room_of_their_own(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let id = beat(&mut r, BAR);
+    set_loop(&mut r, id, Loop::Until(3 * BAR));
+    let at = edge(&mut r, 3 * BAR / 2, 0.5);
+    r.click(at);
+    r.press("cmd-c", false);
+    let strip = r.in_seek_strip(0);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(starts(&mut r), [BAR, 3 * BAR]);
+    let pasted = r.selected()[0];
+    assert_eq!(looped(&mut r, pasted), (Loop::Until(5 * BAR), 5 * BAR));
+
+    r.timeline.update(r.cx, |t, cx| t.go_to(MAX_TIME - BAR, cx));
+    r.press("cmd-v", false);
+    let pasted = r.selected()[0];
+    assert_eq!(r.clip(pasted), (TRACK, MAX_TIME - BAR));
+    assert_eq!(looped(&mut r, pasted).1, MAX_TIME);
+}
+
+fn one_second_recording(r: &mut Rig) -> (TrackId, ClipId) {
+    let (track, original) = r.document.update(r.cx, |w, cx| {
+        let (track, original) = w
+            .edit(cx, |e| {
+                e.set_bpm(Bpm::new(120.).unwrap())?;
+                let track = e.add_track(TrackKind::Audio, "Percussion", Some(TRACK))?;
+                let recording = NewRecording {
+                    file: FileHash([42; 32]),
+                    frames: 48_000,
+                    beat_zero: 0,
+                    bpm: None,
+                    follow_tempo: false,
+                };
+                let id = e.add_recording(track, recording, BAR, 0, "Hit")?;
+                Ok((track, id))
+            })
+            .unwrap();
+        w.select(Some(track), vec![original], cx);
+        (track, original)
+    });
+    r.cx.run_until_parked();
+    (track, original)
+}
+
+#[gpui::test]
+fn a_pasted_recording_has_room_at_the_current_tempo(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, original) = one_second_recording(&mut r);
+    r.press("cmd-c", false);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| e.set_bpm(Bpm::new(240.).unwrap())).unwrap();
+    });
+    assert_eq!(r.project(|p| p.clip(original).unwrap().end()), 2 * BAR);
+    let strip = r.in_seek_strip(BAR / 2);
+    r.click(strip);
+    r.press("cmd-v", false);
+    assert_eq!(r.clip(r.selected()[0]), (track, 2 * BAR));
+    assert_eq!(r.playhead(), (3 * BAR) as f64);
+}
+
+#[gpui::test]
+fn a_paste_that_grows_past_the_project_end_leaves_the_earlier_copy_alone(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let (track, original) = one_second_recording(&mut r);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            e.add_tempo_point(MAX_TIME - 2 * BAR, Some(Bpm::new(240.).unwrap()))
+        })
+        .unwrap();
+    });
+    assert_eq!(r.project(|p| p.clip(original).unwrap().length), BAR / 2);
+    r.press("cmd-c", false);
+
+    let start = MAX_TIME - 3 * BAR / 2;
+    r.timeline.update(r.cx, |t, cx| t.go_to(start, cx));
+    r.press("cmd-v", false);
+    let copy = r.selected()[0];
+    assert_eq!(r.clip(copy), (track, start));
+    let end = MAX_TIME - BAR / 2;
+    assert_eq!(r.playhead(), end as f64);
+
+    r.timeline.update(r.cx, |t, cx| t.go_to(start, cx));
+    r.press("cmd-v", false);
+    assert_eq!(r.project(|p| p.clips_on(track).count()), 2);
+    assert_eq!(r.selected(), [copy]);
+    assert_eq!(r.playhead(), start as f64);
+
+    r.press("cmd-z", false);
+    assert_eq!(r.project(|p| p.clips_on(track).count()), 1);
+    r.timeline.update(r.cx, |t, cx| t.go_to(MAX_TIME - BAR, cx));
+    r.press("cmd-v", false);
+    assert_eq!(r.clip(r.selected()[0]), (track, MAX_TIME - BAR));
+    assert_eq!(r.playhead(), MAX_TIME as f64);
 }
 
 #[gpui::test]

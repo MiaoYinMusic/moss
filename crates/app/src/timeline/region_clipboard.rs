@@ -2,10 +2,11 @@
 //! original region may no longer exist when the user pastes.
 
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, NewControl,
-    NewNote, NewRecording, Note, NoteCopies, PitchNote, Project, Recording, RegionAutomation,
-    SavedMidiTake, TakeId, Ticks, TrackId,
+    Clip, ClipId, ClipTarget, CompPart, Control, EditError, Editor, FlexMap, Loop, MAX_TIME,
+    NewControl, NewNote, NewRecording, Note, NoteCopies, PitchNote, Project, Recording,
+    RegionAutomation, SavedMidiTake, TakeId, Ticks, TrackId,
 };
+use std::ops::Range;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -121,6 +122,26 @@ impl Clipboard {
         Ok(targets)
     }
 
+    pub(super) fn spans<'a>(
+        &'a self,
+        project: &'a Project,
+        targets: &'a [ClipTarget],
+        shift: Ticks,
+        copy_existing: bool,
+    ) -> impl Iterator<Item = (TrackId, Range<Ticks>)> + 'a {
+        self.saved.iter().zip(targets).map(move |(saved, target)| {
+            let clip = &saved.clip;
+            let start = target.start + shift;
+            let end = start + clip.length_at_tempo(start, project.tempo(), copy_existing);
+            let end = match clip.looped {
+                Loop::Until(tick) => end.max(tick.saturating_add(start - clip.start).min(MAX_TIME)),
+                // The next region can stop an open loop after its first pass.
+                Loop::Off | Loop::UntilNext => end,
+            };
+            (target.track, start..end)
+        })
+    }
+
     #[cfg(test)]
     fn paste(
         &self,
@@ -129,13 +150,19 @@ impl Clipboard {
         at: Ticks,
     ) -> Result<Vec<ClipId>, EditError> {
         let targets = self.targets(editor.project(), track, at)?;
-        self.paste_at(editor, &targets)
+        let copy_existing = self.can_copy_existing(editor.project());
+        self.paste_at(editor, &targets, copy_existing)
+    }
+
+    pub(super) fn can_copy_existing(&self, project: &Project) -> bool {
+        self.saved.iter().all(|saved| saved.unchanged(project))
     }
 
     pub fn paste_at(
         &self,
         editor: &mut Editor,
         targets: &[ClipTarget],
+        copy_existing: bool,
     ) -> Result<Vec<ClipId>, EditError> {
         for saved in &self.saved {
             // A pasted folder of audio shares its takes. Rewriting one here would
@@ -150,11 +177,7 @@ impl Clipboard {
             }
         }
         // The model preserves shared sources and borrowed instruments.
-        if self
-            .saved
-            .iter()
-            .all(|saved| saved.unchanged(editor.project()))
-        {
+        if copy_existing {
             return editor.copy_clips(targets, false);
         }
         editor.group(n!("Paste Regions").0, |editor| {

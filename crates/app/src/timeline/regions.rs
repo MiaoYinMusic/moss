@@ -1,7 +1,7 @@
 //! Region selection and gestures. Only the preview moves until mouse-up.
 
 use std::collections::HashMap;
-use std::ops::{Deref, Range};
+use std::ops::Deref;
 use std::sync::Arc;
 
 use crate::macos::LOOP_POINTER;
@@ -18,8 +18,8 @@ use gpui::{
 };
 use moss_media_files::Peaks;
 use moss_project_model::{
-    Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop, MAX_TIME, Placed,
-    Project, TICKS_PER_SHOWN_TICK, Ticks, Track, TrackId, TrackKind, gain_of,
+    ChangeId, ChangeKind, Clip, ClipId, ClipTarget, DragMode, EditError, Editor, FileHash, Loop,
+    MAX_TIME, Placed, Project, TICKS_PER_SHOWN_TICK, Ticks, Track, TrackId, TrackKind, gain_of,
 };
 use moss_project_session::Joined;
 use moss_ui_kit::words::Text;
@@ -302,38 +302,6 @@ pub struct RegionDrag {
 /// Those that are still there.
 fn clips<'a>(ids: &'a [ClipId], project: &'a Project) -> impl Iterator<Item = &'a Clip> {
     ids.iter().filter_map(|id| project.clip(*id))
-}
-
-/// Regions that were copied, or pasted together. The next copy does not land on them,
-/// see [`Timeline::paste`].
-#[derive(Debug)]
-pub struct Pasted {
-    ids: Vec<ClipId>,
-    /// How the playhead moved.
-    start: Ticks,
-    end: Ticks,
-    /// Not after undo.
-    is_there: bool,
-}
-
-impl Pasted {
-    /// Whether one of them is now on a track that gets a copy.
-    fn is_where(&self, targets: &[ClipTarget], project: &Project) -> bool {
-        let mut clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        clips.any(|c| targets.iter().any(|t| t.track == c.track))
-    }
-
-    /// Where they are now. Somebody else may have moved or deleted them.
-    fn range(&self, project: &Project) -> Option<Range<Ticks>> {
-        let clips = self.ids.iter().filter_map(|id| project.clip(*id));
-        clips
-            .map(|c| match c.looped {
-                // A loop without an end of its own stops at the next region.
-                Loop::UntilNext => c.start..c.end(),
-                _ => c.start..c.repeats_until,
-            })
-            .reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
-    }
 }
 
 impl RegionDrag {
@@ -665,31 +633,54 @@ impl Timeline {
     ) {
         self.clipboard = clipboard;
         // Also after a cut, for when it is undone.
-        self.pasted = vec![Pasted {
-            ids: selection.regions,
-            start: 0,
-            end: 0,
-            is_there: true,
-        }];
+        self.pasted = vec![selection.regions];
         self.automation.copied.clear();
         self.globals.clear_clipboard();
         cx.emit(Copied);
         cx.notify();
     }
 
-    // Never on top of what was copied, or of another copy.
     pub(super) fn paste_start(
         &self,
         project: &Project,
         targets: &[ClipTarget],
-        mut at: Ticks,
-    ) -> Ticks {
-        let taken = (self.pasted.iter()).filter(|p| p.is_where(targets, project));
-        let taken: Vec<_> = taken.filter_map(|p| p.range(project)).collect();
-        while let Some(range) = taken.iter().find(|range| range.contains(&at)) {
-            at = range.end;
+        at: Ticks,
+        copy_existing: bool,
+    ) -> Result<Ticks, EditError> {
+        // An open loop can stop at the new region, after its first pass.
+        let region_end = Clip::end_with_fixed_loop;
+        let mut taken = HashMap::new();
+        for ids in &self.pasted {
+            let Some(group_end) = clips(ids, project).map(region_end).max() else {
+                continue;
+            };
+            taken.extend(clips(ids, project).map(|clip| (clip.id, (region_end(clip), group_end))));
         }
-        at
+        let mut start = at;
+        loop {
+            let mut behind = None;
+            for (track, span) in self
+                .clipboard
+                .spans(project, targets, start - at, copy_existing)
+            {
+                if span.end > MAX_TIME {
+                    return Err(EditError::OutOfRange(
+                        n!("this is beyond the longest time that a project can have").0,
+                    ));
+                }
+                for other in Placed::between(project.placed_on(track), span.start, span.end) {
+                    if let Some(&(end, group_end)) = taken.get(&other.id)
+                        && end > span.start
+                    {
+                        behind = behind.max(Some(group_end));
+                    }
+                }
+            }
+            let Some(behind) = behind else {
+                return Ok(start);
+            };
+            start = behind;
+        }
     }
 
     pub fn paste(&mut self, cx: &mut Context<Self>) {
@@ -726,51 +717,57 @@ impl Timeline {
         self.document.update(cx, |w, cx| w.complain(error, cx));
     }
 
-    pub(super) fn pasted(&mut self, ids: Vec<ClipId>, at: Ticks, cx: &mut Context<Self>) {
-        let mut pasted = Pasted {
-            ids,
-            start: at,
-            end: at,
-            is_there: true,
-        };
-        if let Some(range) = pasted.range(self.document.read(cx).project()) {
-            pasted.end = range.end;
-            if !self.playing {
-                self.go_to(pasted.end, cx);
+    pub(super) fn pasted(
+        &mut self,
+        ids: Vec<ClipId>,
+        at: Ticks,
+        step: (ChangeId, ChangeId),
+        cx: &mut Context<Self>,
+    ) {
+        let w = self.document.read(cx);
+        if let Some(end) = clips(&ids, w.project()).map(Clip::end_with_fixed_loop).max() {
+            self.pasted.push(ids);
+            if !w.session().transport().playing {
+                self.paste_playheads.insert(step, (at, end));
+                self.go_to(end, cx);
             }
-            self.pasted.push(pasted);
         }
     }
 
-    /// Another alternative is open. The cards for the first track were about the empty song, and
-    /// what is missing here was not undone.
-    pub(crate) fn song_changed(&mut self, cx: &mut Context<Self>) {
+    /// The cards for the first track were about the previous alternative.
+    pub(crate) fn song_changed(&mut self, _: &mut Context<Self>) {
         self.first = None;
         self.waiting = None;
-        let project = self.document.read(cx).project();
-        for p in &mut self.pasted {
-            p.is_there = p.range(project).is_some();
-        }
     }
 
     /// After undo, the playhead is again where the region was pasted. After redo, it is
     /// behind it.
-    pub(crate) fn follow_history(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn follow_history(&mut self, since: usize, cx: &mut Context<Self>) {
+        let w = self.document.read(cx);
+        if self.paste_playheads.is_empty() || w.session().transport().playing {
+            return;
+        }
         let before = self.playhead(cx);
         let mut at = before;
-        let project = self.document.read(cx).project();
-        for p in &mut self.pasted {
-            let is_there = p.range(project).is_some();
-            if is_there != std::mem::replace(&mut p.is_there, is_there) {
-                let (from, to) = if is_there {
-                    (p.start, p.end)
-                } else {
-                    (p.end, p.start)
-                };
-                at = if at == from { to } else { at };
-            }
+        let editor = w.session().editor();
+        let alternative = editor.alternative();
+        for change in editor.changes_since(since).filter(|c| editor.is_from_here(c)) {
+            let redo = matches!(change.kind, ChangeKind::Redo(_));
+            let moves = editor
+                .edits_of(change)
+                .iter()
+                .filter_map(|&id| self.paste_playheads.get(&(alternative, id)));
+            let follow = |at, &(start, end)| {
+                let (from, to) = if redo { (start, end) } else { (end, start) };
+                if at == from { to } else { at }
+            };
+            at = if redo {
+                moves.rev().fold(at, follow)
+            } else {
+                moves.fold(at, follow)
+            };
         }
-        if at != before && !self.playing {
+        if at != before {
             self.go_to(at, cx);
         }
     }
