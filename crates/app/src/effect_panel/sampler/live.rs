@@ -113,6 +113,10 @@ impl Alive for Sounding {
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
+        if shown.before.is_none() {
+            // The wave is drawn before the controls, and both show the part where no hand pulls.
+            self.zoom.rests();
+        }
         let scene = self.scene(&now, shown, layout);
         scene.pictures(&self.outlines, &self.heard)
     }

@@ -50,9 +50,6 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
     let own = shown.own::<Sounding>();
     let numbers = panel.numbers(cx);
     let params = panel.parameters.read(cx);
-    if numbers.in_hand().is_none() {
-        own.zoom.rests();
-    }
     let scene = own.scene(&now, &shown, layout);
     let all = placed(&scene, own, numbers, params);
     // The presets lie over the rest.

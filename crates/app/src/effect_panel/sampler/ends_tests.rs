@@ -322,6 +322,14 @@ fn escape_brings_the_wave_back_also_if_nothing_was_turned(cx: &mut TestAppContex
     look_at(&stand, frames as f64, 6., cx);
     stand.told();
     let before = part(&stand, cx);
+    let thumb = place(cx, "wave-thumb").unwrap();
+    let drawn = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let (_, live) = panel.family.as_ref().unwrap();
+            live.read(cx).kept.made_of(0)
+        })
+    };
+    let picture = drawn(&stand, cx);
     let from = grip(cx, END);
     let wave = place(cx, "wave").unwrap();
     let to = point(wave.left() - px(30.), from.y);
@@ -329,7 +337,11 @@ fn escape_brings_the_wave_back_also_if_nothing_was_turned(cx: &mut TestAppContex
     cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
     paint(cx);
     assert!(part(&stand, cx).first < before.first);
-    escape(&stand, cx);
+    assert_ne!(drawn(&stand, cx), picture);
+    // The next picture has the wave and its bar at the old place.
+    assert!((stand.panels).update(cx, |panels, cx| panels.escape(cx)));
+    assert_eq!(place(cx, "wave-thumb"), Some(thumb));
+    assert_eq!(drawn(&stand, cx), picture);
     let_go(cx, to);
     assert_eq!(stand.told(), []);
     assert_eq!(part(&stand, cx), before, "one looks at the same part");

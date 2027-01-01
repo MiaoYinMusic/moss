@@ -29,6 +29,10 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         _ => return modulation::stage(panel, layout, cx).child(of_files),
     }
     let params = panel.parameters.read(cx);
+    if panel.numbers(cx).in_hand().is_none() {
+        // In a small window the controls are made before the wave.
+        panel.own::<Sounding>(cx).zoom.rests();
+    }
     let low = is_low(layout);
     let (_, pictures) = panel.family.as_ref().expect("the window of a Sampler");
     let now = InHand::of(&pictures.read(cx).shown());
