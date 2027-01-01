@@ -245,6 +245,8 @@ Renders differ slightly from live playback. Each region renders separately, so c
 
 Moss renders automatically only in shared projects. In other projects, choose Track → Render Track for Others. For automatic renders, **Moss waits 1 second** after your last change before rendering a third-party instrument and the same owner’s effects that render with it. It waits 3 seconds for other groups, including every group on an audio track and those after a built-in instrument. This avoids making many files during one knob turn. Recording and playback continue. When the owner is offline, someone with the same plug-in version can render instead.
 
+If a side chain keeps a region from rendering, Moss names the track to render first.
+
 Each render covers the whole affected region. A four-minute stereo render at 48 kHz and 24 bits takes about 69 MB before tails. Moss keeps older files so History can restore earlier sounds. The project grows over time. Pause between sound adjustments so your collaborator can hear each change.
 
 ## Freeze tracks

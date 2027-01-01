@@ -693,6 +693,120 @@ fn ask_for(anna: &mut Rig, track: TrackId) -> String {
     anna.notices()[count..].last().cloned().unwrap()
 }
 
+fn a_damaged_side_chain(has_older_print: bool) -> (Rig, (TrackId, ClipId), (TrackId, ClipId)) {
+    let mut anna = Rig::new("Anna");
+    let (bass, bass_clip) = sing(&mut anna, 1);
+    let (kick, kick_clip) = sing_frames(&mut anna, 48_000);
+    let gate = anna.insert_effect(bass, Effect::Gate, None).unwrap();
+    let eq = anna.insert_effect(kick, Effect::Eq, None).unwrap();
+    add_effect(&mut anna, bass, effect(), 0);
+    add_effect(&mut anna, kick, bens_effect(), 0);
+    anna.edit(|e| {
+        e.rename_track(bass, "Bass")?;
+        e.rename_track(kick, "Kick")?;
+        e.set_side_chain(&[gate], Some(kick))
+    })
+    .unwrap();
+
+    if has_older_print {
+        let knob = Automated::Knob(eq, EqBand::of(2).frequency);
+        let end = anna.project().passages(kick)[0].end;
+        let draw = |anna: &mut Rig, value| {
+            anna.edit(|e| {
+                e.delete_automation(&[knob])?;
+                e.add_points(
+                    knob,
+                    &[(0, 0.5), (end + BEAT / 40, 0.5), (end + BEAT / 20, value)],
+                )
+            })
+            .unwrap();
+        };
+        draw(&mut anna, 0.7);
+        assert_eq!(ask_for(&mut anna, kick), "“Kick” is rendered.");
+        draw(&mut anna, 0.9);
+    }
+
+    let source = anna.project().clip(kick_clip).unwrap().source;
+    let file = anna.project().recording(source).unwrap().file;
+    let path = anna.song().join("files").join(format!("{file}.wav"));
+    anna.close();
+    std::fs::write(path, b"RIFF").unwrap();
+    anna.open();
+    anna.until("the damaged recording is found", |s| {
+        s.file_state(file) == FileState::Damaged
+    });
+    (anna, (bass, bass_clip), (kick, kick_clip))
+}
+
+fn check_render_with_a_damaged_side_chain(has_older_print: bool) {
+    let (mut anna, (bass, bass_clip), (kick, kick_clip)) = a_damaged_side_chain(has_older_print);
+    let p = anna.project();
+    let passage = &p.passages(bass)[0];
+    let segment = &p.segments(bass)[0];
+    assert_eq!(p.print_recipe(passage, segment).is_some(), has_older_print);
+    let jobs = p.print_jobs(anna.editor().me(), |_| true, |_| true, |_, _| false);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].passage.track, kick);
+    let said = ask_for(&mut anna, kick);
+    assert!(said.contains("One of its audio files is damaged."), "{said}");
+    assert_eq!(
+        ask_for(&mut anna, bass),
+        "Choose Track > Render Track for Others on “Kick” before rendering “Bass”."
+    );
+
+    anna.edit(|e| e.mute_clips(&[bass_clip], true)).unwrap();
+    assert_eq!(
+        ask_for(&mut anna, bass),
+        "There are no regions on “Bass” that can be rendered."
+    );
+    anna.edit(|e| {
+        e.mute_clips(&[bass_clip], false)?;
+        e.mute_clips(&[kick_clip], true)
+    })
+    .unwrap();
+    assert_eq!(ask_for(&mut anna, bass), "“Bass” is rendered.");
+}
+
+#[test]
+fn render_for_others_names_the_side_chain_whose_first_print_failed() {
+    check_render_with_a_damaged_side_chain(false);
+}
+
+#[test]
+fn render_for_others_names_the_side_chain_whose_newer_print_failed() {
+    check_render_with_a_damaged_side_chain(true);
+}
+
+#[test]
+fn render_for_others_names_the_side_chain_after_rendering_other_regions() {
+    let (mut anna, (bass, clip), (kick, _)) = a_damaged_side_chain(false);
+    anna.edit(|e| e.copy_clips(&[to(clip, bass, 2 * BAR)], false))
+        .unwrap();
+    let said = ask_for(&mut anna, kick);
+    assert!(said.contains("One of its audio files is damaged."), "{said}");
+
+    let said = ask_for(&mut anna, bass);
+    let p = anna.project();
+    let passages = p.passages(bass);
+    let segment = &p.segments(bass)[0];
+    assert!(p.exact_print(&passages[0], segment).is_none());
+    assert!(p.exact_print(&passages[1], segment).is_some());
+    assert_eq!(
+        said,
+        "Choose Track > Render Track for Others on “Kick” before rendering “Bass”."
+    );
+}
+
+#[test]
+fn render_for_others_can_finish_with_an_older_side_chain_print() {
+    let (mut anna, (bass, _), (kick, _)) = a_damaged_side_chain(true);
+    // Only the pass that accepts a different version plans a replacement for Kick.
+    anna.plugins.update(&bens_effect());
+    let said = ask_for(&mut anna, kick);
+    assert!(said.contains("One of its audio files is damaged."), "{said}");
+    assert_eq!(ask_for(&mut anna, bass), "“Bass” is rendered.");
+}
+
 /// Ben's could be printed, but has nothing to work on before hers is.
 #[test]
 fn render_for_others_names_what_steers_one_of_two_groups() {

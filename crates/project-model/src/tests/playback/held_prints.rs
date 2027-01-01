@@ -219,6 +219,44 @@ fn during_a_hold_the_clock_and_the_side_chain_go_on() {
 }
 
 #[test]
+fn the_blocker_comes_from_the_side_chain_range_used_by_the_recipe() {
+    let mut e = editor(0);
+    let bass = one_bar_of_audio(&mut e, 1);
+    let mut keys = [e.audio_track(), e.audio_track()];
+    keys.sort_unstable();
+    let [late, early] = keys;
+    e.add_recording(late, two_bars(2), 2 * BAR, 0, "").unwrap();
+    e.add_recording(early, two_bars(3), 0, 0, "").unwrap();
+    gate(&mut e, late);
+    gate(&mut e, early);
+    let reverb = built_in(&mut e, bass, 3, "Reverb");
+    let first = gate(&mut e, bass);
+    let second = gate(&mut e, bass);
+    e.set_side_chain(&[first], Some(late)).unwrap();
+    e.set_side_chain(&[second], Some(early)).unwrap();
+    freeze(&mut e, reverb, 20, true);
+
+    let blocker = |e: &Editor| {
+        let mut blockers = [(bass, None)].into();
+        e.project()
+            .print_jobs_with_blockers(e.me(), |_| true, |_| true, |_, _| false, &mut blockers);
+        blockers[&bass]
+    };
+    assert_eq!(blocker(&e), Some(early));
+
+    let job = jobs(&e)
+        .into_iter()
+        .find(|job| job.passage.track == early)
+        .unwrap();
+    publish(&mut e, &job, 4, 2 * BAR_FRAMES);
+    assert_eq!(blocker(&e), Some(late));
+
+    freeze(&mut e, reverb, 20, false);
+    assert_eq!(blocker(&e), None);
+    assert!(jobs(&e).iter().any(|job| job.passage.track == bass));
+}
+
+#[test]
 fn a_hold_that_is_over_before_the_end_does_not_let_the_song_go_on() {
     for (effect, name, knob) in HOLDS {
         let mut e = editor(0);

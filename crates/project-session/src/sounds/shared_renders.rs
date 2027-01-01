@@ -79,6 +79,8 @@ struct Asked {
     has_failed: bool,
     /// Why some of it cannot be made here.
     why: Option<String>,
+    /// Whose side chain sound has to be rendered first.
+    waiting_for: Option<TrackId>,
     /// What has got a new file since.
     done: BTreeSet<RecipeHash>,
 }
@@ -302,7 +304,8 @@ impl Renders {
             tracks.insert(clip.track);
         }
         let mut queue: Vec<Waiting> = Vec::new();
-        for job in self.jobs_to_do(core) {
+        let mut blockers = self.asked.keys().map(|&track| (track, None)).collect();
+        for job in self.jobs_to_do(core, &mut blockers) {
             let found = match &job {
                 Work::Notes(job) => regions.get(&(job.source, job.sound_from)).cloned(),
                 Work::Effects(job) => (job.passage.clips.first())
@@ -330,6 +333,9 @@ impl Renders {
         let has_failed = |work: &Waiting| self.failures.get(&work.job.recipe()) >= Some(&2);
         queue.retain(|work| (self.is_shared || self.is_asked(work)) && !has_failed(work));
         self.queue = queue;
+        for (track, asked) in &mut self.asked {
+            asked.waiting_for = blockers[track];
+        }
         // Nobody has to send what is not needed any more.
         let recipes = self.queue.iter().map(|work| work.job.recipe());
         let recipes: BTreeSet<_> = recipes.collect();
@@ -338,7 +344,11 @@ impl Renders {
 
     /// What the user has asked for, what the others need of mine, and what they need of
     /// those who are not there.
-    fn jobs_to_do(&self, core: &Core) -> Vec<Work> {
+    fn jobs_to_do(
+        &self,
+        core: &Core,
+        blockers: &mut BTreeMap<TrackId, Option<TrackId>>,
+    ) -> Vec<Work> {
         let (project, me) = (core.editor.project(), core.editor.me());
         let is_installed = |device: &Device| runs_here(core, device);
         let has_same_version = |device: &Device| match device {
@@ -366,8 +376,15 @@ impl Renders {
             let asked = self.asked.get(&track);
             asked.is_some_and(|asked| !asked.done.contains(recipe))
         };
-        let mut effects = project.print_jobs(me, is_installed, |_| true, is_wanted_again);
-        let others = project.print_jobs(me, has_same_version, is_here, is_wanted_again);
+        let mut effects =
+            project.print_jobs_with_blockers(me, is_installed, |_| true, is_wanted_again, blockers);
+        let others = project.print_jobs_with_blockers(
+            me,
+            has_same_version,
+            is_here,
+            is_wanted_again,
+            blockers,
+        );
         effects.extend(others);
         let notes = notes.into_iter().map(Work::Notes);
         let matches_build = |id: &SlotId| {
@@ -528,7 +545,15 @@ impl Renders {
                 .map(|_| ()),
         };
         match published {
-            Ok(()) => (self.asked.values_mut()).for_each(|asked| _ = asked.done.insert(recipe)),
+            Ok(()) => {
+                for asked in self.asked.values_mut() {
+                    asked.done.insert(recipe);
+                }
+                // One planning pass may have found a job that the other could not make.
+                if self.asked.values().any(|asked| asked.waiting_for.is_some()) {
+                    self.look_at = Some(Instant::now());
+                }
+            }
             Err(error @ EditError::Disk(_)) => {
                 core.notice(SessionError::from(error).to_string());
                 self.give_up(&render.work.tracks);
@@ -614,17 +639,30 @@ impl Renders {
         let done: Vec<_> = self.asked.keys().copied().filter(is_done).collect();
         for track in done {
             let asked = self.asked.remove(&track).unwrap_or_default();
-            let name = core.editor.project().track(track).map(|t| t.name.clone());
-            let Some(name) = name.filter(|_| !asked.has_failed) else {
+            let project = core.editor.project();
+            let Some(track_ref) = project.track(track).filter(|_| !asked.has_failed) else {
                 continue;
             };
+            let name = &track_ref.name;
             let is_its = |it: &Clip| !it.muted && [it.track, it.sound_from].contains(&track);
-            let has_regions = core.editor.project().clips().any(is_its);
-            let nothing = || format!("There are no regions on “{name}” that can be rendered.");
-            core.notice(match asked.done.is_empty() {
-                true => (asked.why.filter(|_| has_regions)).unwrap_or_else(nothing),
-                false => format!("“{name}” is rendered."),
+            let has_done = !asked.done.is_empty();
+            let why = asked
+                .why
+                .filter(|_| !has_done && project.clips().any(is_its));
+            let side_chain = || {
+                let source = &project.track(asked.waiting_for?)?.name;
+                Some(format!(
+                    "Choose Track > Render Track for Others on “{source}” before rendering “{name}”."
+                ))
+            };
+            let notice = why.or_else(side_chain).unwrap_or_else(|| {
+                if has_done {
+                    format!("“{name}” is rendered.")
+                } else {
+                    format!("There are no regions on “{name}” that can be rendered.")
+                }
             });
+            core.notice(notice);
         }
     }
 

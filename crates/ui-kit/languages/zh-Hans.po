@@ -1353,6 +1353,9 @@ msgstr "选取声音…"
 msgid "Choose Together. Others in Main join automatically unless they’re playing or recording."
 msgstr "选“一起”，主版本里的其他人会自动加入，正在播放或录音的人除外。"
 
+msgid "Choose Track > Render Track for Others on “{source}” before rendering “{name}”."
+msgstr "请先选择“{source}”，再选取“轨道 > 为其他人渲染轨道”，然后渲染“{name}”。"
+
 msgid "Choose a Compressor."
 msgstr "请选取一个 Compressor。"
 
