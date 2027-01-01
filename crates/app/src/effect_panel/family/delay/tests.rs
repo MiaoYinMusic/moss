@@ -522,6 +522,27 @@ fn a_height_is_the_level_that_has_it() {
     }
 }
 
+/// So far below the ground a hand still turns Feedback down to 0, while the grip waits above it.
+#[test]
+fn the_last_of_feedback_lies_below_the_ground() {
+    let (_, cloud) = presets(&[]).swap_remove(11);
+    let walls = Walls::new(&cloud, 120.);
+    let view = at_rest_view(&walls);
+    let late = carrier(&walls, &walls, view);
+    assert_eq!(
+        late,
+        (0, 10),
+        "the eleventh echo, 30 dB below the first one"
+    );
+    let loudness = feedback(&walls, view, late);
+    let below = |value| loudness.y(value) - view.floor(0);
+    assert!((below(70.) + 34.1).abs() < 0.1, "{}", below(70.));
+    assert!((below(42.1) - 5.9).abs() < 0.1, "{}", below(42.1));
+    assert!((below(0.) - 24.).abs() < 1e-9);
+    let silent = walls.with(FEEDBACK, 42.1).after(0, 10);
+    assert!(silent.gain_db < -60.);
+}
+
 /// The grip of Feedback stays on the echo of the press when more of them come.
 #[test]
 fn the_grip_of_feedback_keeps_its_echo_when_others_come() {
