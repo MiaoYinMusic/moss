@@ -1791,7 +1791,7 @@ impl ProjectWindow {
         if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
             return cx.stop_propagation();
         }
-        if self.typing_key(event, cx) {
+        if self.typing_key(event, window, cx) {
             return;
         }
         if event.keystroke.key == "escape" {
@@ -1961,7 +1961,7 @@ impl ProjectWindow {
             || self.panel_key(event, window, cx)
             || self.roll.focus_handle(cx).is_focused(window)
                 && ((self.roll).update(cx, |roll, cx| roll.menu_key(event, window, cx))
-                    || self.typing_key(event, cx));
+                    || self.typing_key(event, window, cx));
         if is_taken {
             cx.stop_propagation();
         }
@@ -1997,11 +1997,16 @@ impl ProjectWindow {
     }
 
     /// Musical typing comes before the key commands, as in Logic.
-    fn typing_key(&mut self, event: &impl gpui::KeyEvent, cx: &mut Context<Self>) -> bool {
+    fn typing_key(
+        &mut self,
+        event: &impl gpui::KeyEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(typing) = &self.typing else {
             return false;
         };
-        typing.update(cx, |typing, cx| typing.key(event, cx))
+        typing.update(cx, |typing, cx| typing.key(event, window, cx))
     }
 
     // ---- drawing -----------------------------------------------------------
@@ -2453,8 +2458,8 @@ impl Render for ProjectWindow {
         // The menu row sees each key before Musical Typing or a text field can keep it.
         let root = root
             .capture_key_down(cx.listener(Self::capture_key))
-            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-                this.typing_key(event, cx);
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                this.typing_key(event, window, cx);
             }));
         let root = self
             .with_actions(root, window, cx)

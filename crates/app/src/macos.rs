@@ -1,5 +1,6 @@
 //! What Moss needs from macOS and GPUI does not offer.
 
+use std::cell::Cell;
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::OnceLock;
@@ -49,6 +50,8 @@ unsafe extern "C" {
     fn send_for_number(receiver: Object, selector: Object, argument: Object) -> isize;
     #[link_name = "objc_msgSend"]
     fn send_for_bits(receiver: Object, selector: Object) -> u64;
+    #[link_name = "objc_msgSend"]
+    fn send_for_key_code(receiver: Object, selector: Object) -> u16;
     #[link_name = "objc_msgSend"]
     fn send_two(receiver: Object, selector: Object, first: Object, second: Object);
     #[link_name = "objc_msgSend"]
@@ -179,8 +182,52 @@ impl<Function> Block<Function> {
 
 // ---- keys ----------------------------------------------------------------------
 
+const KEY_DOWN: u64 = 10;
 const KEY_UP: u64 = 11;
 const COMMAND: u64 = 1 << 20;
+
+thread_local! {
+    // A direct NSWindow dispatch need not update NSApplication.currentEvent.
+    static FORWARDED_KEY_UP: Cell<Option<(Object, u16)>> = const { Cell::new(None) };
+}
+
+/// GPUI's key events carry the translated key. AppKit still has its physical code.
+pub fn physical_key_code(window: &Window, down: bool) -> Option<u16> {
+    let native = native_window(window)?;
+    let kind = if down { KEY_DOWN } else { KEY_UP };
+    // SAFETY: native_window returned a non-null window and currentEvent returns an NSEvent or nil.
+    unsafe {
+        key_code_for_window(native, kind, || {
+            send(NSApp, sel_registerName(c"currentEvent".as_ptr()))
+        })
+    }
+}
+
+/// # Safety
+/// `window` must be non-null, `kind` a key event type, and `current_event` must return a live
+/// NSEvent or nil.
+unsafe fn key_code_for_window(
+    window: Object,
+    kind: u64,
+    current_event: impl FnOnce() -> Object,
+) -> Option<u16> {
+    if kind == KEY_UP
+        && let Some((target, code)) = FORWARDED_KEY_UP.get()
+        && target == window
+    {
+        return Some(code);
+    }
+    let event = current_event();
+    // SAFETY: nil can receive both messages. Only a key event answers keyCode (unsigned short).
+    unsafe {
+        if send_for_bits(event, sel_registerName(c"type".as_ptr())) != kind
+            || send(event, sel_registerName(c"window".as_ptr())) != window
+        {
+            return None;
+        }
+        Some(send_for_key_code(event, sel_registerName(c"keyCode".as_ptr())))
+    }
+}
 
 /// AppKit is said to keep it from a window that a key has come up while ⌘ is down, and only a real
 /// key can show it. A note of Musical Typing would sound on, so the window gets that from here.
@@ -204,13 +251,18 @@ static TELL_THE_WINDOW: Block<extern "C" fn(Object, Object) -> Object> =
 /// AppKit goes on with the event that this returns.
 extern "C" fn tell_the_window(_: Object, event: Object) -> Object {
     // SAFETY: AppKit calls this on the main thread with an NSEvent, whose type and modifiers are
-    // an NSUInteger each. Its window can be nil, and nil does nothing.
+    // an NSUInteger each. A key-up has an unsigned short key code and may have no window.
     unsafe {
         let kind = send_for_bits(event, sel_registerName(c"type".as_ptr()));
         let modifiers = send_for_bits(event, sel_registerName(c"modifierFlags".as_ptr()));
         if kind == KEY_UP && modifiers & COMMAND != 0 {
             let window = send(event, sel_registerName(c"window".as_ptr()));
-            set_object(window, sel_registerName(c"sendEvent:".as_ptr()), event);
+            if !window.is_null() {
+                let code = send_for_key_code(event, sel_registerName(c"keyCode".as_ptr()));
+                let previous = FORWARDED_KEY_UP.replace(Some((window, code)));
+                set_object(window, sel_registerName(c"sendEvent:".as_ptr()), event);
+                FORWARDED_KEY_UP.set(previous);
+            }
         }
     }
     event
@@ -616,6 +668,8 @@ mod tests {
         static KIND: AtomicU64 = AtomicU64::new(0);
         static MODIFIERS: AtomicU64 = AtomicU64::new(0);
         static SENT: AtomicU64 = AtomicU64::new(0);
+        static CODE: AtomicU64 = AtomicU64::new(u64::MAX);
+        const KEY_CODE: u16 = 15;
         extern "C" fn kind(_: Object, _: Object) -> u64 {
             KIND.load(Relaxed)
         }
@@ -625,8 +679,14 @@ mod tests {
         extern "C" fn window(this: Object, _: Object) -> Object {
             this
         }
+        extern "C" fn key_code(_: Object, _: Object) -> u16 {
+            KEY_CODE
+        }
         extern "C" fn hear(this: Object, _: Object, event: Object) {
             SENT.fetch_add(u64::from(this == event), Relaxed);
+            // SAFETY: the fake window is alive and there is no current AppKit event.
+            let code = unsafe { key_code_for_window(this, KEY_UP, ptr::null) };
+            CODE.store(code.map_or(u64::MAX, u64::from), Relaxed);
         }
         // SAFETY: the methods have the signatures that their names and types say. The new class
         // has another name in each run, and its object is never released.
@@ -638,6 +698,7 @@ mod tests {
                 (c"type", kind as *const c_void, c"Q@:"),
                 (c"modifierFlags", modifiers as *const c_void, c"Q@:"),
                 (c"window", window as *const c_void, c"@@:"),
+                (c"keyCode", key_code as *const c_void, c"S@:"),
                 (c"sendEvent:", hear as *const c_void, c"v@:@"),
             ] {
                 let selector = sel_registerName(name.as_ptr());
@@ -664,7 +725,6 @@ mod tests {
             };
             (send(class, sel_registerName(c"new".as_ptr())), real)
         };
-        const KEY_DOWN: u64 = 10;
         const SHIFT: u64 = 1 << 17;
         for (kind, modifiers, is_sent) in [
             (KEY_UP, COMMAND, true),
@@ -676,6 +736,7 @@ mod tests {
             KIND.store(kind, Relaxed);
             MODIFIERS.store(modifiers, Relaxed);
             SENT.store(0, Relaxed);
+            CODE.store(u64::MAX, Relaxed);
             // The block gives back what it got, also without a window.
             for event in [fake, real(kind, modifiers)] {
                 assert!(!event.is_null());
@@ -686,6 +747,10 @@ mod tests {
                 u64::from(is_sent),
                 "{kind} {modifiers:#x}"
             );
+            let expected = if is_sent { u64::from(KEY_CODE) } else { u64::MAX };
+            assert_eq!(CODE.load(Relaxed), expected, "{kind} {modifiers:#x}");
+            // SAFETY: the fake window is still alive and there is no current AppKit event.
+            assert_eq!(unsafe { key_code_for_window(fake, KEY_UP, ptr::null) }, None);
         }
     }
 
