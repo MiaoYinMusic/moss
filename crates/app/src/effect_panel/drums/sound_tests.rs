@@ -309,6 +309,10 @@ fn one_copies_a_pad_with_the_keys_alone(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("right right");
     stand.settle(cx);
     let steps = stand.steps();
+    // With Shift it is another command.
+    cx.simulate_keystrokes(&keys.replace("-c", "-shift-v"));
+    stand.settle(cx);
+    assert_eq!(stand.steps(), steps);
     cx.simulate_keystrokes(&keys.replace("-c", "-v"));
     stand.settle(cx);
     assert_eq!(stand.pad(2), stand.pad(0));

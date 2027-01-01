@@ -1,5 +1,6 @@
 //! What lights up and moves while the Drums play, and that nothing does at rest.
 
+use super::heard::Heard;
 use super::live::Beat;
 use super::tests::*;
 use super::*;
@@ -210,6 +211,28 @@ fn after_the_last_hit_nothing_is_drawn(cx: &mut TestAppContext) {
         player.hear(0.02, cx);
         assert_eq!(player.times_made(VELOCITY, cx), velocity + 1, "green again");
         assert!(player.times_made(PLAYHEAD, cx) > 10);
+    }
+}
+
+/// Only Mix has lines for the levels.
+#[test]
+fn a_level_that_nobody_sees_asks_for_no_picture() {
+    let (mut view, values) = (View::default(), new_kit());
+    let mut heard = Heard::default();
+    for (page, asks) in [(0, false), (MIX, true)] {
+        let open = Open {
+            page,
+            ..Open::default()
+        };
+        for level in [0.5, 0.25, 0.] {
+            view.levels[8] = level;
+            let news = News {
+                ask: &Played(&view),
+                ..News::quiet(&values)
+            };
+            let is_new = heard.hear(&news, open, 1.);
+            assert_eq!(is_new, asks, "page {page} at {level}");
+        }
     }
 }
 

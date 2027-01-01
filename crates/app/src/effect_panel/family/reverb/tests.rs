@@ -442,9 +442,9 @@ fn a_level_redraws_no_landscape(cx: &mut TestAppContext) {
 #[gpui::test]
 fn what_one_turns_is_drawn_again(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx, &[(SYNC, 1.)]);
-    let mut draw = |own: &[(u16, f64)]| {
+    let mut draw = |own: &[(u16, f64)], bpm| {
         panels.update(cx, |panels, cx| panels.set_values(7, &values(own), cx));
-        paint(cx);
+        hear(&panels, Song { bpm, ..SONG }, cx);
         let pictures = cx.read(|cx| {
             let (_, live) = panel.read(cx).family.as_ref().unwrap();
             Reverb::default().pictures(&live.read(cx).shown(), LAYOUT)
@@ -456,16 +456,22 @@ fn what_one_turns_is_drawn_again(cx: &mut TestAppContext) {
         drawn.collect::<Vec<_>>()
     };
     let start = [(SYNC, 1.), (DUCKING, 6.), (SHIMMER, 20.)];
-    let before = draw(&start);
+    let before = draw(&start, SONG.bpm);
+    let compare = |now: Vec<(Vec<f64>, String)>, what: &str| {
+        for (n, (old, new)) in before.iter().zip(now).enumerate() {
+            let is_same = old.1 == new.1;
+            assert!(is_same || old.0 != new.0, "{what} and picture {n}");
+        }
+    };
     for p in Effect::Reverb.parameters() {
         let now = values(&start)[&p.id];
         let far = if now < p.from_unit(0.6) { 0.9 } else { 0.2 };
         let turned = [&start[..], &[(p.id, p.from_unit(far))]].concat();
-        for (n, (old, new)) in before.iter().zip(draw(&turned)).enumerate() {
-            let is_same = old.1 == new.1;
-            assert!(is_same || old.0 != new.0, "{} and picture {n}", p.name);
-        }
+        compare(draw(&turned, SONG.bpm), p.name);
     }
+    let slower = draw(&start, 60.);
+    assert!((0..before.len()).any(|n| before[n].1 != slower[n].1));
+    compare(slower, "the tempo");
 }
 
 /// The grips at the end of the tail: what each turns, and which corner it stands at.

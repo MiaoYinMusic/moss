@@ -22,6 +22,8 @@ const RATIO: u16 = 1;
 const MAKEUP: u16 = 6;
 const AUTO_GAIN: u16 = 7;
 const MIX: u16 = 8;
+const LISTEN: u16 = 23;
+const DELTA: u16 = 28;
 
 /// A chord that sounds for 16 bars, 32 seconds.
 fn organ(rig: &mut Rig) -> TrackId {
@@ -279,8 +281,9 @@ fn match_loudness_refuses_if_the_compressor_is_turned_meanwhile() {
     rig.turn_knobs(slot, &[(THRESHOLD, Some(-20.))]).unwrap();
     // These knobs come behind what it hears.
     let matching = half_matched(&mut rig, slot);
-    rig.turn_knobs(slot, &[(MAKEUP, Some(9.)), (MIX, Some(50.))])
-        .unwrap();
+    let behind = [MAKEUP, MIX, LISTEN, DELTA].into_iter();
+    let behind: Vec<_> = behind.zip([9., 50., 1., 1.].map(Some)).collect();
+    rig.turn_knobs(slot, &behind).unwrap();
     assert!(matched(&mut rig, matching).is_ok());
 
     let presets = Effect::Compressor.presets();
