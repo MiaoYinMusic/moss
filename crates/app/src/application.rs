@@ -72,6 +72,7 @@ pub struct Application {
     saving: Vec<String>,
     project: Option<(WindowHandle<ProjectWindow>, Entity<Workspace>)>,
     start: Option<(WindowHandle<StartWindow>, Entity<StartWindow>)>,
+    profile_notice: Option<String>,
     /// A project or window is being opened.
     is_busy: bool,
     /// Closing drops the continuation, even if the disk call has yet to return.
@@ -230,6 +231,7 @@ pub fn install(args: Args, parts: Parts, cx: &mut App) {
         saving: Vec::new(),
         project: None,
         start: None,
+        profile_notice: None,
         is_busy: false,
         checking: None,
         pending_open: None,
@@ -271,7 +273,7 @@ pub fn follow_reduce_motion(says: impl Fn() -> bool + 'static, cx: &mut App) {
 /// Opens what was asked for on the command line or in the Finder, or else the
 /// last project or the start window. `notice` is about the profile.
 pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
-    let notice = notice.map(|notice| words::say(&notice));
+    cx.global_mut::<Application>().profile_notice = notice;
     let program = cx.global::<Application>();
     let (store, setup) = (program.store.clone(), program.setup(cx));
     let path = requests.take().or(program.args.project.clone());
@@ -287,11 +289,9 @@ pub fn start(requests: OpenRequests, notice: Option<String>, cx: &mut App) {
             cx.update(|cx| {
                 cx.global_mut::<Application>().is_busy = false;
                 match outcome {
-                    Ok(Outcome::Opened { session, notices }) => {
-                        show(*session, notices.into_iter().chain(notice).collect(), cx);
-                    }
-                    Ok(Outcome::Updated(data)) => show_chooser(Some(data), notice, false, cx),
-                    Ok(_) => show_start(notice, cx),
+                    Ok(Outcome::Opened { session, notices }) => show(*session, notices, cx),
+                    Ok(Outcome::Updated(data)) => show_chooser(Some(data), None, false, cx),
+                    Ok(_) => show_start(None, cx),
                     Err(problem) => show_start(Some(problem), cx),
                 }
             });
@@ -497,7 +497,13 @@ fn show_chooser(data: Option<StartData>, problem: Option<String>, to_join: bool,
         let (data, problem) = match data {
             Ok(data) => (data, problem),
             // Without the list one can still make a project, or choose one.
-            Err(error) => (StartData::without_recents(folder), Some(error)),
+            Err(error) => {
+                let problem = match problem {
+                    Some(problem) if problem != error => format!("{problem} {error}"),
+                    _ => error,
+                };
+                (StartData::without_recents(folder), Some(problem))
+            }
         };
         let opening = cx.update(|cx| open_start(data, problem, to_join, cx));
         let opened = opening.await;
@@ -567,6 +573,15 @@ fn open_start(
             cx.defer(|cx| perform(StartEvent::Close, cx));
             false
         });
+        let notice = cx
+            .global_mut::<Application>()
+            .profile_notice
+            .take()
+            .map(|notice| words::say(&notice));
+        let problem = match (problem, notice) {
+            (Some(problem), Some(notice)) => Some(format!("{problem} {notice}")),
+            (problem, notice) => problem.or(notice),
+        };
         if let Some(problem) = problem {
             start.update(cx, |start, cx| start.set_error(problem, cx));
         }
@@ -1335,6 +1350,7 @@ fn show(session: Session, mut notices: Vec<String>, cx: &mut App) {
         check_first_window(window, cx);
         macos::colour_title_bar(window, theme::bar());
         macos::draw_loop_pointer();
+        notices.extend(cx.global_mut::<Application>().profile_notice.take());
         let is_demo = session.path().is_none();
         let document = cx.new(|_| {
             let mut workspace = match is_demo {
@@ -1766,23 +1782,39 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::presenters::support::{Rig, alternatives_of_ben};
+    use crate::presenters::support::{LIMIT, Rig, alternatives_of_ben};
     use crate::updates::tests::Place;
+
+    const PROFILE_NOTICE: &str = "The profile was damaged, and Moss has made a new one. In projects \
+                                 that you have shared, you are now another person. The old file is \
+                                 profile-1.damaged.";
 
     /// Moss as it is after the start, without a sound card.
     fn begin(rig: &Rig, arguments: &[&str], cx: &mut TestAppContext) -> OpenRequests {
-        let store = ProjectStore::new(
+        begin_with_store(
+            rig,
+            arguments,
+            store_for(rig),
+            OpenRequests::default(),
+            None,
+            cx,
+        )
+    }
+
+    fn store_for(rig: &Rig) -> ProjectStore {
+        ProjectStore::new(
             rig.profile.folder().to_owned(),
             rig.folder().to_owned(),
             Some(rig.folder().join("Trash")),
-        );
-        begin_with_store(rig, arguments, store, cx)
+        )
     }
 
     fn begin_with_store(
         rig: &Rig,
         arguments: &[&str],
         store: ProjectStore,
+        requests: OpenRequests,
+        notice: Option<&str>,
         cx: &mut TestAppContext,
     ) -> OpenRequests {
         let parts = Parts {
@@ -1794,10 +1826,9 @@ mod tests {
             store,
         };
         let args = Args::parse(arguments.iter().map(OsString::from)).unwrap();
-        let requests = OpenRequests::default();
         cx.update(|cx| {
             install(args, parts, cx);
-            start(requests.clone(), None, cx);
+            start(requests.clone(), notice.map(str::to_owned), cx);
         });
         cx.run_until_parked();
         requests
@@ -2067,11 +2098,19 @@ mod tests {
     #[gpui::test]
     fn a_project_is_made_closed_and_opened_again(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
-        let requests = begin(&rig, &[], cx);
-        assert!(start_window(cx).is_some());
+        let requests = begin_with_store(
+            &rig,
+            &[],
+            store_for(&rig),
+            OpenRequests::default(),
+            Some(PROFILE_NOTICE),
+            cx,
+        );
+        assert_eq!(start_error(cx), PROFILE_NOTICE);
         new_project(&rig, "One", cx);
         assert_eq!(open_project_name(cx).as_deref(), Some("One"));
         assert!(start_window(cx).is_none(), "it goes when a project is open");
+        assert_eq!(profile_notices(cx), 0);
 
         cx.update(close_project);
         cx.run_until_parked();
@@ -2086,6 +2125,75 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(open_project_name(cx).as_deref(), Some("One"));
         assert_eq!(cx.windows().len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_song_from_the_file_manager_shows_the_profile_warning_once(cx: &mut TestAppContext) {
+        let mut rig = Rig::new("Ann");
+        rig.close();
+        let requests = OpenRequests::default();
+        requests.add(vec![format!("file://{}/", rig.song().display())]);
+        begin_with_store(
+            &rig,
+            &[],
+            store_for(&rig),
+            requests,
+            Some(PROFILE_NOTICE),
+            cx,
+        );
+
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        assert!(start_window(cx).is_none());
+        assert_eq!(profile_notices(cx), 1);
+        assert_eq!(newest_notice(cx), PROFILE_NOTICE);
+
+        cx.update(close_project);
+        cx.run_until_parked();
+        assert_eq!(start_error(cx), "");
+        perform_and_wait(StartEvent::Open { path: rig.song() }, cx);
+        assert_eq!(open_project_name(cx).as_deref(), Some("Song"));
+        assert_eq!(profile_notices(cx), 0);
+    }
+
+    #[gpui::test]
+    async fn a_failed_reopen_shows_the_profile_warning_with_the_open_error(cx: &mut TestAppContext) {
+        let rig = Rig::new("Ann");
+        let mut store = store_for(&rig);
+        store.recent_path_wait = LIMIT;
+        cx.update(|cx| projects::remember(&store, &rig, cx))
+            .await
+            .unwrap();
+        store.set_reopen_last(true).unwrap();
+        begin_with_store(
+            &rig,
+            &[],
+            store,
+            OpenRequests::default(),
+            Some(PROFILE_NOTICE),
+            cx,
+        );
+
+        assert_eq!(open_project_name(cx), None);
+        let error = start_error(cx);
+        assert!(
+            error.contains("“Song” is open in another copy of Moss"),
+            "{error}"
+        );
+        assert!(error.contains(PROFILE_NOTICE), "{error}");
+    }
+
+    #[gpui::test]
+    fn the_demo_shows_the_profile_warning(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin_with_store(
+            &rig,
+            &["--demo", "--clips", "0"],
+            store_for(&rig),
+            OpenRequests::default(),
+            Some(PROFILE_NOTICE),
+            cx,
+        );
+        assert_eq!(newest_notice(cx), PROFILE_NOTICE);
     }
 
     #[gpui::test]
@@ -2275,7 +2383,7 @@ mod tests {
         rig.close();
 
         let release = silence_recent(&mut store);
-        begin_with_store(&rig, &[], store, cx);
+        begin_with_store(&rig, &[], store, OpenRequests::default(), None, cx);
         let song_is_missing = |name: &str, cx: &mut TestAppContext| {
             start_window(cx)
                 .unwrap()
@@ -2327,7 +2435,7 @@ mod tests {
             .unwrap();
         rig.close();
         let release = silence_recent(&mut store);
-        begin_with_store(&rig, &[], store, cx);
+        begin_with_store(&rig, &[], store, OpenRequests::default(), None, cx);
         let path = projects::real_path(&rig.song()).unwrap();
         perform_and_wait(StartEvent::Forget { path }, cx);
         assert!(recents(cx).is_empty());
@@ -2564,9 +2672,20 @@ mod tests {
         std::fs::create_dir_all(&rock).unwrap();
         std::fs::write(rock.join("changes.log"), b"").unwrap();
         std::fs::write(rig.profile.folder().join("recent-v1"), b"broken").unwrap();
-        begin(&rig, &[], cx);
+        begin_with_store(
+            &rig,
+            &[],
+            store_for(&rig),
+            OpenRequests::default(),
+            Some(PROFILE_NOTICE),
+            cx,
+        );
         let error = start_error(cx);
-        assert!(error.contains("damaged"), "{error}");
+        assert_eq!(
+            error.matches("The recent projects list is damaged").count(),
+            1
+        );
+        assert!(error.contains(PROFILE_NOTICE), "{error}");
         cx.update(refresh_recent);
         cx.run_until_parked();
         let templates = |start: &StartWindow, _: &App| {
@@ -3544,6 +3663,17 @@ mod tests {
             let workspace = project(cx).unwrap().read(cx);
             let notice = workspace.notices.newest_first().next();
             notice.map(|n| n.text.to_string()).unwrap_or_default()
+        })
+    }
+
+    fn profile_notices(cx: &mut TestAppContext) -> usize {
+        cx.update(|cx| {
+            let workspace = project(cx).unwrap().read(cx);
+            workspace
+                .notices
+                .newest_first()
+                .filter(|notice| notice.text.as_ref() == PROFILE_NOTICE)
+                .count()
         })
     }
 
@@ -5809,11 +5939,37 @@ mod tests {
     fn a_path_that_fails_at_the_start_shows_why(cx: &mut TestAppContext) {
         let rig = Rig::without_project("Ann");
         let path = rig.folder().join("Gone.moss");
-        begin(&rig, &[path.to_str().unwrap()], cx);
-        let window = start_window(cx).unwrap();
-        let shows_error =
-            |view: &StartWindow| view.error().is_some_and(|e| e.contains("Gone.moss"));
-        assert!(cx.update(|cx| shows_error(window.read(cx).unwrap())));
+        begin_with_store(
+            &rig,
+            &[path.to_str().unwrap()],
+            store_for(&rig),
+            OpenRequests::default(),
+            Some(PROFILE_NOTICE),
+            cx,
+        );
+        let error = start_error(cx);
+        assert!(error.contains("“Gone.moss” is not a Moss project"), "{error}");
+        assert!(error.contains(PROFILE_NOTICE), "{error}");
+    }
+
+    #[gpui::test]
+    fn a_damaged_recent_list_does_not_hide_a_startup_open_error(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        let path = rig.folder().join("Gone.moss");
+        std::fs::write(rig.profile.folder().join("recent-v1"), b"broken").unwrap();
+        begin_with_store(
+            &rig,
+            &[path.to_str().unwrap()],
+            store_for(&rig),
+            OpenRequests::default(),
+            Some(PROFILE_NOTICE),
+            cx,
+        );
+
+        let error = start_error(cx);
+        assert!(error.contains("“Gone.moss” is not a Moss project"), "{error}");
+        assert!(error.contains("The recent projects list is damaged"), "{error}");
+        assert!(error.contains(PROFILE_NOTICE), "{error}");
     }
 
     #[test]
