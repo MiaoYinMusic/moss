@@ -23,11 +23,16 @@ pub(super) struct Pass {
     pub bars: Vec<Bar>,
     /// Whether a note begins where the column begins. A later hit alone does not count.
     pub sounds: Vec<bool>,
-    /// Which step of the lane Step each column plays.
-    pub kinds: Vec<usize>,
-    /// The same of the lane that is open.
-    pub steps: Vec<usize>,
+    /// Which step each column plays, for each lane.
+    steps: [Vec<usize>; StepLane::ALL.len()],
     pub swung: Option<Swung>,
+}
+
+impl Pass {
+    /// Which step of this lane each column plays.
+    pub fn steps(&self, lane: StepLane) -> &[usize] {
+        &self.steps[lane as usize]
+    }
 }
 
 /// Where Swing is seen: on the second line of the page.
@@ -81,7 +86,6 @@ pub(super) struct Asked {
     /// The keys came at these times. Else they are all there as the page begins.
     pub is_chord: bool,
     pub count: usize,
-    pub lane: StepLane,
     /// Chance can leave something out.
     pub is_chancy: bool,
 }
@@ -120,15 +124,17 @@ impl Asked {
             velocity: note.velocity,
             is_left_out,
         };
-        let steps = |lane| self.chain.steps_of(lane, self.from, self.count);
+        let mut steps = <[Vec<usize>; StepLane::ALL.len()]>::default();
+        for lane in StepLane::ALL {
+            steps[lane as usize] = self.chain.steps_of(lane, self.from, self.count)?;
+        }
         let pass = Pass {
             lines: lines.ticks.iter().map(|tick| time(*tick)).collect(),
             bars: (notes.iter().map(|note| bar(*note, false)))
                 .chain(others.map(|note| bar(note, true)))
                 .collect(),
             sounds: begins.iter().map(|tick| starts.contains(tick)).collect(),
-            kinds: steps(StepLane::Kind)?,
-            steps: steps(self.lane)?,
+            steps,
             swung: Swung::of(&lines.numbers),
         };
         Some((pass, lines.step))
@@ -149,7 +155,6 @@ pub(super) fn walk(values: &BTreeMap<u16, f64>, others: &[(u16, f64)]) -> Vec<u8
         from: 0,
         is_chord: false,
         count: 8,
-        lane: StepLane::Kind,
         is_chancy: false,
     };
     let bars = asked.answer().map(|(pass, _)| pass.bars);

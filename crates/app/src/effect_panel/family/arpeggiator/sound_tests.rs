@@ -59,7 +59,7 @@ fn the_step_that_sounds_is_lit_and_a_lane_of_another_length_is_not(cx: &mut Test
         assert!((playhead - page).abs() < 0.01, "{playhead} at {page}");
         // The lane has gone on to another step than the row below it, and that is the one.
         let strikes = plays.iter().find(|note| note.start == lines.ticks[line]);
-        let step = desk.own(|own| own.pass.steps[light.now.column]);
+        let step = desk.own(|own| own.pass.steps(VELOCITY)[light.now.column]);
         assert!(light.is_in_lane);
         assert_eq!(step, line % 16 % 5);
         let value = Numbers(&desk.bench.values).step(VELOCITY, step);

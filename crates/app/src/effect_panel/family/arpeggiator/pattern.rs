@@ -160,7 +160,7 @@ fn take_lane(panel: &mut Panel, e: &MouseDownEvent, _: &mut Window, cx: &mut Con
     };
     let stroke = Stroke {
         lane,
-        steps: panel.own::<Arpeggio>(cx).pass.steps.clone(),
+        steps: panel.own::<Arpeggio>(cx).pass.steps(lane).to_vec(),
         value,
         drawn: BTreeMap::new(),
     };
@@ -172,7 +172,7 @@ fn take_cells(panel: &mut Panel, e: &MouseDownEvent, _: &mut Window, cx: &mut Co
     cx.stop_propagation();
     let x = f32::from(panel.parameters.read(cx).inside(e.position).x);
     let lane = StepLane::Kind;
-    let steps = panel.own::<Arpeggio>(cx).pass.kinds.clone();
+    let steps = panel.own::<Arpeggio>(cx).pass.steps(lane).to_vec();
     let column = column_at(x, panel.scale(COLUMN, cx), steps.len());
     let Some(step) = steps.get(column) else {
         return;
@@ -195,9 +195,9 @@ pub(super) fn with_heard<T>(panel: &Panel, cx: &App, read: impl FnOnce(Numbers) 
 }
 
 /// The step at which the keys are, and what it has.
-fn at_keys(panel: &Panel, cx: &App) -> Option<Touch> {
+pub(super) fn at_keys(panel: &Panel, cx: &App) -> Option<Touch> {
     let Place { lane, column } = Place::of(panel.open);
-    let steps = &panel.own::<Arpeggio>(cx).pass.steps;
+    let steps = panel.own::<Arpeggio>(cx).pass.steps(lane);
     let column = column.min(steps.len().checked_sub(1)?);
     let step = steps[column];
     Some(Touch {
@@ -252,10 +252,11 @@ fn type_key(panel: &mut Panel, e: &gpui::KeyDownEvent, w: &mut Window, cx: &mut 
 }
 
 fn go(panel: &mut Panel, column: i32, cx: &mut Context<Panel>) {
-    let count = panel.own::<Arpeggio>(cx).pass.steps.len() as i32;
+    let place = Place::of(panel.open);
+    let count = panel.own::<Arpeggio>(cx).pass.steps(place.lane).len() as i32;
     let place = Place {
         column: column.clamp(0, count - 1) as usize,
-        ..Place::of(panel.open)
+        ..place
     };
     panel.show(place.open(panel.open), cx);
 }
@@ -277,16 +278,16 @@ fn key_of_cell(column: usize) -> String {
     format!("cell-{column}")
 }
 
-/// The six kinds of a step, for the cell of a column.
-fn kinds_of(column: usize) -> Vec<Command> {
+/// The six kinds of a step, for the one that this cell stands for now.
+fn kinds_of(panel: &Panel, column: usize, cx: &App) -> Vec<Command> {
+    // The page can turn while the menu is open.
+    let steps = panel.own::<Arpeggio>(cx).pass.steps(StepLane::Kind);
+    let Some(&step) = steps.get(column) else {
+        return Vec::new();
+    };
     let kinds = ROWS.into_iter().map(|kind| Command {
         name: says(StepLane::Kind, kind).into(),
-        run: Rc::new(move |panel, cx| {
-            let step = panel.own::<Arpeggio>(cx).pass.kinds.get(column).copied();
-            if let Some(step) = step {
-                set(panel, StepLane::Kind, step, kind, cx);
-            }
-        }),
+        run: Rc::new(move |panel, cx| set(panel, StepLane::Kind, step, kind, cx)),
     });
     kinds.collect()
 }
@@ -371,14 +372,15 @@ pub(super) fn area(panel: &Panel, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let width = panel.scale(COLUMN, cx);
     let own = panel.own::<Arpeggio>(cx);
-    let count = columns_in_sight(own.pass.steps.len(), width);
+    let steps = own.pass.steps(Place::of(panel.open).lane);
+    let count = columns_in_sight(steps.len(), width);
     let right = ends_of(count.max(1) - 1, width).1;
 
     let cells = (0..count).map(|column| {
         let (x, end) = ends_of(column, width);
         let key = key_of_cell(column);
         let cell = placed((x - LEFT, 0., end - x, CELL)).id(key.clone());
-        panel.with_menu(cell, key, move |_, _| kinds_of(column), cx)
+        panel.with_menu(cell, key, move |panel, cx| kinds_of(panel, column, cx), cx)
     });
     let cells = div()
         .absolute()
@@ -474,7 +476,7 @@ fn grips(panel: &Panel, width: f32, cx: &Context<Panel>) -> Div {
     all.push(grip(params, "steps", STEPS, at, Rc::new(length(STEPS))));
 
     let bars = with_heard(panel, cx, |heard| {
-        let steps = own.pass.steps.iter().enumerate();
+        let steps = own.pass.steps(lane).iter().enumerate();
         let bar = |(column, step): (usize, &usize)| {
             let (x, end) = ends_of(column, width);
             let y = height_of(lane, heard.step(lane, *step));

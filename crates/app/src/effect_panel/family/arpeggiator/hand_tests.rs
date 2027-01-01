@@ -335,6 +335,28 @@ fn behind_its_end_a_lane_is_drawn_from_its_beginning(cx: &mut TestAppContext) {
     assert_eq!(hands.lane(VELOCITY, 5), [100, 60, 100, 100, 100]);
 }
 
+/// The lanes have different lengths, and a press can come before the next news.
+#[gpui::test]
+fn a_lane_that_has_just_been_opened_has_its_own_steps(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(VELOCITY_STEPS, 3.)]);
+    let at = hands.place(StepLane::Pitch, 4, 12);
+    hands.panel.update(hands.cx, |panel, cx| {
+        let place = Place {
+            lane: StepLane::Pitch,
+            column: 4,
+        };
+        panel.show(place.open(panel.open), cx);
+    });
+    let keys = |hands: &Hands| {
+        let panel = hands.panel.clone();
+        hands.cx.read(|cx| pattern::at_keys(panel.read(cx), cx))
+    };
+    assert_eq!(keys(&hands).unwrap().step, 4);
+    hands.down(at, Modifiers::none());
+    hands.up(at);
+    assert_eq!(hands.lane(StepLane::Pitch, 5), [0, 0, 0, 0, 12]);
+}
+
 #[gpui::test]
 fn the_bracket_runs_to_32_while_16_columns_stay(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &[]);
@@ -450,6 +472,24 @@ fn a_cell_has_a_menu_of_six_kinds(cx: &mut TestAppContext) {
         let kinds = hands.kinds(4);
         assert_eq!(kinds, format!("xx{sign}x"));
     }
+}
+
+/// The page turns while it is open, or somebody else makes the pattern shorter.
+#[gpui::test]
+fn the_menu_of_a_cell_keeps_its_step(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[]);
+    let at = hands.at(LEFT + 4.5 * 46., FOOT + CELL * 0.5);
+    (hands.cx).simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    (hands.cx).simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    hands.settle();
+    let slot = hands.slot;
+    let knobs = [(STEPS, Some(3.))];
+    hands.desk.rig.turn_knobs(slot, &knobs).unwrap();
+    hands.settle();
+    assert_eq!(hands.own(|own| own.pass.steps(StepLane::Kind)[4]), 1);
+    hands.press("down");
+    hands.press("enter");
+    assert_eq!(hands.kinds(5), "xxxxC");
 }
 
 /// In the window of a song, where Space and Delete belong to the tracks.

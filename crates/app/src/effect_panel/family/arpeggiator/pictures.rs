@@ -174,8 +174,8 @@ impl Columns {
         let lane = Place::of(shown.open).lane;
         let width = shown.scale(COLUMN);
         let count = columns_in_sight(numbers.columns(), width);
-        let steps = |lane, steps: &[usize]| {
-            let step = |column| steps.get(column).copied().unwrap_or(0);
+        let steps = |lane| {
+            let step = |column| pass.steps(lane).get(column).copied().unwrap_or(0);
             let value = |column| numbers.step(lane, step(column));
             (0..count).map(value).collect()
         };
@@ -184,8 +184,8 @@ impl Columns {
             count,
             lengths: [numbers.length(lane), numbers.count(STEPS)],
             lane,
-            values: steps(lane, &pass.steps),
-            kinds: steps(StepLane::Kind, &pass.kinds),
+            values: steps(lane),
+            kinds: steps(StepLane::Kind),
             sounds: (0..count)
                 .map(|n| pass.sounds.get(n) == Some(&true))
                 .collect(),

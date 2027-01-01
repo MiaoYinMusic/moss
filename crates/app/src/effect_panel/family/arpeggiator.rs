@@ -308,11 +308,12 @@ impl Arpeggio {
         let from = self.asked.as_ref()?.from;
         let playhead = place.map(|place| (place - from) as f64 / self.step as f64);
         // The pattern can stand on the page more than once.
+        let steps = self.pass.steps(StepLane::Kind);
         let is_here = |column: &usize| {
             let is_past = playhead.is_none_or(|now| self.pass.lines[*column] <= now);
-            self.pass.kinds[*column] == step && is_past
+            steps[*column] == step && is_past
         };
-        let mut columns = (0..self.pass.kinds.len()).filter(is_here);
+        let mut columns = (0..steps.len()).filter(is_here);
         let column = match playhead {
             Some(_) => columns.next_back(),
             None => columns.next(),
@@ -359,7 +360,6 @@ impl Alive for Arpeggio {
             from,
             is_chord: chord.is_some(),
             count,
-            lane: Place::of(open).lane,
             is_chancy: numbers.is_chancy(),
         };
         let mut is_new = false;
@@ -378,7 +378,7 @@ impl Alive for Arpeggio {
         let lane = Place::of(open).lane;
         let lanes = StepLane::ALL.into_iter().enumerate();
         let drawn = lanes.filter(|(_, lane)| numbers.is_drawn(*lane));
-        let steps = self.pass.steps.iter();
+        let steps = self.pass.steps(lane).iter();
         let told = Told {
             drawn: drawn.map(|(n, _)| n).collect(),
             values: steps.map(|step| numbers.step(lane, *step)).collect(),
@@ -481,7 +481,6 @@ fn sketch(values: &BTreeMap<u16, f64>, (width, height): (f32, f32)) -> Sketch {
         from: 0,
         is_chord: false,
         count: COLUMNS,
-        lane: StepLane::Kind,
         is_chancy: false,
     };
     let bars = asked
