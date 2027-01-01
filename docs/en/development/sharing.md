@@ -65,7 +65,7 @@ On macOS, the server uses ordinary sync for invitations, its log and files when 
 
 ## Who is where
 
-Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. The server passes these bytes on without looking at them. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format.
+Each Moss tells the others what its person is doing: the selected track, up to two tracks that are recorded, the playhead, Play Together, and which changes it can read. `Status` in [presence.rs](../../../crates/project-session/src/sharing/presence.rs) is their format. The server reads the start of the status to see whether someone plays on Together.
 
 - **Outside Main, `elsewhere` says it.** It holds the ID of the alternative and what the person does there. All fields in front of it are empty then, because an older Moss takes them for Main, where the same tracks have the same IDs. Only `formats` stays: with 0, versions 0.2.7 to 0.2.13 would say that somebody is using an older Moss.
 - **Whoever sends a status without that field knows only Main.** Versions up to 0.2.14 end in front of it, and skip it when they receive it. `PersonState::knows_only_main` says so.
@@ -117,6 +117,8 @@ If Moss has measured the server’s time since it opened, it knows how far the c
 ## Listening together
 
 The server forwards room state outside the document. The last command wins.
+
+While playing on Together, Moss sends its status every quarter second, even at the same playhead position. After two seconds without a report, the server leaves the person in People with no current status. A join or a ping can prompt this update. Moss keeps the last known place of a listener through the gap. The room keeps its last command, so listeners already playing go on. Someone who joins during the gap waits for a fresh playing report or a new Play. They can keep playing Alone at their own place meanwhile. A seek from rest stays local while a listener with no current status may still be playing.
 
 If the server restarts with an empty room, someone who is still following the last Play offers it again. The server accepts only the first offer while the room is empty. It keeps the whole command, including its number, so people who already heard it treat it as a repeat.
 

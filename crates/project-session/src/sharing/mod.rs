@@ -467,7 +467,7 @@ impl Sharing {
             self.come_back(core, Instant::now());
         }
         if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
-            self.room.decide(core, client, others);
+            self.room.decide(core, client, &self.people, others);
         }
         let can_tell_tempo = self.is_connected() && core.editor.has_joined();
         self.room.tick(core, self.client.as_ref(), can_tell_tempo)
@@ -1619,7 +1619,8 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        self.room.follow(core, client, self.others_play(core), on);
+        let others = self.others_play(core);
+        self.room.follow(core, client, &self.people, others, on);
     }
 
     /// Whether somebody else plays in the room. `None` until the server has said who is there and
@@ -1667,12 +1668,7 @@ impl Sharing {
 
     pub fn seek(&mut self, core: &mut Core, tick: Ticks) -> bool {
         let client = connected(&self.client, &self.state);
-        // A jump at rest sends a Stop. It would also stop a listener whose playhead is far away.
-        let others_may_play = client.filter(|client| client.knows_time()).map(|_| {
-            self.people
-                .may_be_playing(core.editor.alternative(), Instant::now())
-        });
-        self.room.seek(core, client, others_may_play, tick)
+        self.room.seek(core, client, &self.people, tick)
     }
 
     /// A start can need the held tempo as soon as it is requested or when the room receives it.
@@ -1729,7 +1725,7 @@ impl Sharing {
         let client = connected(&self.client, &self.state);
         let others_play = self.others_play(core);
         let room_plays = (client.zip(others_play))
-            .is_some_and(|(client, others_play)| self.room.plays(client, others_play));
+            .is_some_and(|(client, others_play)| self.room.plays(client, &self.people, others_play));
         let can_bring_playback = !self.room.keep_playback_private
             && self.room.waits_for.is_none()
             && self.people.nobody_else_is_there(now);
@@ -1742,7 +1738,7 @@ impl Sharing {
         self.room.keep_playback_private = false;
         match core.transport.playing {
             // With the answer from above: asked again, the clock could say something else.
-            true => self.room.follow(core, client, Some(room_plays), true),
+            true => self.room.follow(core, client, &self.people, Some(room_plays), true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }

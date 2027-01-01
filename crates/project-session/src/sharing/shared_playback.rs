@@ -13,6 +13,7 @@ use moss_project_model::{
 };
 use moss_sharing::{Client, PlaybackCommand as Command};
 
+use super::presence::People;
 use crate::SAMPLE_RATE;
 use crate::state::Core;
 use crate::transport::Cycle;
@@ -124,12 +125,14 @@ impl SharedPlayback {
 
     /// Whether somebody plays in the room. The command stays on the server when everybody
     /// who played is gone. Whether somebody plays is only known a moment after it.
-    /// The server also repeats it to who has just connected, so the time when it was
-    /// given counts.
-    pub fn plays(&self, client: &Client, others: bool) -> bool {
+    /// A recent Play usually arrives ahead of the first playing report. If a status is
+    /// missing, wait for evidence that somebody plays, unless I pressed Play myself.
+    pub fn plays(&self, client: &Client, people: &People, others: bool) -> bool {
         self.command.is_some_and(|it| {
             let age = client.server_time_us().saturating_sub(it.server_time_us);
-            it.playing && (others || age < 1_000_000)
+            it.playing
+                && (others
+                    || age < 1_000_000 && (self.asked().is_some() || !people.has_unknown_status()))
         })
     }
 
@@ -153,6 +156,7 @@ impl SharedPlayback {
         &mut self,
         core: &mut Core,
         client: Option<&Client>,
+        people: &People,
         others: Option<bool>,
         on: bool,
     ) {
@@ -173,7 +177,7 @@ impl SharedPlayback {
         (self.is_following, self.is_undecided) = (true, true);
         let Some(client) = client else { return };
         if let Some(others) = others {
-            self.decide(core, client, others);
+            self.decide(core, client, people, others);
         }
         client.set_in_room(self.needs_priority());
     }
@@ -182,15 +186,18 @@ impl SharedPlayback {
     /// there. Until the server has said who is there and what time it is, this has to wait. If
     /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back. So
     /// does what I play while the others do not have its tempo yet.
-    pub fn decide(&mut self, core: &mut Core, client: &Client, others: bool) {
+    pub fn decide(&mut self, core: &mut Core, client: &Client, people: &People, others: bool) {
         if !self.is_undecided || self.waiting_for_clock.is_some() {
             return;
         }
-        if self.plays(client, others) {
+        if self.plays(client, people, others) {
             if self.start.is_none_or(|start| !start.plays_on) {
                 self.obey(core, client.server_time_us(), None);
             }
-        } else if core.transport.playing && self.waits_for.is_none() {
+        } else if core.transport.playing
+            && self.waits_for.is_none()
+            && !(self.command.is_some_and(|it| it.playing) && people.has_unknown_status())
+        {
             // Until the answer comes, the last command says nothing about this place.
             self.is_in_step = false;
             self.go_on(core, client);
@@ -253,7 +260,7 @@ impl SharedPlayback {
         &mut self,
         core: &mut Core,
         client: Option<&Client>,
-        others_may_play: Option<bool>,
+        people: &People,
         tick: Ticks,
     ) -> bool {
         let playing = core.transport.playing;
@@ -263,8 +270,11 @@ impl SharedPlayback {
             && self.plays_without_me()
             && self.pending.is_none()
             && client
-                .zip(others_may_play)
-                .is_none_or(|(client, others)| self.plays(client, others))
+                .filter(|client| client.knows_time())
+                .is_none_or(|client| {
+                    let others = people.may_be_playing(core.editor.alternative(), Instant::now());
+                    self.plays(client, people, others)
+                })
         {
             return false;
         }
@@ -849,7 +859,8 @@ mod tests {
         let client = session.sharing.client.as_ref().unwrap();
         let mut room = SharedPlayback::default();
         room.wait(&mut session.core);
-        assert!(room.seek(&mut session.core, Some(client), None, ticks(2.)));
+        let people = &session.sharing.people;
+        assert!(room.seek(&mut session.core, Some(client), people, ticks(2.)));
         // The server dropped our echo in favour of the next person's Stop.
         room.handle(
             &mut session.core,
@@ -860,7 +871,7 @@ mod tests {
             },
         );
         assert!(room.pending.is_none());
-        assert!(room.seek(&mut session.core, Some(client), None, ticks(3.)));
+        assert!(room.seek(&mut session.core, Some(client), people, ticks(3.)));
         let pending = room.pending.as_mut().unwrap();
         assert!(pending.until <= Instant::now() + 2 * NO_ANSWER);
         pending.until = Instant::now();
@@ -999,7 +1010,7 @@ mod tests {
         let (sharing, core) = (&mut session.sharing, &mut session.core);
         let others_play = sharing.others_play(core).expect("the server has answered");
         let client = sharing.client.as_ref().unwrap();
-        sharing.room.decide(core, client, others_play);
+        sharing.room.decide(core, client, &sharing.people, others_play);
         sharing.room.tick(core, Some(client), true);
     }
 
@@ -1066,6 +1077,80 @@ mod tests {
 
         session.seek(ticks(8.));
         assert_eq!(session.playhead(), 8. * BEAT);
+        assert!(session.sharing.room.pending.is_none());
+    }
+
+    #[test]
+    fn a_listener_plays_through_a_gap_in_status() {
+        let (mut rig, play) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        let starts = session.core.starts;
+        let mut quiet = anna(true, HER_BEAT);
+        quiet.status.clear();
+        hear(session, Event::People(vec![quiet]));
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        let client = sharing.client.as_ref().unwrap();
+        assert_eq!(sharing.others_play(core), Some(false));
+        sharing.room.decide(core, client, &sharing.people, false);
+        sharing.room.tick(core, Some(client), true);
+        assert!(core.transport.playing);
+        assert_eq!(sharing.room.command, Some(play));
+        hear_who_is_there(session, Some(HER_BEAT));
+        assert!(session.transport().playing);
+        assert_eq!(session.core.starts, starts);
+    }
+
+    #[test]
+    fn a_late_listener_waits_for_a_fresh_playing_status() {
+        for (age, beat, controller) in [
+            (10 * SECOND, HER_BEAT, [1; 16]),
+            (0, 100., [1; 16]),
+            (0, 100., [2; 16]),
+        ] {
+            let mut rig = connected();
+            let _clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            let now = session.sharing.client.as_ref().unwrap().server_time_us();
+            let play = Command {
+                server_time_us: now - age,
+                controller,
+                ..playing_at(100.)
+            };
+            come_back(session);
+            session.follow(true);
+            hear(session, Event::Room(play));
+            let mut quiet = anna(true, beat);
+            quiet.status.clear();
+            hear(session, Event::People(vec![quiet]));
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            let client = sharing.client.as_ref().unwrap();
+            let others = sharing.others_play(core).unwrap();
+            sharing.room.decide(core, client, &sharing.people, others);
+            sharing.room.tick(core, Some(client), true);
+            assert!(!core.transport.playing);
+
+            hear_who_is_there(session, Some(beat));
+            assert!(session.transport().playing);
+            assert_eq!(session.sharing.room.command, Some(play));
+        }
+    }
+
+    #[test]
+    fn who_plays_alone_waits_for_a_quiet_listener_before_leading() {
+        let (mut rig, _) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        session.follow(false);
+        session.play_from(ticks(100.));
+        let mut quiet = anna(true, HER_BEAT);
+        quiet.status.clear();
+        hear(session, Event::People(vec![quiet]));
+
+        session.follow(true);
+        assert!(session.transport().playing);
+        assert!(session.sharing.room.pending.is_none());
+
+        hear_who_is_there(session, Some(HER_BEAT));
+        assert!(session.sharing.room.is_in_step);
         assert!(session.sharing.room.pending.is_none());
     }
 
@@ -1177,7 +1262,7 @@ mod tests {
         sharing.come_back(core, now);
         let client = sharing.client.as_ref().unwrap();
         let others = sharing.others_play(core).unwrap();
-        sharing.room.decide(core, client, others);
+        sharing.room.decide(core, client, &sharing.people, others);
         assert!(sharing.room.pending.is_none());
         assert!(session.transport().playing && session.follow_state().comes_back);
     }
@@ -1574,7 +1659,7 @@ mod tests {
                         room.wrong_since =
                             room.wrong_since.map(|since| since - Duration::from_secs(1));
                     }
-                    room.decide(core, client, true);
+                    room.decide(core, client, &sharing.people, true);
                     room.tick_at(core, now + elapsed, Some(client));
                     assert!(room.pending.is_none(), "Ben tells the room at {elapsed} us");
                     assert!(core.transport.playing);
@@ -1589,7 +1674,7 @@ mod tests {
                     ..playing(None)
                 };
                 room.handle(core, client, anchor);
-                room.decide(core, client, true);
+                room.decide(core, client, &sharing.people, true);
                 let due = anchor.server_time_us - lead(core);
                 room.tick_at(core, due, Some(client));
                 assert!(room.pending.is_none());
@@ -1634,7 +1719,7 @@ mod tests {
         let (sharing, core) = (&mut session.sharing, &mut session.core);
         let client = sharing.client.as_ref().unwrap();
         let room = &mut sharing.room;
-        room.decide(core, client, true);
+        room.decide(core, client, &sharing.people, true);
         assert_eq!(room.start.map(|start| start.tick), Some(ticks(play.beat)));
 
         let stop = Command {
