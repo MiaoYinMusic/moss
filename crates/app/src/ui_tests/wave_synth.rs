@@ -8,7 +8,7 @@ use crate::timeline::Tool;
 use crate::widgets::parameters::value_of;
 use moss_project_model::{Automated, SlotId};
 use moss_project_session::wave_synth::{Modulation, modulations, unassign};
-use moss_project_session::{Instrument, wave_synth};
+use moss_project_session::{Instrument, SlotStatus, wave_synth};
 
 /// What the last picture of the window says to a screen reader.
 pub(super) fn said(r: &mut Rig) -> String {
@@ -47,6 +47,17 @@ fn the_panel_opens_from_the_strip(cx: &mut TestAppContext) {
     assert!(!r.is_shown(panel));
     r.click_and_draw(strip);
     assert!(r.is_shown("knob-4202"));
+}
+
+/// So it is in a song of somebody else, for everybody who has not asked for it.
+#[gpui::test]
+fn one_that_is_not_offered_has_no_window_and_says_why(cx: &mut TestAppContext) {
+    let (mut r, slot) = opened(cx);
+    let [strip, panel] = ["slot", "effect"].map(|it| &*format!("{it}-{}", slot.raw()).leak());
+    assert!(r.is_shown(strip) && !r.is_shown(panel));
+    let status = (r.document).read_with(r.cx, |d, _| d.session().slot_state(slot).status);
+    let why = "Update Moss to use “Wave Synth”.";
+    assert_eq!(status, SlotStatus::Crashed(why.into()));
 }
 
 #[gpui::test]
@@ -577,8 +588,10 @@ fn a_new_row_a_new_source_and_remove(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_via_of_a_newer_moss_is_unknown_and_stays(cx: &mut TestAppContext) {
-    let test = "wave_synth::the_via_of_a_newer_moss_is_unknown_and_stays";
-    if !has_wave_synth(test, &["en"]) {
+    if !has_wave_synth(
+        "wave_synth::the_via_of_a_newer_moss_is_unknown_and_stays",
+        &["en"],
+    ) {
         return;
     }
     let (mut r, slot) = opened(cx);
@@ -639,8 +652,10 @@ fn the_via_of_a_newer_moss_is_unknown_and_stays(cx: &mut TestAppContext) {
 #[cfg(target_os = "linux")]
 #[gpui::test]
 fn a_held_key_does_one_thing_in_the_matrix(cx: &mut TestAppContext) {
-    let test = "wave_synth::a_held_key_does_one_thing_in_the_matrix";
-    if !has_wave_synth(test, &["en"]) {
+    if !has_wave_synth(
+        "wave_synth::a_held_key_does_one_thing_in_the_matrix",
+        &["en"],
+    ) {
         return;
     }
     let (mut r, slot) = opened(cx);

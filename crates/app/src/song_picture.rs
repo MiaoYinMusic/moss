@@ -189,6 +189,7 @@ impl Picture {
             // There is no gap below the last lane.
             let height = (place.size.height + px(1.)) / picture.lanes.len() as f32;
             let gap = px(1.).min(height / 2.);
+            let least = px(least(window));
             let round = |is_outside| match is_outside {
                 true => px(CORNER).min((height - gap) / 2.),
                 false => px(0.55),
@@ -200,8 +201,9 @@ impl Picture {
                     let left = place.left() + place.size.width * region.from;
                     let right = place.left() + place.size.width * region.to;
                     let gap_behind = if region.to < 1. { px(1.) } else { px(0.) };
-                    let width = (right - left - gap_behind).max(px(0.5));
-                    let bar = Bounds::new(point(left, top), size(width, height - gap));
+                    let width = (right - left - gap_behind).max(least);
+                    let height = (height - gap).max(least);
+                    let bar = Bounds::new(point(left, top), size(width, height));
                     // What is around them does not clip to its own round corners.
                     let (begins, ends) = (region.from <= 0., region.to >= 1.);
                     window.paint_quad(fill(bar, region.colors.wave).corner_radii(Corners {
@@ -272,6 +274,11 @@ impl<'a> Scale<'a> {
     }
 }
 
+/// Edges go to whole pixels, so what is thinner than one can lie between two and is not drawn.
+fn least(window: &Window) -> f32 {
+    (1. / window.scale_factor()).max(0.5)
+}
+
 /// The regions with their notes and waves, with `gap` below and behind each.
 pub(crate) fn paint_regions(
     lane: &Lane,
@@ -281,13 +288,14 @@ pub(crate) fn paint_regions(
     scale: &Scale,
     window: &mut Window,
 ) {
-    let height = height - gap;
-    let strip = (height / 4.).min(3.);
+    let least = least(window);
+    let height = (height - gap).max(least);
+    let strip = (height / 4.).min(3.).max(least);
     let room = height - strip - 1.;
-    let thickness = (room * 0.11).clamp(0.5, 2.);
+    let thickness = (room * 0.11).max(least).min(2.);
     for region in &lane.regions {
         let from = scale.x(region.from);
-        let to = (scale.x(region.to) - px(gap)).max(from + px(0.5));
+        let to = (scale.x(region.to) - px(gap)).max(from + px(least));
         let body = Bounds::new(point(from, top), size(to - from, px(height)));
         let round = |radius: f32| px(radius).min(body.size.width / 2.);
         window.paint_quad(fill(body, region.colors.body).corner_radii(round(2.)));
@@ -298,7 +306,7 @@ pub(crate) fn paint_regions(
             let end = (scale.x(*end) - px(0.5)).min(to - px(0.5));
             let note = Bounds::new(
                 point(start, top + px(strip + 0.5 + (room - thickness) * middle)),
-                size((end - start).max(px(0.5)), px(thickness)),
+                size((end - start).max(px(least)), px(thickness)),
             );
             window.paint_quad(fill(note, region.colors.wave).corner_radii(px(0.45)));
         }
@@ -465,6 +473,7 @@ pub(crate) fn extremes(columns: impl Iterator<Item = (f32, f32)>) -> Option<(f32
 mod tests {
     use super::*;
     use crate::presenters::support::Rig;
+    use gpui::VisualContext as _;
     use moss_project_model::{
         EditError, Editor, Loop, NewNote, NewRecording, StackKind, TICKS_PER_QUARTER,
         TICKS_PER_WHOLE as BAR, TrackId,
@@ -705,5 +714,71 @@ mod tests {
             silent.iter().all(Option::is_none),
             "not here, so nothing is drawn"
         );
+    }
+
+    /// A display without Retina has one pixel for each point.
+    #[gpui::test]
+    fn thin_regions_and_notes_are_there_on_every_display(cx: &mut gpui::TestAppContext) {
+        let mut rig = Rig::new("Thin");
+        rig.edit(|e| {
+            for i in 0..24 {
+                let track = midi_track(e, &format!("Track {i}"))?;
+                let clip = e.add_midi_clip(track, 0, 4 * BAR, "")?;
+                let source = e.project().clip(clip).unwrap().source;
+                let note = |step: i64| NewNote {
+                    start: step * BAR / 16,
+                    length: BAR / 64,
+                    key: 40 + step as u8 % 12,
+                    velocity: 100,
+                    hold: Default::default(),
+                };
+                e.add_notes(source, &(0..64).map(note).collect::<Vec<_>>())?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        rig.close();
+        let picture = Rc::new(Picture::read(&rig.song()).unwrap());
+        assert!(
+            picture
+                .lanes
+                .iter()
+                .all(|lane| lane.regions[0].notes.len() == 64)
+        );
+
+        struct Pictures(Rc<Picture>);
+        impl gpui::Render for Pictures {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                use gpui::ParentElement;
+                let picture = self.0.clone();
+                let paint = move |place: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                    let scale = Scale::of_bars(place.left(), px(120.));
+                    for (i, lane) in picture.lanes.iter().enumerate() {
+                        let top = place.top() + px(i as f32 * 4.7);
+                        paint_regions(lane, None, (top, 4.7), 1., &scale, window);
+                    }
+                };
+                gpui::div()
+                    .child(canvas(|_, _, _| (), paint).w(px(120.)).h(px(120.)))
+                    .child(gpui::div().w(px(64.)).h(px(20.)).child(self.0.small()))
+            }
+        }
+        // GPUI draws a body in five parts, so count only what is thin.
+        let colors = picture.lanes.iter().map(|lane| lane.regions[0].colors);
+        let thin: Vec<_> = colors.flat_map(|it| [it.title, it.wave]).collect();
+        // A title and the notes of each lane, and one bar in the row of the list.
+        let wanted = 24 * (1 + 64) + 24;
+        let (_, cx) = cx.add_window_view(|_, _| Pictures(picture));
+        for scale in [1., 1.25, 1.5, 2.] {
+            let window = cx.window_handle();
+            cx.simulate_window_scale_factor_change(window, scale);
+            cx.run_until_parked();
+            let quads = cx.update(|window, _| window.painted_quads());
+            let there = quads.iter().filter(|quad| {
+                let is_thin = (quad.background.as_solid()).is_some_and(|it| thin.contains(&it));
+                is_thin && quad.bounds.size.width.0 >= 1. && quad.bounds.size.height.0 >= 1.
+            });
+            assert_eq!(there.count(), wanted, "at {scale}");
+        }
     }
 }

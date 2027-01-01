@@ -13,7 +13,8 @@
 | [效果器](editing.md#效果器和路由) | `add_effect`、`set_effect`、`move_effect`、`replace_effect`、`remove_effect`、`set_parameter`、`take_over`、`set_midi_chord`、`set_midi_pattern`、`apply_midi_effects`、`add_eq_band`、`set_threshold_from_sound`、`match_loudness` |
 | [Drums](editing.md#drums) | `set_pad` |
 | [Sampler](editing.md#sampler) | `add_zone`、`set_zone`、`add_round_robin`、`slice_zone`、`map_zones`、`map_by_pitch`、`find_loop`、`remove_zone`、`slice_region` |
-| [Wave Synth](editing.md#wave-synth) | `modulate`、`draw_lfo`、`move_effect_inside`、`save_preset`、`edit_preset` |
+| [Wave Synth](editing.md#wave-synth) | `modulate`、`draw_lfo`、`move_effect_inside` |
+| [预置](editing.md#预置) | `save_preset`、`edit_preset` |
 | [Flex Pitch](editing.md#flex-pitch) | `correct_pitch`、`set_pitch`、`move_pitch_notes`、`split_pitch_note`、`join_pitch_notes`、`reset_pitch`、`notes_from_audio` |
 | [自动化](editing.md#自动化) | `write_automation`、`delete_automation`、`thin_automation` |
 | [写入片段](editing.md#写入片段) | `add_audio`、`add_region`、`add_notes` |

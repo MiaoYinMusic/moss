@@ -404,24 +404,49 @@ mod tests {
     #[test]
     fn an_input_test_goes_on_each_time_that_the_input_comes_back() {
         let (mut rig, _, mut mic) = setup();
-        assert_eq!(rig.tested_buffers(), None);
+        assert_eq!(rig.tested_input(), None);
         rig.test_input(true).unwrap();
         let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+        let mut before = rig.tested_input().unwrap().stream;
         for (rate, channels, level) in [(44_100., 2, 0.3), (96_000., 1, 0.6)] {
             mic.disconnect();
             rig.tick();
-            assert_eq!(rig.tested_buffers(), Some(0));
+            assert_eq!(rig.tested_input(), Some(TestedInput::default()));
             // So the next ticks look for it.
             assert!(rig.recording.needs_input(&rig.core));
             mic = come_back(&mut rig, &id, Some((rate, channels))).unwrap();
             mic.feed(&[level; 256], rig.host_time());
             rig.tick();
             assert_eq!(rig.input_levels(), vec![level; channels.into()]);
-            assert_eq!(rig.tested_buffers(), Some(1));
+            let tested = rig.tested_input().unwrap();
+            assert_eq!(tested.buffers, 1);
+            assert_ne!(tested.stream, before);
+            before = tested.stream;
         }
         rig.test_input(false).unwrap();
-        assert_eq!(rig.tested_buffers(), None);
+        assert_eq!(rig.tested_input(), None);
         assert!(!rig.recording.needs_input(&rig.core));
+    }
+
+    /// By the next look, the input can have delivered as much as before it was closed.
+    #[test]
+    fn another_buffer_size_begins_another_stream_of_a_tested_input() {
+        let (mut rig, _, mut mic) = setup();
+        rig.test_input(true).unwrap();
+        mic.feed(&[0.3; 256], rig.host_time());
+        let before = rig.tested_input().unwrap();
+        // From here on as with a device.
+        rig.core.is_offline = false;
+        rig.recording.input_is_fed = false;
+        let session = &mut *rig;
+        let closed = (session.recording).close_for_new_size(&mut session.core);
+        let id = closed.unwrap();
+        assert_eq!(rig.tested_input(), Some(TestedInput::default()));
+        let mut mic = come_back(&mut rig, &id, Some((48_000., 1))).unwrap();
+        mic.feed(&[0.3; 256], rig.host_time());
+        let after = rig.tested_input().unwrap();
+        assert_eq!(after.buffers, before.buffers);
+        assert_ne!(after.stream, before.stream);
     }
 
     #[test]
@@ -579,7 +604,7 @@ mod tests {
         let call =
             (session.recording).set_talking(&mut session.core, Some(InputChannels::default()));
         assert_ne!(call.unwrap_err().to_string(), DISCONNECTED);
-        assert_eq!(rig.tested_buffers(), Some(0));
+        assert_eq!(rig.tested_input(), Some(TestedInput::default()));
     }
 
     /// An armed track has heard something before.

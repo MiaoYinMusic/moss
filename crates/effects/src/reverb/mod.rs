@@ -273,7 +273,8 @@ pub(super) struct Reverb {
     still: usize,
     /// Cells since input above SILENCE, or `usize::MAX` if none has come in.
     since_input: usize,
-    wet: [f32; CELL],
+    /// Both sides before Wet, for a window.
+    wet: Stereo,
 }
 
 impl Reverb {
@@ -314,7 +315,7 @@ impl Reverb {
             ringing: 0.,
             still: 0,
             since_input: usize::MAX,
-            wet: [0.; CELL],
+            wet: [[0.; CELL]; 2],
         }
     }
 
@@ -427,9 +428,10 @@ impl Reverb {
             }
             let middle = 0.5 * (y[0] + y[1]);
             let side = 0.5 * (y[0] - y[1]) * width;
-            self.wet[t] = middle;
-            l[t] = dry * l[t] + wet * (middle + side);
-            r[t] = dry * r[t] + wet * (middle - side);
+            let space = [middle + side, middle - side];
+            [self.wet[0][t], self.wet[1][t]] = space;
+            l[t] = dry * l[t] + wet * space[0];
+            r[t] = dry * r[t] + wet * space[1];
         }
         self.cut_states = [low, high];
     }
@@ -590,7 +592,7 @@ impl Dsp for Reverb {
     }
 
     fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> [f32; 2] {
-        [self.wet[i]; 2]
+        self.wet.map(|side| side[i])
     }
 
     fn has_pending_echo(&self) -> bool {

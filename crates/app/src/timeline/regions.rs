@@ -33,18 +33,22 @@ pub(crate) struct RegionFade {
     owner: ClipId,
     pub edge: Ticks,
     pub frames: f64,
-    pub cross: bool,
+    crosses_into: Option<ClipId>,
     kind: moss_project_model::FadeType,
     curve: i8,
 }
 
 impl RegionFade {
+    pub fn is_crossfade(&self) -> bool {
+        self.crosses_into.is_some()
+    }
+
     pub fn extent(&self) -> f64 {
-        if self.cross { 0.5 } else { 1. }
+        if self.is_crossfade() { 0.5 } else { 1. }
     }
 
     pub fn gain(&self, elapsed: f64, rising: bool) -> f32 {
-        if self.cross {
+        if self.is_crossfade() {
             self.kind.gain(0.5 + elapsed as f32, self.curve, rising)
         } else {
             moss_project_model::FadeType::Out.gain(elapsed.abs() as f32, self.curve, true)
@@ -176,6 +180,33 @@ impl Deref for Preview {
 }
 
 impl Workspace {
+    fn crossfade_at<'a>(
+        &'a self,
+        c: &'a Clip,
+        edge: Ticks,
+        incoming: bool,
+        preview: &'a Preview,
+    ) -> Option<(&'a Clip, &'a Clip)> {
+        let project = self.project();
+        let neighbour = |tick| {
+            Placed::between(project.placed_on(c.track), tick, tick + 1)
+                .filter_map(|placed| project.clip(placed.id))
+                .filter(|other| preview.get(other.id).is_none())
+                .chain(preview.at(c.track, tick))
+                .filter(|other| !other.muted)
+                .max_by_key(|other| other.height())
+        };
+        let (a, b, region_side) = if incoming && edge == c.start {
+            (neighbour(edge - 1)?, c, edge)
+        } else if !incoming && edge == c.repeats_until && c.fade_out_ms > 0. {
+            (c, neighbour(edge)?, edge - 1)
+        } else {
+            return None;
+        };
+        (a.can_crossfade_into(b) && neighbour(region_side).is_some_and(|top| top.id == c.id))
+            .then_some((a, b))
+    }
+
     pub(crate) fn region_fade(
         &self,
         c: &Clip,
@@ -184,31 +215,19 @@ impl Workspace {
         preview: &Preview,
     ) -> Option<RegionFade> {
         let edge = if incoming { start } else { start + c.length };
-        let neighbour = |tick| {
-            self.between(c.track, tick, tick + 1)
-                .filter(|other| preview.get(other.id).is_none())
-                .chain(preview.at(c.track, tick))
-                .filter(|other| !other.muted)
-                .max_by_key(|other| other.height())
-        };
-        let crossing = if incoming && start == c.start {
-            neighbour(edge - 1).and_then(|a| self.project().crossfade_ms(a, c).map(|ms| (a, ms)))
-        } else if !incoming && edge == c.repeats_until && c.fade_out_ms > 0. {
-            neighbour(edge).and_then(|b| self.project().crossfade_ms(c, b).map(|ms| (c, ms)))
-        } else {
-            None
-        };
-        let cross = crossing.is_some();
-        let (owner, ms, curve) = match crossing {
-            Some((a, ms)) => (a, ms, a.fade_out_curve),
-            None if incoming => (c, c.fade_in_ms, c.fade_in_curve),
-            None => (c, c.fade_out_ms, c.fade_out_curve),
+        let crossing = self
+            .crossfade_at(c, edge, incoming, preview)
+            .and_then(|(a, b)| self.project().crossfade_ms(a, b).map(|ms| (a, b.id, ms)));
+        let (owner, ms, curve, crosses_into) = match crossing {
+            Some((a, b, ms)) => (a, ms, a.fade_out_curve, Some(b)),
+            None if incoming => (c, c.fade_in_ms, c.fade_in_curve, None),
+            None => (c, c.fade_out_ms, c.fade_out_curve, None),
         };
         (ms > 0.).then_some(RegionFade {
             owner: owner.id,
             edge,
             frames: ms * moss_project_model::SAMPLE_RATE / 1000.,
-            cross,
+            crosses_into,
             kind: owner.fade_type,
             curve,
         })
@@ -248,7 +267,7 @@ enum Part {
     Fade {
         owner: ClipId,
         incoming: bool,
-        cross: bool,
+        crosses_into: Option<ClipId>,
     },
     Curve {
         owner: ClipId,
@@ -318,6 +337,10 @@ impl Pasted {
 }
 
 impl RegionDrag {
+    pub(super) fn sets_fade(self) -> bool {
+        matches!(self.part, Part::Fade { .. })
+    }
+
     pub fn moves_pitch(self) -> bool {
         matches!(self.part, Part::Pitch(_)) && self.now != self.pressed
     }
@@ -329,6 +352,24 @@ impl RegionDrag {
             Part::Curve { owner, .. } | Part::Fade { owner, .. } => owner,
             _ => self.id,
         }
+    }
+
+    pub(super) fn crossfade_is_current(self, w: &Workspace) -> bool {
+        let Part::Fade {
+            owner,
+            crosses_into: Some(incoming),
+            ..
+        } = self.part
+        else {
+            return true;
+        };
+        let Some(pressed) = w.project().clip(self.id) else {
+            return false;
+        };
+        let left = self.id == incoming;
+        let edge = if left { pressed.start } else { pressed.end() };
+        w.crossfade_at(pressed, edge, left, &Preview::default())
+            .is_some_and(|(a, b)| a.id == owner && b.id == incoming)
     }
 
     fn horizontal_only(self, held: &[ClipId], w: &Workspace) -> bool {
@@ -368,7 +409,10 @@ impl RegionDrag {
             Part::Left | Part::Right if self.stretch.is_some() => t!("Stretch"),
             Part::Left | Part::Right => t!("Trim"),
             Part::Loop => t!("Loop"),
-            Part::Fade { cross: true, .. } => t!("Crossfade"),
+            Part::Fade {
+                crosses_into: Some(_),
+                ..
+            } => t!("Crossfade"),
             Part::Fade { incoming: true, .. } => t!("Fade In"),
             Part::Fade { .. } => t!("Fade Out"),
         }
@@ -801,13 +845,13 @@ impl Timeline {
                 continue;
             }
             let up = distance(fade.gain(elapsed, true));
-            let down = if fade.cross {
+            let down = if fade.is_crossfade() {
                 distance(fade.gain(elapsed, false))
             } else {
                 f32::INFINITY
             };
             if up.min(down) < 8. {
-                return Some((fade.owner, incoming && !fade.cross, down < up));
+                return Some((fade.owner, incoming && !fade.is_crossfade(), down < up));
             }
         }
         None
@@ -824,11 +868,11 @@ impl Timeline {
                 .document
                 .read(cx)
                 .region_fade(c, c.start, left, &self.preview);
-            let crossing = fade.filter(|f| f.cross);
+            let crossing = fade.filter(RegionFade::is_crossfade);
             return Part::Fade {
                 owner: crossing.as_ref().map_or(c.id, |f| f.owner),
                 incoming: left && crossing.is_none(),
-                cross: crossing.is_some(),
+                crosses_into: crossing.and_then(|f| f.crosses_into),
             };
         }
         let height = self.viewport.track_height();
@@ -1353,19 +1397,21 @@ impl Timeline {
                     *value = (f32::from(*value) + dy * 2.).round().clamp(-99., 99.) as i8;
                 }
                 Part::Fade {
-                    incoming, cross, ..
+                    incoming,
+                    crosses_into,
+                    ..
                 } => {
                     let ms = |a, b| {
                         project.tempo().frames_between(a, b) * 1000.
                             / moss_project_model::SAMPLE_RATE
                     };
                     let tick = snapped.clamp(c.start, c.end());
-                    if cross {
+                    if let Some(incoming) = crosses_into {
                         let edge = c.repeats_until;
-                        let half = if drag.id == c.id {
-                            ms(snapped.min(edge), edge)
-                        } else {
+                        let half = if drag.id == incoming {
                             ms(edge, snapped.max(edge))
+                        } else {
+                            ms(snapped.min(edge), edge)
                         };
                         shown.fade_out_ms = (2. * half).min(moss_project_model::MAX_FADE_MS);
                     } else if incoming {
@@ -1565,7 +1611,7 @@ impl Timeline {
                         true => c.fade_in_ms,
                         false => c.fade_out_ms,
                     });
-                    if before != Some(length) {
+                    if before != Some(length) && drag.crossfade_is_current(w) {
                         w.edit(cx, |e| e.set_fade_length(&[anchor.id], incoming, length));
                     }
                 }

@@ -317,7 +317,8 @@ fn a_slow_helper_does_not_make_a_track_dearer() {
             _: &mut [f32],
         ) {
             let is_helper = thread::current().id() != self.0;
-            let millis = if is_helper { 20 } else { 5 };
+            // Long enough that a coarse clock or a busy system does not make 80 of the 20.
+            let millis = if is_helper { 80 } else { 20 };
             thread::sleep(Duration::from_millis(millis));
         }
     }
@@ -336,7 +337,7 @@ fn a_slow_helper_does_not_make_a_track_dearer() {
     for _ in 0..20 {
         rig.render(&mut [0.0; 2 * 480], 2);
         let tracks = &rig.renderer.tracks;
-        dear += usize::from(tracks.iter().any(|track| track.costs[0] >= 20_000_000));
+        dear += usize::from(tracks.iter().any(|track| track.costs[0] >= 80_000_000));
     }
     // The system can stop the renderer for so long, but not each time.
     assert!(dear < 5, "in {dear} of 20 blocks");

@@ -1698,15 +1698,10 @@ fn upload_loop(
         if closed.load(Ordering::Acquire) {
             break;
         }
-        if let Request::Offer { hash, .. } | Request::Put { hash, .. } = &request
-            && !project.files.wait(*hash, closed)
-        {
-            break;
-        }
         let (hash, result) = match request {
             Request::Offer { hash, total } => {
                 refused = None;
-                let reply = project.files.offer(hash, total);
+                let reply = project.files.offer(hash, total, closed);
                 upload = match reply {
                     Ok(Reply::Resume(_, offset)) => Some((hash, total, offset)),
                     _ => None,
@@ -1730,7 +1725,7 @@ fn upload_loop(
                 if upload.take() != Some((hash, total, offset)) {
                     return Err(invalid("Request the current upload offset first."));
                 }
-                let reply = project.files.put(hash, total, offset, bytes);
+                let reply = project.files.put(hash, total, offset, bytes, closed);
                 if let Ok(Reply::Resume(_, next)) = reply {
                     upload = Some((hash, total, next));
                 }
@@ -2007,8 +2002,15 @@ mod tests {
         projects.space.fail_sync = Some(folder.clone());
         let store = files::Store::open(folder, projects.stop.clone(), projects.space);
         let hash = Sha256::digest(b"x").into();
-        assert!(store.put(hash, 1, 0, b"x".to_vec()).is_err());
-        assert!(matches!(store.offer(hash, 1).unwrap(), Reply::Resume(_, 1)));
+        assert!(
+            store
+                .put(hash, 1, 0, b"x".to_vec(), &crate::tests::OPEN)
+                .is_err()
+        );
+        assert!(matches!(
+            store.offer(hash, 1, &crate::tests::OPEN).unwrap(),
+            Reply::Resume(_, 1)
+        ));
     }
 
     #[test]
@@ -2622,7 +2624,10 @@ mod tests {
             assert!(matches!(next(), Reply::Pong { t0: 77, .. }));
             let other = Sha256::digest(b"x").into();
             assert!(matches!(
-                project.files.put(other, 1, 0, b"x".to_vec()).unwrap(),
+                project
+                    .files
+                    .put(other, 1, 0, b"x".to_vec(), &crate::tests::OPEN)
+                    .unwrap(),
                 Reply::Uploaded(_)
             ));
             drop(held);
@@ -2684,6 +2689,46 @@ mod tests {
         drop(held);
         assert!(is_free, "the place is still taken");
         closed.unwrap();
+    }
+
+    /// Otherwise somebody else could take it first, and the wait for them had no end.
+    #[test]
+    fn whoever_has_waited_for_a_file_keeps_it() {
+        let (_temp, _server, _socket, project) = server_for_one();
+        let hash = [1; 32];
+        fs::write(project.folder.join(hex(&hash)), b"x").unwrap();
+        let lock = project.files.upload(hash);
+        let (requests, queue) = mpsc::sync_channel(1);
+        requests.send(Request::Offer { hash, total: 1 }).unwrap();
+        drop(requests);
+        let (wake, _rx) = mpsc::sync_channel(1);
+        let tx = Outbox {
+            messages: Messages::default(),
+            wake,
+        };
+        let closed = AtomicBool::new(false);
+        let until = Instant::now() + GREETING;
+        let wait = || {
+            assert!(Instant::now() < until);
+            thread::sleep(Duration::from_millis(1));
+        };
+        thread::scope(|scope| {
+            let held = lock.lock().unwrap();
+            // It ends in the check, with the lock.
+            let check = project.files.stop_checks();
+            scope.spawn(|| upload_loop(&project, &tx, queue, &closed, &|_| ()));
+            while Arc::strong_count(&lock) < 2 {
+                wait();
+            }
+            let others = project.files.stop_uploads();
+            drop(held);
+            while Arc::strong_count(&lock) == 2 && lock.try_lock().is_ok() {
+                wait();
+            }
+            let has_it = lock.try_lock().is_err();
+            drop((others, check));
+            assert!(has_it, "somebody else could take it");
+        });
     }
 
     #[test]

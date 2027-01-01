@@ -51,10 +51,11 @@ use moss_project_model::{
     TrackId, TrackKind, UndoScope,
 };
 
-pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview};
+pub use controls::{InterruptedRecording, LiveEvent, PreviousPass, RecordingPreview, TestedInput};
 pub use keyboards::Keyboards;
 
 use crate::playback_plan::{Overlay, plan_control};
+use crate::session::{DISK_FULL, STILL_WRITING};
 use crate::state::{Core, key_of};
 use crate::{Preferences, SAMPLE_RATE, SessionError};
 use audio_take::{AudioTake, note_of};
@@ -82,6 +83,9 @@ const RETRY_NANOS: u64 = 1_000_000_000;
 
 const KEPT: &str = "It is kept as an interrupted recording. You can try again the next time you \
                     open the project.";
+const ONLY_KEPT: &str = "The last recording could not be put into the project, so nothing more was \
+                         undone. It is kept as an interrupted recording. You can try again the \
+                         next time you open the project.";
 const NO_PLUGIN: &str = "This recording has only knob movements, and their plug-in is gone \
                          from the track or belongs to someone else. Put the plug-in back or take \
                          it over, then open the project again to recover the recording.";
@@ -118,6 +122,8 @@ pub(crate) struct Recording {
 
     monitor: input_monitoring::Monitoring,
     input: Option<AudioInput>,
+    /// How many inputs were opened until now.
+    streams: u64,
     /// A test feeds it. No microphone may take its place.
     input_is_fed: bool,
     /// Why there is none, as the user was told.
@@ -810,14 +816,28 @@ impl Recording {
 
     /// Undoes a recording that was stopped, but is not in the project yet: it gets
     /// there, and is undone then. So it can be done again. `false` if there is none.
-    pub fn undo(&mut self, core: &mut Core) -> bool {
-        // The step before it is meant now. If this one came later, that one could
-        // not be done again.
-        self.forget_undone();
+    pub fn undo(&mut self, core: &mut Core) -> Result<bool, EditError> {
+        if self.is_undone {
+            // The step before it is meant now. Redo needs the recording behind that one, so it
+            // has to be in the project first.
+            if !wait_for(&mut self.finishing.audio, LAST_SAMPLES) {
+                return Err(EditError::Impossible(STILL_WRITING));
+            }
+            let kept_before = self.interrupted.len();
+            self.complete(core);
+            if self.is_finishing() {
+                return Err(EditError::Impossible(DISK_FULL));
+            }
+            // Audio alone is not tried again. Redo could not bring it back either.
+            if self.interrupted.len() > kept_before {
+                return Err(EditError::Impossible(ONLY_KEPT));
+            }
+            return Ok(false);
+        }
         self.is_undone = self.is_finishing();
         self.update_overlay();
         self.update_previews(core);
-        self.is_undone
+        Ok(self.is_undone)
     }
 
     /// Takes the last [`undo`](Self::undo) back, as long as that has not happened.
@@ -1405,9 +1425,12 @@ impl Recording {
         std::mem::replace(&mut tested, silence)
     }
 
-    pub fn tested_buffers(&self) -> Option<u64> {
-        let buffers = self.input.as_ref().map_or(0, AudioInput::buffers);
-        self.is_testing.then_some(buffers)
+    pub fn tested_input(&self) -> Option<TestedInput> {
+        let tested = self.input.as_ref().map(|input| TestedInput {
+            stream: self.streams,
+            buffers: input.buffers(),
+        });
+        self.is_testing.then(|| tested.unwrap_or_default())
     }
 
     /// The highest level that an armed track got from its input since the last call, left
@@ -1598,6 +1621,7 @@ impl Recording {
         self.clear_levels();
         correct(&mut input, &core.preferences);
         self.input = Some(input);
+        self.streams += 1;
         self.listen_to_talk();
     }
 
@@ -1748,10 +1772,12 @@ impl Recording {
         landed.is_some()
     }
 
-    pub fn discard(&mut self, _core: &mut Core, path: &Path) -> Result<(), SessionError> {
+    pub fn discard(&mut self, core: &mut Core, path: &Path) -> Result<(), SessionError> {
         let place = self.place_of(path)?;
-        recovery::discard(path)
-            .map_err(|error| SessionError::Io("The recording could not be put away", error))?;
+        if is_here(core, path) {
+            recovery::discard(path)
+                .map_err(|error| SessionError::Io("The recording could not be put away", error))?;
+        }
         self.interrupted.remove(place);
         Ok(())
     }
@@ -1879,6 +1905,12 @@ fn check_instrument(core: &Core, track: TrackId) -> Result<(), SessionError> {
 /// A position for [`AudioTake::stop`].
 fn place_of(heard: Option<Heard>) -> Option<(f64, u32)> {
     heard.filter(|h| h.playing).map(|h| (h.tick, h.pass))
+}
+
+/// Whether this project has the file. What Save As could not copy is still in the old one, which
+/// keeps it.
+fn is_here(core: &Core, path: &Path) -> bool {
+    path.parent() == Some(unfinished_folder(core).as_path())
 }
 
 /// A project that is not on disk keeps its recordings with the files that are

@@ -33,8 +33,9 @@ def bounce(name):
 
 together("size 1440,928", "size 1440,928")
 (anna.folder / "riff.mid").write_bytes(chord())
-anna.do("key enter", "choose riff.mid", "key cmd-i", "wait-idle", "shot start.png")
+anna.do("key enter", "choose riff.mid", "key cmd-i")
 expect('"Line" Instrument')
+anna.do("wait-idle", "shot start.png")
 anna.do("click 300,872", "key enter", 'click "Instrument"', "type Synth", "key enter",
         "wait-idle", "click #effect-close", "click #midi-fx-add", "shot menu.png",
         "type Arpeggiator", "key enter", "wait-idle", "click #instrument-presets",

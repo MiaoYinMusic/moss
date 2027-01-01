@@ -148,6 +148,192 @@ fn send(engine: &mut Engine, feed: &mut crate::OfflineInput, value: f32) -> Vec<
     engine.advance(BLOCK)
 }
 
+struct DetectorProbe(rtrb::Producer<[f32; 2]>);
+
+impl AudioProcessor for DetectorProbe {
+    fn side_chain(&mut self, l: &[f32], r: &[f32]) {
+        for (&left, &right) in l.iter().zip(r) {
+            self.0.push([left, right]).unwrap();
+        }
+    }
+
+    fn process(
+        &mut self,
+        _: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        _: &mut [f32],
+        _: &mut [f32],
+    ) {
+    }
+}
+
+#[test]
+fn delayed_detectors_hear_the_full_monitored_signal() {
+    for (delay, insert) in [(97, false), (700, false), (700, true)] {
+        let source = PlanTrack {
+            key: 1,
+            output_is_off: true,
+            gain: 0.5,
+            pan: 1.,
+            clips: if insert {
+                // The delayed probe must still hear the region from before monitoring began.
+                vec![crate::PlanClip {
+                    reversed: false,
+                    start: 0,
+                    end: moss_project_model::TICKS_PER_QUARTER,
+                    samples: vec![0.125; 48000].into(),
+                    first_frame: 0,
+                    gain: 1.,
+                    fade_in: Default::default(),
+                    fade_out: Default::default(),
+                }]
+                .into()
+            } else {
+                [].into()
+            },
+            ..Default::default()
+        };
+        let detector = |key, slot| {
+            let mut track = PlanTrack {
+                key,
+                ..Default::default()
+            };
+            track.side_chains[slot] = Some(1);
+            track
+        };
+        let mut engine = Engine::offline(
+            Plan {
+                tracks: vec![source, detector(2, 1), detector(3, 2)],
+                ..Default::default()
+            },
+            RATE,
+        );
+        let (mut input, mut feed) = engine.open_offline_input(RATE, 2, Duration::ZERO);
+        engine.listen_to(&mut input);
+        let probes = [(2, 1), (3, 2)].map(|(key, slot)| {
+            let (write, read) = rtrb::RingBuffer::new(8192);
+            engine.set_processor(key, slot, Some(Box::new(DetectorProbe(write))));
+            read
+        });
+        engine.set_processor(3, 1, Some(Box::new(Effect(1., delay as u32))));
+        if insert {
+            engine.set_processor(1, 1, Some(Box::new(Effect(0.5, 0))));
+            engine.play();
+        }
+        let channels = InputChannels {
+            first: 0,
+            stereo: true,
+        };
+        let before = crate::engine::realtime::violations_on_this_thread();
+        let tone: Vec<_> = (0..256)
+            .flat_map(|i| {
+                let sample = 0.25 * (i as f32 * std::f32::consts::TAU / 32.).sin();
+                [sample, -0.5 * sample]
+            })
+            .collect();
+        for block in 0..18 {
+            if block == 4 {
+                engine.monitor(1, Some((&input, channels)), false);
+            }
+            let packet = if block == 12 { &tone[..] } else { &[0.; 512] };
+            feed.feed(packet, engine.host_time());
+            assert!(engine.advance(BLOCK).iter().all(|&sample| sample == 0.));
+        }
+        assert_eq!(engine.plugin_latency(), delay as u32);
+        let [early, late] =
+            probes.map(|mut probe| std::iter::from_fn(|| probe.pop().ok()).collect::<Vec<_>>());
+        assert_eq!(early.len(), 18 * 256);
+        assert_eq!(late.len(), early.len());
+        if insert {
+            assert!(
+                early[3 * 256..4 * 256]
+                    .iter()
+                    .all(|&frame| frame == [0.0625; 2])
+            );
+        }
+        let peak = if insert { 0.125 } else { 0.25 };
+        assert!(
+            early
+                .iter()
+                .any(|&[l, r]| (l - peak).abs() < 1e-5 && (r + peak / 2.).abs() < 1e-5)
+        );
+        assert!(late[..delay].iter().all(|&frame| frame == [0.; 2]));
+        for (i, (&late, &early)) in late[delay..].iter().zip(&early).enumerate() {
+            assert_eq!(
+                late, early,
+                "frame {i} with delay {delay} and insert {insert}"
+            );
+        }
+        assert_eq!(before, crate::engine::realtime::violations_on_this_thread());
+    }
+}
+
+#[test]
+fn ending_monitoring_plays_the_fade_only_once() {
+    const DELAY: usize = 700;
+    for move_input in [false, true] {
+        let source = PlanTrack {
+            key: 1,
+            ..Default::default()
+        };
+        let mut detector = PlanTrack {
+            key: 2,
+            ..Default::default()
+        };
+        detector.side_chains[1] = Some(1);
+        detector.side_chains[3] = Some(1);
+        let other = PlanTrack {
+            key: 3,
+            output_is_off: true,
+            ..Default::default()
+        };
+        let mut engine = Engine::offline(
+            Plan {
+                tracks: vec![source, detector, other],
+                ..Default::default()
+            },
+            RATE,
+        );
+        let (mut input, mut feed) = engine.open_offline_input(RATE, 2, Duration::ZERO);
+        engine.listen_to(&mut input);
+        let (write, mut read) = rtrb::RingBuffer::new(8192);
+        engine.set_processor(2, 1, Some(Box::new(Effect(1., 0))));
+        engine.set_processor(2, 2, Some(Box::new(Effect(1., DELAY as u32))));
+        engine.set_processor(2, 3, Some(Box::new(DetectorProbe(write))));
+        let before = crate::engine::realtime::violations_on_this_thread();
+        let selection = Some((&input, InputChannels::default()));
+        engine.monitor(1, selection, false);
+        for _ in 0..8 {
+            send(&mut engine, &mut feed, 0.25);
+        }
+        assert_eq!(engine.plugin_latency(), DELAY as u32);
+        assert_eq!(send(&mut engine, &mut feed, 0.25)[0], 0.25);
+        while read.pop().is_ok() {}
+        engine.monitor(1, None, false);
+        if move_input {
+            engine.monitor(3, selection, false);
+        }
+        let fade = send(&mut engine, &mut feed, 0.25);
+        assert!(fade[0] > 0.24);
+        assert_eq!(fade.last(), Some(&0.));
+        for _ in 0..4 {
+            assert!(
+                send(&mut engine, &mut feed, 0.25)
+                    .iter()
+                    .all(|&sample| sample == 0.)
+            );
+        }
+        let heard: Vec<_> = std::iter::from_fn(|| read.pop().ok()).collect();
+        let (fade, _) = fade.as_chunks::<2>();
+        assert_eq!(heard.len(), 5 * fade.len());
+        let (delayed_fade, after) = heard[DELAY..].split_at(fade.len());
+        assert_eq!(delayed_fade, fade);
+        assert!(after.iter().all(|&frame| frame == [0.; 2]));
+        assert_eq!(before, crate::engine::realtime::violations_on_this_thread());
+    }
+}
+
 #[test]
 fn stopped_input_goes_through_inserts_pan_and_send_without_the_songs_wait() {
     let (mut engine, input, mut feed) = studio();

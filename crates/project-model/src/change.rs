@@ -1,7 +1,11 @@
 //! One gesture of one person, as it is stored and sent.
 
+#[cfg(test)]
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+#[cfg(not(test))]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
@@ -324,8 +328,42 @@ const ORIGINAL: u8 = 1;
 const EXTENDED: u8 = 2;
 const PLUGINS: u8 = 3;
 const MIDI_TAKES: u8 = 4;
-/// An older Moss stops at a change with a greater number.
+/// A region on the main track of a Summing Stack, which an older Moss would hide.
+const STACK_REGIONS: u8 = 5;
+/// An older Moss stops at a change with a greater number. See [`newest_format`].
 pub const NEWEST_FORMAT: u8 = MIDI_TAKES;
+
+#[cfg(not(test))]
+static OFFERS_STACK_REGIONS: AtomicBool = AtomicBool::new(false);
+#[cfg(test)]
+thread_local! {
+    static OFFERS_STACK_REGIONS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Offers regions on the main track of a Summing Stack. They are hidden until every part of
+/// Moss can play, show and record them. Without this, Moss stops at them as an older one does.
+pub fn offer_stack_regions() {
+    #[cfg(not(test))]
+    OFFERS_STACK_REGIONS.store(true, Ordering::Relaxed);
+    #[cfg(test)]
+    OFFERS_STACK_REGIONS.set(true);
+}
+
+pub(crate) fn offers_stack_regions() -> bool {
+    #[cfg(not(test))]
+    let offered = OFFERS_STACK_REGIONS.load(Ordering::Relaxed);
+    #[cfg(test)]
+    let offered = OFFERS_STACK_REGIONS.get();
+    offered
+}
+
+/// The newest format of a change that this Moss reads.
+pub fn newest_format() -> u8 {
+    match offers_stack_regions() {
+        true => STACK_REGIONS,
+        false => NEWEST_FORMAT,
+    }
+}
 
 impl Value {
     pub(crate) fn needs_format_three(&self) -> bool {
@@ -502,6 +540,8 @@ impl Change {
     // must never raise or lower the version chosen by another writer. `prepare_takes` can have
     // chosen a higher one already.
     pub(crate) fn finish(&mut self, seen: u64, document: &crate::Document) {
+        use crate::{TrackKind, project::value::Birth};
+
         self.seen = seen;
         // A take of notes cannot be restored without an earlier write of NOTES.
         // Older readers must stop there, before they can edit away the other takes.
@@ -518,6 +558,16 @@ impl Change {
             self.format = self.format.max(PLUGINS);
         } else if !self.writes.iter().all(Write::fits_original) {
             self.format = self.format.max(EXTENDED);
+        }
+        let is_on_a_bus = |write: &Write| {
+            let Value::Placement(place) = &write.value else {
+                return false;
+            };
+            let birth = document.value(place.track.0, Field::BIRTH);
+            matches!(birth, Value::Birth(Birth::Track(TrackKind::Bus)))
+        };
+        if self.writes.iter().any(is_on_a_bus) {
+            self.format = STACK_REGIONS;
         }
     }
 
@@ -575,7 +625,7 @@ impl Change {
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ChangeError> {
         let (&format, bytes) = bytes.split_first().ok_or(ChangeError::Damaged)?;
-        if !matches!(format, ORIGINAL | EXTENDED | PLUGINS | MIDI_TAKES) {
+        if !(ORIGINAL..=newest_format()).contains(&format) {
             return Err(ChangeError::TooNew);
         }
         let (wire, rest) =

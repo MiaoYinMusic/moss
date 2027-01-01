@@ -207,28 +207,35 @@ impl Session {
             Ok(())
         })
     }
-    pub fn play_pad(&mut self, slot: SlotId, key: u8, down: bool) -> Result<(), SessionError> {
-        let Some(track) = self.project().slot(slot).map(|slot| slot.track) else {
-            if down {
-                return Err(SessionError::say("Choose an instrument."));
-            }
-            // Somebody else has deleted it while the button was down.
-            if self.recording.can_audition() {
-                self.play_live(LiveEvent::NoteOff { key });
-            }
-            self.audition(None);
-            return Ok(());
-        };
-        if down {
-            if self.audition(Some(track)) {
-                self.play_live(LiveEvent::NoteOn { key, velocity: 110 });
-            }
-        } else if self.audition(Some(track)) {
-            self.play_live(LiveEvent::NoteOff { key });
-            self.audition(None);
+    /// Strikes a key or a pad that is drawn in a window. It sounds until [`Self::release_pad`].
+    /// Without a velocity, because nothing says how hard it was struck, it is fairly loud.
+    pub fn play_pad(
+        &mut self,
+        slot: SlotId,
+        key: u8,
+        velocity: Option<u8>,
+    ) -> Result<(), SessionError> {
+        let track = self.project().slot(slot).map(|slot| slot.track);
+        let track = track.ok_or_else(|| SessionError::say("Choose an instrument."))?;
+        if self.audition(Some(track)) {
+            let velocity = velocity.unwrap_or(110);
+            self.play_live(LiveEvent::NoteOn { key, velocity });
         }
         Ok(())
     }
+
+    pub fn release_pad(&mut self, slot: SlotId, key: u8) {
+        let is_heard = match self.project().slot(slot).map(|slot| slot.track) {
+            Some(track) => self.audition(Some(track)),
+            // Somebody else has deleted it while the button was down.
+            None => self.recording.can_audition(),
+        };
+        if is_heard {
+            self.play_live(LiveEvent::NoteOff { key });
+        }
+        self.audition(None);
+    }
+
     /// A whole file of the project, which is not copied.
     pub fn add_zone_from_project(
         &mut self,

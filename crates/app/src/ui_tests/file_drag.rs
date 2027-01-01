@@ -1,4 +1,5 @@
 use super::*;
+use crate::project_window::MidiFileGate;
 use crate::timeline::files::{Data, Preview};
 use gpui::{ExternalPaths, FileDropEvent};
 use moss_media_files::{
@@ -143,6 +144,45 @@ fn snapped_audio_and_midi_match_the_drop_across_a_tempo_change(cx: &mut TestAppC
 #[gpui::test]
 fn unsnapped_audio_and_bar_aligned_midi_match_the_drop(cx: &mut TestAppContext) {
     compare(&mut project(cx), false);
+}
+
+#[gpui::test]
+fn the_transport_works_while_a_midi_drop_reads_the_file_again(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(3 * Q, 1);
+    let path = midi(&r, false);
+    r.enter_files(position, vec![path.clone()]);
+    r.file_plan(|p| {
+        assert_eq!(p.regions.len(), 2);
+        assert_eq!(p.regions[0].start, 4 * Q);
+        assert_eq!(p.regions[0].notes[0].key, 65);
+    });
+    let mut changed = midi_file::read(&path).unwrap();
+    changed.tracks[0].notes[0].key = 72;
+    midi_file::write(&path, &changed).unwrap();
+
+    let gate = MidiFileGate::install(r.cx);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
+    gate.assert_blocked();
+    assert!(r.timeline(|t| t.files.is_none()));
+    for playing in [true, false] {
+        r.cx.simulate_keystrokes("space");
+        assert_eq!(r.is_playing(), playing);
+        assert_eq!(r.project(|p| p.clips().len()), 0);
+    }
+    gate.release();
+    r.cx.run_until_parked();
+    r.project(|p| {
+        assert_eq!(p.clips().len(), 2);
+        let tracks = p.tracks_in_order();
+        assert_eq!(tracks.len(), 4);
+        for (track, key) in tracks[2..].iter().zip([72, 65]) {
+            let clip = p.clips_on(track.id).next().unwrap();
+            assert_eq!(clip.start, 4 * Q);
+            assert_eq!(p.notes(clip.source)[0].key, key);
+        }
+    });
 }
 
 #[gpui::test]
@@ -396,6 +436,7 @@ fn only_the_first_midi_file_needs_a_usable_tempo(cx: &mut TestAppContext) {
         assert_eq!(p.regions[2].notes[0].key, 65);
     });
     r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
     assert_eq!(r.project(|p| p.clips().len()), 4);
 }
 
@@ -438,7 +479,16 @@ fn the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio(cx: &mut Test
             .map(|r| (r.row, r.start, r.end.unwrap()))
             .collect::<Vec<_>>()
     });
+    let gate = MidiFileGate::install(r.cx);
     r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
+    gate.assert_blocked();
+    r.document.read_with(r.cx, |w, _| {
+        let jobs = w.session().jobs();
+        assert!(jobs.iter().all(|job| job.kind != JobKind::Importing));
+    });
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+    gate.release();
     r.wait_import(|p| p.clips().len() == 3);
     r.project(|p| {
         let tracks = p.tracks_in_order();
@@ -638,6 +688,7 @@ fn a_midi_file_that_would_end_too_late_leaves_the_first_tempo_to_the_next_file(
         assert_eq!(p.tempo.bpm_at((4 * Q) as f64).get(), 100.);
     });
     r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
     assert_eq!(r.project(|p| p.clips().len()), 2);
 }
 

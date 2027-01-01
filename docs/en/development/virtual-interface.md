@@ -20,7 +20,7 @@ An interface can spread its channels over several Core Audio streams, and the nu
 | `fewer-pairs` | 2 2 2 2 2 2 | 2 2 2 2 | 2 2 2 |
 | `fewer-channels` | 12 | 8 | 6 |
 
-`stereo` stores 32-bit floating point, the others 24-bit whole numbers. Each has a stereo output that throws its sound away. Input channel 1 plays 400 Hz, and each next one 50 Hz more, with a peak of 0.25. The tones depend only on the time of the device, so a gap shows as a jump in the wave.
+`stereo` stores 32-bit floating point, the others 24-bit whole numbers. Each has a stereo output that throws its sound away. Input channel 1 plays 401 Hz, and each next one 50 Hz more, with a peak of 0.25. The tones depend only on the time of the device, so a gap shows as a jump in the wave. Together they repeat only after a whole second.
 
 To add a shape, add a row to `shapes.h`. The driver, the command and the check all read it.
 

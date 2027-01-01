@@ -1,0 +1,246 @@
+//! A device that nobody hears, for the tests and the pictures of the windows. It works as in a
+//! song, and a window asks it as it asks a session.
+
+use super::*;
+use moss_audio_engine::{AudioProcessor, Transport};
+use moss_effects::Controls;
+use std::time::Instant;
+
+pub(in crate::effect_panel) const RATE: f64 = 48_000.;
+const BPM: f64 = 120.;
+
+/// The two sides of a sound at a frame of the song.
+pub(in crate::effect_panel) type Sound = dyn Fn(i64) -> [f32; 2];
+
+pub(in crate::effect_panel) struct Bench {
+    effect: Effect,
+    device: Box<dyn AudioProcessor>,
+    pub controls: Controls,
+    pub bars: Bars,
+    /// The frame of the song that comes next.
+    pub at: i64,
+    is_playing: bool,
+}
+
+impl Bench {
+    pub fn new(effect: Effect, values: &BTreeMap<u16, f64>) -> Self {
+        let values: Vec<_> = values.iter().map(|(&id, &value)| (id, value)).collect();
+        let (device, controls) = moss_effects::create(effect, RATE, &values);
+        Self {
+            effect,
+            device,
+            controls,
+            bars: Bars::default(),
+            at: 0,
+            is_playing: false,
+        }
+    }
+
+    /// The song goes on for so many frames. Gives what comes out.
+    pub fn play(&mut self, frames: usize, sound: &Sound, key: Option<&Sound>) -> Vec<[f32; 2]> {
+        self.is_playing = true;
+        self.hear(frames, sound, key)
+    }
+
+    /// The song stands, and somebody plays this.
+    pub fn stand(&mut self, frames: usize, sound: &Sound) {
+        self.is_playing = false;
+        self.hear(frames, sound, None);
+    }
+
+    fn hear(&mut self, frames: usize, sound: &Sound, key: Option<&Sound>) -> Vec<[f32; 2]> {
+        let mut out = Vec::with_capacity(frames);
+        while out.len() < frames {
+            let block = (frames - out.len()).min(480);
+            let sides = |sound: &Sound| -> (Vec<f32>, Vec<f32>) {
+                (0..block as i64).map(|n| sound(self.at + n).into()).unzip()
+            };
+            let (mut left, mut right) = sides(sound);
+            if let Some((left, right)) = key.map(sides) {
+                self.device.side_chain(&left, &right);
+            }
+            let beat = self.beat();
+            let transport = Transport {
+                playing: self.is_playing,
+                bpm: BPM,
+                position_beats: beat,
+                time_signature: (4, 4),
+                bar_start_beats: (beat / 4.).floor() * 4.,
+                bar: (beat / 4.) as i32,
+                position_samples: self.at,
+                continuous_samples: 0,
+                loop_beats: None,
+            };
+            let now = Instant::now();
+            (self.device).process(&transport, &[], now, &mut left, &mut right);
+            if self.is_playing {
+                self.at += block as i64;
+            }
+            out.extend(left.into_iter().zip(right).map(|(l, r)| [l, r]));
+        }
+        out
+    }
+
+    /// The song goes on for so many quarters, and the window of `slot` hears it, picture by picture.
+    pub fn show(
+        &mut self,
+        quarters: f64,
+        (sound, key): (&Sound, Option<&Sound>),
+        slot: u128,
+        panels: &mut Panels,
+        cx: &mut App,
+    ) {
+        let end = self.at + (quarters * 60. / BPM * RATE) as i64;
+        while self.at < end {
+            let picture = (RATE / 30.) as i64;
+            self.play(picture.min(end - self.at) as usize, sound, key);
+            self.tell(|news| panels.hear(slot, news, cx));
+        }
+    }
+
+    fn beat(&self) -> f64 {
+        self.at as f64 / RATE * BPM / 60.
+    }
+
+    /// What a window hears of it now.
+    pub fn tell<R>(&self, hear: impl FnOnce(&News) -> R) -> R {
+        let knobs = self.effect.parameters().iter();
+        let heard = knobs.map(|p| (p.id, self.controls.get(p.id))).collect();
+        hear(&News {
+            meters: self.controls.meters(),
+            song: Song {
+                beat: self.beat(),
+                bpm: BPM,
+                rate: RATE,
+                is_playing: self.is_playing,
+            },
+            ask: self,
+            ..News::quiet(&heard)
+        })
+    }
+}
+
+impl Ask for Bench {
+    fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        let mut slices = vec![EffectSlice::default(); 1023];
+        let count = self.controls.since(*seen, &mut slices);
+        slices.truncate((count - *seen) as usize);
+        *seen = count;
+        let quarters = |at: i64| at as f64 / RATE * BPM / 60.;
+        let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);
+        slices.into_iter().map(placed).collect()
+    }
+
+    fn latency(&self) -> u32 {
+        self.controls.latency()
+    }
+
+    fn bars(&self) -> &Bars {
+        &self.bars
+    }
+}
+
+/// Bars that all have this signature.
+#[cfg(test)]
+pub(in crate::effect_panel) fn bars_of(beats: u8, unit: u8) -> Bars {
+    let signature = moss_project_model::TimeSignature::new(beats, unit).expect("a signature");
+    let mut editor = moss_project_model::Editor::in_memory(moss_project_model::Person {
+        id: moss_project_model::PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let set = editor.set_signature(0, Some(signature));
+    set.expect("a new song takes a signature");
+    editor.project().bars().clone()
+}
+
+/// A hit that begins at this level and falls by so many dB in a second.
+fn fall(since: f64, level: f64, speed: f64) -> f64 {
+    10_f64.powf((level - speed * since) / 20.)
+}
+
+/// How many seconds ago the last of these hits was, each with its beat in two bars and its level.
+fn last(hits: &[(f64, f64)], beat: f64) -> (f64, f64) {
+    let ago = |&(at, level): &(f64, f64)| ((beat - at).rem_euclid(8.) * 60. / BPM, level);
+    let all = hits.iter().map(ago);
+    all.min_by(|a, b| a.0.total_cmp(&b.0)).expect("a hit")
+}
+
+fn noise(n: i64, side: i64) -> f64 {
+    let mixed = (n * 2 + side).wrapping_mul(0x5851_f42d_4c95_7f2d);
+    let mixed = (mixed ^ (mixed >> 29)).wrapping_mul(0x2545_f491_4f6c_dd1d);
+    (mixed >> 32) as f64 / f64::from(i32::MAX)
+}
+
+fn beat_of(frame: i64) -> f64 {
+    (frame as f64 / RATE * BPM / 60.).rem_euclid(8.)
+}
+
+/// The kick of [`drums`].
+pub(in crate::effect_panel) fn kick(frame: i64) -> [f32; 2] {
+    const HITS: [(f64, f64); 7] = [
+        (0., -7.),
+        (1.5, -11.),
+        (2.5, -8.),
+        (4., -7.),
+        (5.5, -10.),
+        (6.5, -8.),
+        (7.25, -13.),
+    ];
+    let (since, level) = last(&HITS, beat_of(frame));
+    // From 190 down to 55 Hz.
+    let turns = 55. * since + 135. * 0.03 * (1. - (-since / 0.03).exp());
+    let phase = std::f64::consts::TAU * turns;
+    let gain = fall(since, level, 105.);
+    // The sides are a quarter of a wave apart, so their peak falls without a ripple.
+    [phase.sin(), phase.cos()].map(|x| (x * gain) as f32)
+}
+
+/// Two bars of drums at 120 BPM, again and again.
+pub(in crate::effect_panel) fn drums(frame: i64) -> [f32; 2] {
+    let beat = beat_of(frame);
+    let snare = last(&[(1., -8.), (3., -6.5), (5., -8.), (7., -5.5)], beat);
+    let snare = fall(snare.0, snare.1, 88.);
+    let since = beat.rem_euclid(0.5) * 60. / BPM;
+    let is_off_beat = beat.rem_euclid(1.) >= 0.5;
+    let hat = fall(since, if is_off_beat { -21. } else { -25. }, 190.);
+    let room = 10_f64.powf(-50. / 20.);
+    let kick = kick(frame);
+    std::array::from_fn(|side| {
+        let hiss = noise(frame, side as i64);
+        let bright = hiss - noise(frame - 1, side as i64);
+        let sound = (snare.max(room)) * hiss + 0.5 * hat * bright;
+        (f64::from(kick[side]) + sound).clamp(-1., 1.) as f32
+    })
+}
+
+/// Two bars of a singer who comes near and goes away again.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel) fn voice(frame: i64) -> [f32; 2] {
+    const WORDS: [(f64, f64, f64, f64); 9] = [
+        (0., 0.45, -20., 220.),
+        (0.5, 0.45, -14., 247.),
+        (1., 1.3, -8., 294.),
+        (2.5, 0.4, -17., 247.),
+        (3., 0.8, -12., 220.),
+        (4., 0.45, -23., 196.),
+        (4.5, 0.45, -15., 220.),
+        (5., 1.6, -6., 330.),
+        (7., 0.8, -16., 294.),
+    ];
+    let beat = beat_of(frame);
+    let breath = noise(frame, 0) * 10_f64.powf(-54. / 20.);
+    let word = |&(at, length, level, hertz): &(f64, f64, f64, f64)| {
+        let since = beat - at;
+        if !(0. ..length + 0.3).contains(&since) {
+            return [0.; 2];
+        }
+        let swell = (since / 0.12).min(1.) * (1. - (since - length).max(0.) / 0.3);
+        let gain = 10_f64.powf(level / 20.) * swell * (1. - 0.25 * (since * 9.).sin().abs());
+        let turn = std::f64::consts::TAU * hertz * frame as f64 / RATE;
+        [turn.sin(), turn.cos()].map(|x| x * gain)
+    };
+    let words = WORDS.iter().map(word);
+    let all = words.fold([breath; 2], |sum, x| [sum[0] + x[0], sum[1] + x[1]]);
+    all.map(|x| x as f32)
+}

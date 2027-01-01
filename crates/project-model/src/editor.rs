@@ -371,6 +371,13 @@ pub enum EditError {
     PitchRoom(i64, i64),
     SliceLimit(usize),
     LowerFader(String),
+    /// The track also plays regions from a main track, and its MIDI effects must stay on.
+    MidiFromAbove {
+        track: String,
+        stack: String,
+    },
+    /// Nobody could take the regions from this main track.
+    NoStackPlayer(String),
     /// Recordings of one performance that could not stay together.
     NotTogether {
         clips: [ClipId; 2],
@@ -430,6 +437,15 @@ impl fmt::Display for EditError {
             Self::LowerFader(name) => write!(
                 f,
                 "lower the volume of ‘{name}’ before flattening to stay below +6 dB"
+            ),
+            Self::MidiFromAbove { track, stack } => write!(
+                f,
+                "“{track}” also plays regions of “{stack}”, and this would switch its MIDI \
+                 effects off for them. Drag them down first."
+            ),
+            Self::NoStackPlayer(name) => write!(
+                f,
+                "No instrument in “{name}” plays its regions. Delete them, or add an instrument first."
             ),
             Self::NotTogether {
                 names: [a, b], why, ..
@@ -1494,6 +1510,12 @@ impl Editor {
             value,
             origin,
         });
+    }
+
+    /// Whether the edit that is being made has written something of this object.
+    pub(crate) fn has_just_written(&self, object: ObjectId) -> bool {
+        let writes = self.draft.iter().flat_map(|draft| &draft.change.writes);
+        writes.into_iter().any(|write| write.object == object)
     }
 
     pub(crate) fn label_of_draft(&self) -> &str {

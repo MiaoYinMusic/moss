@@ -822,6 +822,7 @@ impl PluginMenu {
             is_marked,
             size,
             line,
+            None,
             toggle,
         ))
     }

@@ -137,12 +137,14 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 普通断线后任务继续，获准的同名智能体可替同一人查询或取消。在设置里断开客户端会取消这个名字的任务，关闭项目或关掉智能体开关会取消所有智能体的任务。排队时返回 `queued:true`，失败时工具报错。编号不认识时只列出自己进行中的任务号。
 
+在复制时取消保存模板，原来的模板会保留。一旦 Moss 开始把新文件夹移到它的位置，任务就会报告保存的结果。
+
 ## 权限边界
 
 - 智能体和人走同一个编辑入口，遵守同样的插件归属规则。
 - 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开通话里的麦克风、发邀请或把音频导出到任意目录。
 - 智能体只在打开的项目里工作，不能打开别的项目，也不能从模板开始新项目。`save_template` 只写进存放模板的文件夹，给的是名字，不是路径。
-- 智能体不能开始录音、删除电脑上的文件，或改设置窗口里的选项（键盘移调除外）。`arm_tracks`、`monitor_tracks`、`set_track_inputs` 和 `transport` 的 `set_punch_range`、`overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。`edit_preset` 可以把 [Wave Synth](editing.md#wave-synth)（目前还不提供）的一个预置文件移到废纸篓。
+- 智能体不能开始录音、删除电脑上的文件，或改设置窗口里的选项（键盘移调除外）。`arm_tracks`、`monitor_tracks`、`set_track_inputs` 和 `transport` 的 `set_punch_range`、`overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。`edit_preset` 可以把任何自带设备的一个[预置文件](editing.md#预置)移到废纸篓。
 
 只导入用户明确指定的文件，共享项目会把文件传给搭档。
 

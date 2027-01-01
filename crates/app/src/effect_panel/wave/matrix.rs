@@ -30,7 +30,7 @@ const WIDTH: f32 = 150.;
 const DEEP: usize = 22;
 
 /// A source and a target.
-type Pair = (usize, usize);
+pub(in crate::effect_panel) type Pair = (usize, usize);
 
 /// What a line has, from left to right.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd)]
@@ -92,7 +92,7 @@ impl Matrix {
 
 /// Something that a menu chooses. Without a pair, it is for the new one.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Cell {
+pub(in crate::effect_panel) enum Cell {
     Source(Option<Pair>),
     Target(Option<Pair>),
     Via(Pair),
@@ -548,7 +548,7 @@ impl Panel {
                 w.paint_quad(gpui::fill(middle, theme::text()));
                 let ends = [Some(to), m.both.then_some(from)];
                 for end in ends.into_iter().flatten() {
-                    super::stage::dot(w, at(end), 4., color);
+                    dot(w, at(end), 4., color);
                 }
             },
         );
@@ -562,9 +562,10 @@ impl Panel {
             .inset_0()
             .rounded(px(5.))
             .border_1()
-            .border_color(match is_marked {
-                true => theme::accent(),
-                false => gpui::transparent_black(),
+            .border_color(match (params.hand(id), is_marked) {
+                (Some(_), _) => theme::other_hand(),
+                (None, true) => theme::accent(),
+                (None, false) => gpui::transparent_black(),
             })
             .id(gpui::SharedString::from(id_text.clone()))
             .debug_selector(move || selector.clone())
@@ -575,6 +576,9 @@ impl Panel {
             .aria_numeric_value(m.amount)
             .aria_min_numeric_value(-100.)
             .aria_max_numeric_value(100.)
+            .when_some(params.description(&[id]), |handle, description| {
+                handle.aria_description(description)
+            })
             .cursor(CursorStyle::ResizeLeftRight)
             // The wheel is for the list.
             .on_any_mouse_down(cx.listener(move |p, e: &MouseDownEvent, w, cx| {
@@ -598,6 +602,11 @@ impl Panel {
                     .flex()
                     .items_center()
                     .child(number),
+            )
+            .children(
+                params
+                    .hand_tag(id)
+                    .map(|tag| tag.absolute().top(px(-6.)).left(px(0.))),
             )
             .children(params.mark(id))
     }

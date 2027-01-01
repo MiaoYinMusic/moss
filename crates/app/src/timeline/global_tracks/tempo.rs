@@ -509,7 +509,7 @@ impl Timeline {
     pub fn release_tempo(&mut self, drag: TempoDrag, cx: &mut Context<Self>) {
         match drag.kind {
             Kind::Points { grabbed, along } if !drag.has_moved => {
-                if !widgets::adds_to_selection(drag.modifiers) && along.is_none() {
+                if !self.ctrl.adds_to_selection(drag.modifiers) && along.is_none() {
                     self.select_tempo([grabbed], cx);
                 }
             }

@@ -1,5 +1,5 @@
 //! A virtual audio interface for tests: an AudioServerPlugIn whose devices have the shapes of
-//! shapes.h. Each input channel carries a sine of its own, 400 Hz and 50 Hz more per channel.
+//! shapes.h. Each input channel carries a sine of its own, 401 Hz and 50 Hz more per channel.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <dispatch/dispatch.h>
@@ -1178,19 +1178,18 @@ static OSStatus STDMETHODCALLTYPE io_boundary(AudioServerPlugInDriverRef driver,
 static void fill_input(unsigned char *bytes, UInt32 frames, Stream stream_info,
                        Float64 sample_time, UInt32 rate, bool int24)
 {
-    // All tones repeat after this many frames, even across gaps in IO.
-    UInt32 period = rate / frequency_step;
+    // All tones together repeat after one second, even across gaps in IO.
     Float64 whole = floor(sample_time);
     Float64 fraction = sample_time - whole;
-    SInt32 phase = (SInt32)fmod(whole, period);
+    SInt32 phase = (SInt32)fmod(whole, rate);
     if (phase < 0) {
-        phase += (SInt32)period;
+        phase += (SInt32)rate;
     }
     const Float64 radians_per_frame_hz = 6.2831853071795864769 / rate;
     for (UInt32 frame = 0; frame < frames; ++frame) {
         Float64 angle_per_hz = (phase + fraction) * radians_per_frame_hz;
         for (UInt32 channel = 0; channel < stream_info.channels; ++channel) {
-            UInt32 frequency = 400 + frequency_step * (stream_info.first_channel - 1 + channel);
+            UInt32 frequency = 401 + frequency_step * (stream_info.first_channel - 1 + channel);
             Float64 sample = 0.25 * sin(angle_per_hz * frequency);
             if (int24) {
                 UInt32 bits = (UInt32)(SInt32)(sample * 8388608.0);
@@ -1203,7 +1202,7 @@ static void fill_input(unsigned char *bytes, UInt32 frames, Stream stream_info,
                 bytes += sizeof(value);
             }
         }
-        if (++phase == (SInt32)period) {
+        if (++phase == (SInt32)rate) {
             phase = 0;
         }
     }

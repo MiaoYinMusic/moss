@@ -61,6 +61,8 @@ const ASK_IN_SET_STATE: u8 = b'a';
 const ASKING: f64 = 4.0;
 /// Never gets done with what it does in the background.
 const WORK_IN_SET_STATE: u8 = b'w';
+/// With this one, a knob that comes without a block waits like [`WAIT_FOR_RELEASE`].
+const WAIT_WITHOUT_BLOCK: u8 = b'i';
 /// How long [`LOADS_LATER`] loads sounds in the background, after its start and after
 /// each new setting. It is silent meanwhile, and a new setting kills it.
 const LOADING: Duration = Duration::from_millis(400);
@@ -130,6 +132,19 @@ fn log(line: &str) {
     {
         // In one piece, because other plugin processes write to it too.
         let _ = file.write_all(format!("{} {line}\n", process::id()).as_bytes());
+    }
+}
+
+/// Waits as long as the test keeps a file for this process.
+fn wait_for_release() {
+    let mut path = std::path::PathBuf::from(env::var_os("MOSS_TEST_LOG").unwrap());
+    path.set_extension(process::id().to_string());
+    let start = Instant::now();
+    while path.exists() {
+        if start.elapsed() > Duration::from_secs(30) {
+            die();
+        }
+        thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -444,18 +459,7 @@ impl IAudioProcessorTrait for Plugin {
                             DIE_IN_PROCESS => die(),
                             HANG_IN_PROCESS => hang(),
                             REFUSE_IN_PROCESS => return kResultFalse,
-                            WAIT_FOR_RELEASE => {
-                                let mut path =
-                                    std::path::PathBuf::from(env::var_os("MOSS_TEST_LOG").unwrap());
-                                path.set_extension(process::id().to_string());
-                                let start = Instant::now();
-                                while path.exists() {
-                                    if start.elapsed() > Duration::from_secs(30) {
-                                        die();
-                                    }
-                                    thread::sleep(Duration::from_millis(2));
-                                }
-                            }
+                            WAIT_FOR_RELEASE => wait_for_release(),
                             STALL_IN_PROCESS => {
                                 log("stalls");
                                 thread::sleep(STALL);
@@ -472,6 +476,11 @@ impl IAudioProcessorTrait for Plugin {
                     if let Some(queue) = ComRef::from_raw(changes.getParameterData(i))
                         && queue.getParameterId() == 1001
                     {
+                        if data.numSamples == 0
+                            && self.setting.load(Relaxed) == WAIT_WITHOUT_BLOCK.into()
+                        {
+                            wait_for_release();
+                        }
                         let mut value = 0.0;
                         let mut offset = 0;
                         queue.getPoint(queue.getPointCount() - 1, &mut offset, &mut value);

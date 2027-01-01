@@ -47,7 +47,7 @@ use crate::timeline::ruler::{Locators, RangeDrag, SignatureDrag, Strip};
 use crate::timeline::takes::{Swipe, Takes};
 use crate::timeline::track_header::HeaderDrag;
 use crate::timeline::viewport::{Extent, FormerViews, TRACK_HEIGHT, Viewport, ZoomLevels};
-use crate::widgets;
+use crate::widgets::{self, CtrlOfPress};
 
 pub const HEADER_WIDTH: f32 = 250.0;
 pub const RULER_HEIGHT: f32 = 38.0;
@@ -88,6 +88,8 @@ pub struct Timeline {
     /// Since the last copy, in this order.
     pub pasted: Vec<Pasted>,
     pub before_drag: Selection,
+    /// Of the last press.
+    ctrl: CtrlOfPress,
     /// The regions that were selected when the button went down on one of them. These move,
     /// whatever is selected meanwhile.
     held: Vec<ClipId>,
@@ -291,6 +293,7 @@ impl Timeline {
             clipboard: Clipboard::default(),
             pasted: Vec::new(),
             before_drag: Selection::default(),
+            ctrl: CtrlOfPress::default(),
             held: Vec::new(),
             moving_tracks: Vec::new(),
             focus: cx.focus_handle(),
@@ -390,7 +393,9 @@ impl Timeline {
         let is_gone = |gesture: &mut Gesture| match gesture {
             Gesture::Gain(drag) => project.clip(drag.id).is_none(),
             Gesture::Region(drag) => {
-                project.clip(drag.id).is_none() || project.clip(drag.target()).is_none()
+                project.clip(drag.id).is_none()
+                    || project.clip(drag.target()).is_none()
+                    || !drag.crossfade_is_current(document)
             }
             Gesture::Header(drag) => !drag.ordering() && project.track(drag.track).is_none(),
             // A recording keeps the range that it began with, so the ruler shows that one.
@@ -784,6 +789,24 @@ impl Timeline {
         } else if position.x < self.areas.lanes.left() && !self.press_global_header(position, cx) {
             self.press_tools(position, window, cx);
         }
+        self.ctrl = match &self.gesture {
+            // In the ruler it means nothing else.
+            Some(Gesture::Playhead { .. } | Gesture::Range(_)) => CtrlOfPress::default(),
+            // As on the Mac, it has asked for these together with Shift.
+            Some(Gesture::Region(drag)) if event.modifiers.shift && drag.sets_fade() => {
+                CtrlOfPress::default()
+            }
+            Some(Gesture::Curve(drag)) if event.modifiers.shift && drag.bends_line() => {
+                CtrlOfPress::default()
+            }
+            _ => CtrlOfPress::new(event.modifiers),
+        };
+        cx.notify();
+    }
+
+    /// Also while the pointer stands still.
+    pub fn keys_changed(&mut self, modifiers: Modifiers, cx: &mut Context<Self>) {
+        self.ctrl.leave_out(modifiers);
         cx.notify();
     }
 
@@ -970,6 +993,10 @@ impl Timeline {
                 cx.notify();
             }
             return;
+        };
+        let event = &MouseMoveEvent {
+            modifiers: self.ctrl.leave_out(event.modifiers),
+            ..event.clone()
         };
         let gesture = match gesture {
             Gesture::Gain(drag) => Gesture::Gain(self.move_gain(drag, event, cx)),

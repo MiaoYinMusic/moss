@@ -36,7 +36,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::change::{MixEdit, NEWEST_FORMAT};
+use crate::change::{MixEdit, newest_format};
 use crate::edit::slots::FIRST_STATE;
 use crate::editor::NOT_SAVED;
 use crate::history::Step;
@@ -445,7 +445,7 @@ impl Alternatives {
         self.read_list(&change);
         let packed = change.packed();
         let made_in = packed.map_or(ChangeId::MAIN, |(made_in, _)| made_in);
-        if packed.is_some_and(|(_, bytes)| bytes.first() > Some(&NEWEST_FORMAT)) {
+        if packed.is_some_and(|(_, bytes)| bytes.first() > Some(&newest_format())) {
             self.too_new.push(change.id);
         }
         if self.belongs(&change, made_in, self.open) {

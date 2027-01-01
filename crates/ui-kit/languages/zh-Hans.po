@@ -604,6 +604,9 @@ msgstr "自动输入监听已打开"
 msgid "Auto Release"
 msgstr "自动释音"
 
+msgid "Automated"
+msgstr "已设自动化"
+
 msgid "Automatic"
 msgstr "自动"
 
@@ -1204,11 +1207,17 @@ msgstr "更改版本"
 msgid "Change Volume"
 msgstr "更改音量"
 
+msgid "Change a preset of your own to use Save."
+msgstr "调整自己的预置后即可保存。"
+
 msgid "Change the first key signature instead of deleting it."
 msgstr "第一个调号不能删除，请直接更改它。"
 
 msgid "Change the key at the playhead"
 msgstr "更改播放头处的调"
+
+msgid "Change the sound of a loaded preset to use Revert."
+msgstr "载入预置并调整音色后即可复原。"
 
 msgctxt "label"
 msgid "Change {controller}"
@@ -1338,6 +1347,9 @@ msgstr "选取服务器…"
 msgid "Choose Share again when you reopen this project."
 msgstr "重新打开这个项目后，请再次选取“共享”。"
 
+msgid "Choose Sound…"
+msgstr "选取声音…"
+
 msgid "Choose Together. Others in Main join automatically unless they’re playing or recording."
 msgstr "选“一起”，主版本里的其他人会自动加入，正在播放或录音的人除外。"
 
@@ -1361,6 +1373,9 @@ msgstr "请选取要上传的文件。"
 
 msgid "Choose a group"
 msgstr "选取组"
+
+msgid "Choose a preset of this device."
+msgstr "请选择这个设备的预置。"
 
 msgid "Choose a project folder ending in .moss."
 msgstr "请选取以 .moss 结尾的项目文件夹。"
@@ -1518,6 +1533,12 @@ msgstr "点按插件旁的星标，把它添加到这里。"
 msgid "Click the star of a preset to add it here."
 msgstr "点按预置旁的星标，把它添加到这里。"
 
+msgid "Click to end"
+msgstr "点按以结束"
+
+msgid "Click to measure from now on"
+msgstr "点按以从现在起重新测量"
+
 msgid "Click waveform to split"
 msgstr "点按波形来拆分"
 
@@ -1578,6 +1599,9 @@ msgstr "即将推出"
 
 msgid "Comp Takes"
 msgstr "合成分段"
+
+msgid "Compressor"
+msgstr "Compressor"
 
 msgctxt "search"
 msgid "Compressor"
@@ -1704,6 +1728,9 @@ msgstr "拷贝标记"
 
 msgid "Copy Notes"
 msgstr "拷贝音符"
+
+msgid "Copy Pad"
+msgstr "拷贝鼓垫"
 
 msgid "Copy Region"
 msgstr "拷贝片段"
@@ -1908,6 +1935,9 @@ msgstr "循环模式"
 
 msgid "Cycle Range"
 msgstr "循环范围"
+
+msgid "Cymbals"
+msgstr "镲片"
 
 msgid "Cymbals with less of the drums"
 msgstr "突出镲片，减少鼓声"
@@ -2342,6 +2372,9 @@ msgctxt "preset"
 msgid "Dry Pocket"
 msgstr "干爽律动"
 
+msgid "Dry comes from the track"
+msgstr "干声来自轨道"
+
 msgid "Dual"
 msgstr "双时间"
 
@@ -2590,8 +2623,17 @@ msgstr "所有人"
 msgid "Everyone can now edit this track’s notes and instrument settings."
 msgstr "现在所有人都能编辑这个轨道的音符和乐器设置。"
 
+msgid "Everyone hears Delta"
+msgstr "所有人都听到差值"
+
+msgid "Everyone hears the detector"
+msgstr "所有人都听到检测信号"
+
 msgid "Everyone who has joined the server can open this project."
 msgstr "加入了服务器的人都能打开这个项目。"
+
+msgid "Example"
+msgstr "示例"
 
 msgid "Exit"
 msgstr "退出"
@@ -2793,6 +2835,9 @@ msgstr "微调"
 msgid "Fine Tune Audio"
 msgstr "微调音频的音高"
 
+msgid "Finish choosing the preset first."
+msgstr "请先选定预置。"
+
 msgid "Firm hold on a picked or slapped bass"
 msgstr "稳稳抓住拨片或拍弦贝斯"
 
@@ -2992,6 +3037,9 @@ msgctxt "preset"
 msgid "Gentle Top"
 msgstr "柔和上限"
 
+msgid "Getting the last settings of the plug-ins…"
+msgstr "正在获取插件的最后设置…"
+
 msgid "GitHub could not find the latest Moss release. Check https://github.com/{repository}/releases."
 msgstr "GitHub 找不到最新的 Moss 版本。请查看 https://github.com/{repository}/releases。"
 
@@ -3169,6 +3217,9 @@ msgctxt "preset"
 msgid "Hat Doubles"
 msgstr "踏钹加倍"
 
+msgid "Hats"
+msgstr "踏钹"
+
 msgid "Hats and percussion, from side to side"
 msgstr "踏钹和打击乐，左右来回"
 
@@ -3184,6 +3235,9 @@ msgstr "收听通话"
 
 msgid "Hear {who}"
 msgstr "听 {who} 说话"
+
+msgid "Held"
+msgstr "已保持"
 
 msgctxt "preset"
 msgid "Held Pulse"
@@ -3213,6 +3267,9 @@ msgstr "最高"
 
 msgid "High Cut"
 msgstr "高音截频"
+
+msgid "High Decay"
+msgstr "高频衰减"
 
 msgid "High Frequency"
 msgstr "高频频率"
@@ -3364,10 +3421,6 @@ msgstr "由 {who} 导入 · {date}"
 msgid "Importing {job}"
 msgstr "正在导入 {job}"
 
-msgctxt "meter"
-msgid "In"
-msgstr "输入"
-
 msgid "In Curve"
 msgstr "渐强曲线"
 
@@ -3416,9 +3469,6 @@ msgstr "不兼容"
 
 msgid "Input"
 msgstr "输入"
-
-msgid "Input (dB)"
-msgstr "输入（dB）"
 
 msgid "Input Device"
 msgstr "输入设备"
@@ -3710,6 +3760,10 @@ msgctxt "category"
 msgid "Keys"
 msgstr "键盘"
 
+msgctxt "range"
+msgid "Keys"
+msgstr "琴键"
+
 msgid "Keys that move little from chord to chord"
 msgstr "和弦之间移动很小的键盘"
 
@@ -3738,14 +3792,23 @@ msgstr "底鼓冲击"
 msgid "Kick drum without the rest of the kit"
 msgstr "没有其他鼓的底鼓"
 
+msgid "Kicks"
+msgstr "底鼓"
+
 msgid "Kind"
 msgstr "类型"
+
+msgid "Kit"
+msgstr "套鼓"
 
 msgid "Kit Drive"
 msgstr "套鼓驱动"
 
 msgid "Kit Level"
 msgstr "套鼓电平"
+
+msgid "Kits"
+msgstr "套鼓"
 
 msgid "Kits that sound programmed. They play a little later"
 msgstr "听起来像编程的鼓组。会稍晚一点"
@@ -3782,6 +3845,9 @@ msgstr "灯雨"
 msgid "Larger sizes need a larger screen."
 msgstr "更大的界面需要更大的屏幕。"
 
+msgid "Last Played"
+msgstr "上次演奏"
+
 msgid "Last Touched: {name}"
 msgstr "上次触碰：{name}"
 
@@ -3800,6 +3866,9 @@ msgstr "稍后"
 
 msgid "Layer Fade"
 msgstr "力度层渐变"
+
+msgid "Layers"
+msgstr "层次"
 
 msgctxt "category"
 msgid "Lead"
@@ -3946,6 +4015,9 @@ msgstr "自己单独听"
 
 msgid "Listen on your own. The others keep playing together."
 msgstr "自己单独听。其他人继续一起播放。"
+
+msgid "Listening {n} / {all} s"
+msgstr "正在聆听 {n} / {all} s"
 
 msgctxt "preset"
 msgid "Living Hi-Hat"
@@ -4290,6 +4362,9 @@ msgstr "请让它们一致"
 
 msgid "Matrix"
 msgstr "矩阵"
+
+msgid "Max"
+msgstr "最大"
 
 msgid "Maximum"
 msgstr "最大"
@@ -5156,6 +5231,9 @@ msgstr "新建段落"
 msgid "New Section at the End"
 msgstr "在末尾新建段落"
 
+msgid "New Seed"
+msgstr "新种子"
+
 msgid "New Software Instrument Track"
 msgstr "新建软件乐器轨道"
 
@@ -5195,6 +5273,9 @@ msgstr "调内九和弦"
 
 msgid "No Input Device"
 msgstr "没有输入设备"
+
+msgid "No Input Yet"
+msgstr "尚无输入"
 
 msgid "No Output"
 msgstr "没有输出"
@@ -5249,6 +5330,9 @@ msgstr "还没有更改。"
 msgid "No connection could be made because the target machine actively refused it. (os error {n})"
 msgstr "连接被拒绝（错误 {n}）"
 
+msgid "No effect while the sound is held"
+msgstr "保持声音时不生效"
+
 msgid "No favorites."
 msgstr "没有个人收藏。"
 
@@ -5263,6 +5347,9 @@ msgstr "还没有找到瞬变"
 
 msgid "No input device is connected. Choose one in the settings."
 msgstr "没有连接输入设备。请在设置中选取一个。"
+
+msgid "No instrument in “{name}” plays its regions. Delete them, or add an instrument first."
+msgstr "“{name}”中没有乐器播放主轨道上的片段。请删除这些片段，或先添加一个乐器。"
 
 msgid "No instrument. Add one to hear the notes."
 msgstr "没有乐器。要听到音符，请添加一个乐器。"
@@ -5373,6 +5460,9 @@ msgstr "已将片段增益正常化。"
 
 msgid "Not Now"
 msgstr "以后"
+
+msgid "Not Used by This Sound"
+msgstr "此声音未使用"
 
 msgid "Not all files of the others can arrive any more. Save it again to go without them."
 msgstr "其他人有些文件已经传不过来了。再保存一次，就会略过缺少的文件。"
@@ -5738,6 +5828,9 @@ msgstr "可选"
 msgid "Opto"
 msgstr "光学"
 
+msgid "Opto bends over at least {db} dB"
+msgstr "光学的拐点至少为 {db} dB"
+
 msgid "Orange"
 msgstr "橙色"
 
@@ -5877,6 +5970,9 @@ msgctxt "preset"
 msgid "Pad Cloud"
 msgstr "铺底云"
 
+msgid "Pads"
+msgstr "鼓垫"
+
 msgid "Pads and guitars. Choose the voice as Side Chain"
 msgstr "铺底和吉他。请选取人声作为侧链"
 
@@ -5925,6 +6021,9 @@ msgstr "参数 {n}"
 msgid "Parts"
 msgstr "份数"
 
+msgid "Pass Through"
+msgstr "原音通过"
+
 msgid "Paste"
 msgstr "粘贴"
 
@@ -5939,6 +6038,9 @@ msgstr "粘贴和弦"
 
 msgid "Paste Notes"
 msgstr "粘贴音符"
+
+msgid "Paste Pad"
+msgstr "粘贴鼓垫"
 
 msgid "Paste Pitch Notes"
 msgstr "粘贴 Flex Pitch 音符"
@@ -5995,6 +6097,9 @@ msgstr "每个轨道一个"
 
 msgid "Per Track Equally"
 msgstr "按轨道统一"
+
+msgid "Percussion"
+msgstr "打击乐"
 
 msgctxt "preset"
 msgid "Percussion"
@@ -6259,6 +6364,9 @@ msgstr "准备 MIDI 分段"
 
 msgid "Presets"
 msgstr "预置"
+
+msgid "Presets set the knobs. Your samples stay."
+msgstr "预置只调整旋钮，采样保持不变。"
 
 msgid "Press {key} to play for both of you."
 msgstr "按 {key} 让你们两人一起播放。"
@@ -6775,6 +6883,9 @@ msgstr "请还原其中一个的 Flex 编辑"
 msgid "Reset Keyboard Transpose"
 msgstr "还原键盘移调"
 
+msgid "Reset Pad"
+msgstr "还原鼓垫"
+
 msgid "Reset Pitch"
 msgstr "还原音高"
 
@@ -6798,6 +6909,9 @@ msgstr "分辨率"
 
 msgid "Resonance"
 msgstr "共振"
+
+msgid "Response"
+msgstr "响应"
 
 msgid "Rest"
 msgstr "休止"
@@ -6843,11 +6957,17 @@ msgctxt "search"
 msgid "Reverb"
 msgstr "混响"
 
+msgid "Reverb Level"
+msgstr "混响电平"
+
 msgid "Reverse"
 msgstr "倒转"
 
 msgid "Reverse Region"
 msgstr "倒转片段"
+
+msgid "Revert"
+msgstr "复原"
 
 msgid "Rewind"
 msgstr "倒回"
@@ -6888,6 +7008,9 @@ msgstr "右侧到两边"
 msgid "Rim"
 msgstr "鼓边"
 
+msgid "Rim & Clap"
+msgstr "鼓边与拍手"
+
 msgctxt "drawing"
 msgid "Rise"
 msgstr "上升"
@@ -6908,6 +7031,9 @@ msgstr "滚动的贝斯"
 
 msgid "Room"
 msgstr "房间"
+
+msgid "Room & Vary"
+msgstr "房间与变化"
 
 msgid "Room Decay"
 msgstr "房间衰减"
@@ -6993,6 +7119,9 @@ msgstr "仍要保存为新项目吗？"
 
 msgid "Save As…"
 msgstr "保存为…"
+
+msgid "Save As… keeps a copy."
+msgstr "“保存为…”会保留一份副本。"
 
 msgid "Save Preset"
 msgstr "保存预置"
@@ -7630,6 +7759,9 @@ msgstr "小军鼓：一击变三击"
 msgid "Snare, two strokes for one"
 msgstr "小军鼓：一击变两击"
 
+msgid "Snares"
+msgstr "小军鼓"
+
 msgid "Snares on keys 38 to 40. The clap on 39 of Drums rolls, too"
 msgstr "38 到 40 号键的小军鼓。Drums 在 39 上的拍手也会滚奏"
 
@@ -7737,6 +7869,9 @@ msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{
 msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Check that the disk is connected and has free space. The others get it after your next edit."
 msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能存储：{error}。请检查磁盘是否已连接、是否有可用空间。你下次编辑之后，其他人就会收到。"
 
+msgid "Somebody else is in there"
+msgstr "有其他人在里面"
+
 msgid "Somebody has changed these samples meanwhile. Try again."
 msgstr "期间有人更改了这些采样。请再试一次。"
 
@@ -7784,6 +7919,9 @@ msgctxt "synth"
 msgid "Sound"
 msgstr "音色"
 
+msgid "Sounds"
+msgstr "声音"
+
 msgid "Source"
 msgstr "来源"
 
@@ -7792,9 +7930,6 @@ msgstr "来源"
 
 msgid "Sources edited during the bounce were left in place."
 msgstr "并轨期间编辑过的来源保留在原处。"
-
-msgid "Space"
-msgstr "空间"
 
 msgctxt "key"
 msgid "Space"
@@ -8215,6 +8350,10 @@ msgstr "测试输入"
 msgid "Texture"
 msgstr "纹理"
 
+msgctxt "space"
+msgid "Texture"
+msgstr "质感"
+
 msgid "That MIDI file already exists. Choose its full name to replace it."
 msgstr "这个 MIDI 文件已经存在。要替换它，请在文件名末尾加上“.mid”。"
 
@@ -8449,6 +8588,9 @@ msgstr "这个项目在共享服务器上的密钥已损坏。请让服务器的
 msgid "The last decibel of a finished song"
 msgstr "成品歌曲的最后一分贝"
 
+msgid "The last recording could not be put into the project, so nothing more was undone. It is kept as an interrupted recording. You can try again the next time you open the project."
+msgstr "上一次的录音无法放进项目，所以没有再撤销别的操作。它已作为未完成的录音保留。下次打开项目时，你可以再试一次。"
+
 msgid "The last recording is in the project now."
 msgstr "上一次的录音现在已在项目中。"
 
@@ -8509,6 +8651,9 @@ msgstr "其他人的副本还在，但没有你这份副本，他们的更改就
 msgid "The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
 msgstr "峰值被削掉了。请将 Stereo Out 调低这么多，然后重新并轨。"
 
+msgid "The picture shows the pad without it"
+msgstr "图中的声音不含此项"
+
 msgid "The plug-in cannot display this value."
 msgstr "插件无法显示这个值。"
 
@@ -8554,6 +8699,9 @@ msgstr "无法给预置重新命名"
 msgid "The preset could not be saved"
 msgstr "无法存储预置"
 
+msgid "The preset was saved. Moss couldn’t write its name to the song. {error}"
+msgstr "预置已保存。Moss 无法将名称写入项目。{error}"
+
 msgid "The process cannot access the file because it is being used by another process. (os error {n})"
 msgstr "另一个程序正在使用这个文件（错误 {n}）"
 
@@ -8565,6 +8713,9 @@ msgstr "配置文件无法保存"
 
 msgid "The profile was damaged, and Moss has made a new one. In projects that you have shared, you are now another person. The old file is {path}."
 msgstr "配置文件已损坏，Moss 新建了一个。在你共享过的项目里，你现在是另一个人。旧文件是 {path}。"
+
+msgid "The project changed. Export the MIDI file again."
+msgstr "项目已更改。请重新导出 MIDI 文件。"
 
 msgid "The project changed. Import the file again."
 msgstr "项目已更改。请重新导入文件。"
@@ -8847,6 +8998,9 @@ msgstr "没有可以读取的内容。"
 
 msgid "There is room for {n} takes now. Disarm some tracks or wait for the previous recording to finish."
 msgstr "现在只能录制 {n} 个分段。请停用一些轨道的录音启用，或等上一次录音完成。"
+
+msgid "These presets have no categories."
+msgstr "这些预置没有类别。"
 
 msgid "These regions are being joined already."
 msgstr "这些片段已经在接合。"
@@ -9188,6 +9342,9 @@ msgstr "开关通道条独奏"
 msgid "Toggle Track Record Enable"
 msgstr "开关轨道录音启用"
 
+msgid "Toms"
+msgstr "嗵嗵鼓"
+
 msgctxt "preset"
 msgid "Toms"
 msgstr "嗵嗵鼓"
@@ -9324,6 +9481,9 @@ msgstr "要冻结“{name}”，请关闭它的录音启用。"
 
 msgid "Turn off Reverse on this track before enabling Flex."
 msgstr "请先关闭这个轨道上的“倒转”，再打开 Flex。"
+
+msgid "Turn the Compressor on first."
+msgstr "请先打开 Compressor。"
 
 msgid "Twice"
 msgstr "各两次"
@@ -9780,6 +9940,10 @@ msgstr "变形量"
 msgid "Wave Synth"
 msgstr "Wave Synth"
 
+msgctxt "search"
+msgid "Wave Synth"
+msgstr "波表合成器"
+
 msgctxt "preset"
 msgid "Weighty Lows"
 msgstr "厚重低音"
@@ -9902,6 +10066,9 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
+
+msgid "Works with Ducking"
+msgstr "开启闪避时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"
@@ -10241,9 +10408,6 @@ msgstr "请选择装有 Chord 的插槽"
 
 msgid "choose a MIDI controller from 0 to 127"
 msgstr "请选择 0 到 127 之间的 MIDI 控制器"
-
-msgid "choose a MIDI effect"
-msgstr "请选取一个 MIDI 效果"
 
 msgid "choose a MIDI knob to automate"
 msgstr "请选择要自动化的 MIDI 旋钮"
@@ -10641,6 +10805,9 @@ msgstr "请先让“移调”一致"
 msgctxt "what"
 msgid "mono or stereo float stream at this sample rate"
 msgstr "适合此采样速率的单声道或立体声浮点流"
+
+msgid "move the region to an instrument track before choosing a version"
+msgstr "请先将片段移到乐器轨道，再选择版本"
 
 msgid "move the stack outside its own subtracks"
 msgstr "堆栈不能放进它自己的子轨道"
@@ -11309,6 +11476,9 @@ msgstr "这个轨道始终显示"
 msgid "this zone was removed. Select another sample"
 msgstr "这个区域已移除。请选择其他采样"
 
+msgid "ticks"
+msgstr "音位"
+
 msgctxt "event"
 msgid "time signatures"
 msgstr "拍号"
@@ -11523,6 +11693,9 @@ msgstr "{thing} 的 {control}"
 msgid "{count} More"
 msgstr "另外 {count} 个"
 
+msgid "{count} ticks, follows the tempo"
+msgstr "{count} 音位，随速度变化"
+
 msgid "{current} of {all}"
 msgstr "{current} / {all}"
 
@@ -11602,6 +11775,9 @@ msgstr "{last}已冻结。请先解冻。"
 
 msgid "{length} ms"
 msgstr "{length} ms"
+
+msgid "{length} s"
+msgstr "{length} s"
 
 msgid "{month} {day}"
 msgstr "{month}{day}日"
@@ -11926,6 +12102,9 @@ msgstr "{who} 正在录音，对方在主版本中的一项编辑和另一项编
 msgid "{who} is recording, and has made an edit in “{alternative}” that does not fit together with another one. Wait until they stop, and try again."
 msgstr "{who} 正在录音，对方在“{alternative}”中的一项编辑和另一项编辑有冲突。请等对方录完再试。"
 
+msgid "{who} is turning this control"
+msgstr "{who} 正在调节这个控件"
+
 msgid "{who} moved {track} into {stack}"
 msgstr "{who} 后来将 {track:thing} 移到了 {stack:thing} 中"
 
@@ -11991,6 +12170,9 @@ msgstr "这里已经有“{name}”。请换一个名称。"
 
 msgid "“{name}” at bar {bar}"
 msgstr "第 {bar} 小节的“{name}”"
+
+msgid "“{name}” belongs to another device. Move it to that device’s preset folder."
+msgstr "“{name}”属于另一个设备。请将它移到对应设备的预置文件夹。"
 
 msgid "“{name}” clipped. Try Overload Protection Only."
 msgstr "“{name}”削波了。请试试“仅过载保护”。"
@@ -12244,6 +12426,9 @@ msgstr "这个轨道的乐器“{plugin}”"
 msgctxt "thing"
 msgid "“{plugin}”, which plays these notes,"
 msgstr "演奏这些音符的“{plugin}”"
+
+msgid "“{track}” also plays regions of “{stack}”, and this would switch its MIDI effects off for them. Drag them down first."
+msgstr "“{track}”也播放“{stack}”主轨道上的片段。应用 MIDI 效果会关闭这些片段的 MIDI 效果。请先把它们拖到子轨道。"
 
 msgid "⚠ Licence window?"
 msgstr "⚠ 授权窗口？"

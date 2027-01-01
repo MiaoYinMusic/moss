@@ -143,15 +143,25 @@ anna.do(*choose, *choose, "key enter", "wait-idle", "shot 9-matrix.png")
 assert agree() != moved
 anna.do("key ctrl-tab", "wait-for #preset-name", "click #preset-name", "wait-for #shelf-favorites",
         "type kite", "key enter", "wait-idle", "shot 10-presets.png")
-expect('    preset "Paper Kite"')
-anna.do("key ctrl-enter", "key down", "key enter", "wait-for #preset-ok", "key cmd-a",
+before = agree()
+assert '    preset "Paper Kite"' not in before
+# She only tries it. The form alone changes nothing, and the song gets the sound with its new name.
+anna.do("key ctrl-enter", "key down", "key enter", "wait-for #preset-ok", "wait-idle")
+assert agree() == before
+anna.do("key cmd-a",
         "type Our Kite", "key down", "wait-idle", "shot 11-save.png", "key enter",
         "wait-gone #preset-ok", "key enter", "wait-for #preset-next")
-expect('    preset "Our Kite"')
+ours = expect('    preset "Our Kite"')
 saved = list((anna.folder / "settings").rglob("Our Kite.mosspreset"))
 assert len(saved) == 1, saved
 # Ben hears it, but the file is Anna's.
 assert not list((ben.folder / "settings").rglob("Our Kite.mosspreset"))
+# It is the sound that she has tried: with Paper Kite itself, only the name is another one.
+anna.do("click #preset-name", "wait-for #shelf-favorites", "type paper kite", "key enter",
+        "wait-idle", "key enter", "wait-for #preset-next")
+assert expect('    preset "Paper Kite"') == ours.replace('"Our Kite"', '"Paper Kite"')
+anna.do("key cmd-z", "wait-idle")
+assert expect('    preset "Our Kite"') == ours
 
 print("11 A small window.")
 ben.do("click #effect-close", "size 1120,508", "wait-idle", "click #instrument-slot", "wait-idle",

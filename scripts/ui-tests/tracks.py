@@ -78,7 +78,8 @@ changed = dict(re.findall(r'^track \d+ "([^"]+)" \w+ ([-.\d]+) dB', agree(), re.
 assert changed["Drums"] == volumes[1] and float(changed["Low"]) < float(volumes[2])
 moved = order()
 assert moved != before and moved.index("Low") == moved.index("Drums") + 1, moved
-anna.do("key cmd-backspace", "wait-idle", "shot confirm.png", "click #confirm-delete")
+anna.do("key cmd-backspace", "wait-for #confirm-delete", "shot confirm.png",
+        "key enter", "wait-gone #confirm-delete")
 assert "Low" not in order() and "Drums" not in order()
 anna.do("key cmd-z")
 assert order() == moved

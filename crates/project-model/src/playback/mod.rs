@@ -260,6 +260,7 @@ struct Window {
     zero: Ticks,
     from: Ticks,
     to: Ticks,
+    curves_rest: bool,
 }
 
 #[derive(Clone)]
@@ -313,7 +314,7 @@ impl Project {
     /// They differ for regions that somebody has moved away from an instrument
     /// that only another person has.
     pub fn performance_from(&self, track: TrackId, sound_from: TrackId) -> Performance {
-        let clips = self.clips_on(track).filter(|clip| {
+        let clips = self.played_on(track).filter(|clip| {
             !clip.muted && clip.kind == TrackKind::Instrument && clip.sound_from == sound_from
         });
         let clips: Vec<_> = clips.collect();
@@ -356,13 +357,14 @@ impl Project {
                 zero: pass - clip.source_start,
                 from: pass,
                 to,
+                curves_rest: clip.above.is_some(),
             };
-            let mut music = self.performance_in(&[window], false, None);
+            let mut music = self.performance_in(&[window], false, None, None);
             chain.process(&mut music, [to]);
             return Some(music.notes);
         }
         let parts = self.midi_parts((clip.track, clip.sound_from), || {
-            self.clips_on(clip.track)
+            self.played_on(clip.track)
                 .filter(|c| c.sound_from == clip.sound_from && !c.muted && c.pinned.is_none())
         })?;
         Some(Self::midi_notes_at(&parts, clip, pass).to_vec())
@@ -419,7 +421,7 @@ impl Project {
     }
 
     fn divide_midi(&self, chain: &crate::MidiChain, mut windows: Vec<Window>) -> MidiNotes {
-        let mut music = self.performance_in(&windows, false, None);
+        let mut music = self.performance_in(&windows, false, None, None);
         windows.sort_by_key(|w| w.from);
         #[cfg(test)]
         MIDI_PART_RUNS.set(MIDI_PART_RUNS.get() + 1);
@@ -459,7 +461,19 @@ impl Project {
 
     /// What an instrument plays for these regions together.
     pub fn performance_of<'a>(&self, clips: impl IntoIterator<Item = &'a Clip>) -> Performance {
-        self.performance_in(&Self::windows(clips), true, None)
+        let mut has_layers = false;
+        let clips = clips
+            .into_iter()
+            .inspect(|clip| has_layers |= clip.above.is_some());
+        let mut windows = Self::unmerged_windows(clips);
+        let parameters = has_layers.then(|| {
+            // Notes can join across windows from both levels, but their plug-in curves cannot.
+            let mut own = windows.iter().copied().filter(|w| !w.curves_rest).collect();
+            Self::merge_windows(&mut own);
+            self.play_parameters(&own)
+        });
+        Self::merge_windows(&mut windows);
+        self.performance_in(&windows, true, None, parameters)
     }
 
     /// The same for a join, with the silent ends of keys whose attack stays outside of it.
@@ -469,7 +483,7 @@ impl Project {
         clips: &[Clip],
         pairs: &mut Vec<(PlayNote, PlayNote)>,
     ) -> Performance {
-        self.performance_in(&Self::windows(clips), true, Some(pairs))
+        self.performance_in(&Self::windows(clips), true, Some(pairs), None)
     }
 
     /// `join` makes one sound of the parts of what somebody held over an edge, see [`Hold`].
@@ -479,9 +493,10 @@ impl Project {
         windows: &[Window],
         join: bool,
         mut keep: Option<&mut Vec<(PlayNote, PlayNote)>>,
+        parameters: Option<BTreeMap<ControlKind, Curve>>,
     ) -> Performance {
         let mut performance = Performance {
-            parameters: self.play_parameters(windows),
+            parameters: parameters.unwrap_or_else(|| self.play_parameters(windows)),
             ..Performance::default()
         };
         let mut releases = Vec::new();
@@ -565,7 +580,7 @@ impl Project {
         let mut initial = Vec::new();
         for (track, times) in starts {
             let live = self
-                .clips_on(track)
+                .played_on(track)
                 .filter(|c| !c.muted && c.sound_from == track && c.pinned.is_none());
             let mut events = self.persistent_events(live);
             events.sort_by_key(|c| c.tick);
@@ -611,7 +626,7 @@ impl Project {
     /// not here are at rest if their kind [is held](ControlKind::is_held), and
     /// nobody can know the others.
     pub fn controllers_before(&self, clip: &Clip) -> BTreeMap<ControlKind, f32> {
-        let earlier = self.clips_on(clip.sound_from).filter(|c| {
+        let earlier = self.played_on(clip.sound_from).filter(|c| {
             c.start < clip.start && !c.muted && c.sound_from == c.track && c.pinned.is_none()
         });
         // Between two ticks, because an event at the start belongs to this region.
@@ -675,7 +690,13 @@ impl Project {
     }
 
     fn windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
-        let mut windows: Vec<_> = (clips.into_iter())
+        let mut windows = Self::unmerged_windows(clips);
+        Self::merge_windows(&mut windows);
+        windows
+    }
+
+    fn unmerged_windows<'a>(clips: impl IntoIterator<Item = &'a Clip>) -> Vec<Window> {
+        (clips.into_iter())
             .flat_map(|clip| {
                 let (source, start) = (clip.source, clip.source_start);
                 clip.passes().map(move |(from, to)| Window {
@@ -683,9 +704,13 @@ impl Project {
                     zero: from - start,
                     from,
                     to,
+                    curves_rest: clip.above.is_some(),
                 })
             })
-            .collect();
+            .collect()
+    }
+
+    fn merge_windows(windows: &mut Vec<Window>) {
         // Two windows that show the same source at the same place are one. So a
         // note goes on over a split, and nothing sounds twice after two people
         // have split the same region.
@@ -698,8 +723,6 @@ impl Project {
             }
             continues
         });
-
-        windows
     }
 
     /// Where the notes around a pass begin and end: they go on from one half of a split
@@ -708,11 +731,11 @@ impl Project {
         let own = (pass, (pass + clip.length).min(clip.repeats_until));
         let of = |c: &Clip| (c.track, c.sound_from, c.source);
         let with_another_take;
-        let halves = if self.clip(clip.id) == Some(clip) {
+        let halves = if self.played(clip.id, clip.track) == Some(clip) {
             self.joined.get(&of(clip))
         } else {
             // A template asks what a region would play with another of its takes.
-            let others = self.clips_on(clip.track);
+            let others = self.played_on(clip.track);
             let others = others.filter(|c| of(c) == of(clip) && c.id != clip.id);
             with_another_take = Halves::of(others);
             Some(&with_another_take)
@@ -1193,24 +1216,13 @@ impl Project {
     /// A crossing is centred on the cut. Neither handle may outlast
     /// the recording on the other side. The inspector keeps the request.
     pub fn crossfade_ms(&self, a: &Clip, b: &Clip) -> Option<f64> {
-        let edge = b.start;
-        if a.muted
-            || b.muted
-            || a.track != b.track
-            || a.repeats_until != edge
-            || a.fade_type == crate::FadeType::Out
-            || a.fade_out_after_ms != 0.
-            || a.fade_out_ms <= 0.
-            || (edge - a.start) % a.length != 0
-        {
-            return None;
-        }
-        if a.comp_seam {
+        if !a.can_crossfade_into(b) {
             return None;
         }
         if a.cross_length > 0. {
             return Some(a.cross_length);
         }
+        let edge = b.start;
         let room = self.limit_fade(a.fade_out_ms, edge - a.length, edge, b.end());
         if room == a.fade_out_ms {
             return Some(room);

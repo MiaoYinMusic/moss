@@ -238,10 +238,11 @@ def check_tone(path, channel, seconds):
     with wave.open(str(path), "rb") as sound:
         rate, frames, width = sound.getframerate(), sound.getnframes(), sound.getsampwidth()
         sides, raw = sound.getnchannels(), sound.readframes(frames)
+    require(sides == 2, "both sides of the bounce", f"{sides} channels")
     require(frames > (seconds - 0.35) * rate, f"{seconds} s", f"{frames / rate:.2f} s")
     values = [int.from_bytes(raw[i:i + width], "little", signed=True) / (1 << (8 * width - 1))
               for i in range(0, len(raw), width)]
-    hz, tenth = 400 + 50 * (channel - 1), rate // 10
+    hz, tenth = 401 + 50 * (channel - 1), rate // 10
     for side in range(sides):
         heard = values[side::sides]
         # Without the short fades at both ends.
@@ -250,7 +251,7 @@ def check_tone(path, channel, seconds):
         torn = [part for part in tenths if share(part, hz, rate) <= 0.95]
         good = len(tenths) - len(torn)
         for part in torn:
-            other = max(range(400, 1300, 50), key=lambda other: share(part, other, rate))
+            other = max(range(401, 1301, 50), key=lambda other: share(part, other, rate))
             # A jump in the middle can cancel the right tone, and then any other one is nearer.
             require(other == hz or share(part, other, rate) <= 0.95, f"{hz} Hz on side {side + 1}",
                     f"{other} Hz in between")
@@ -448,11 +449,14 @@ def fewer_channels(moss, channel, fewer):
     choose_device(moss, "fewer-pairs")
     close_settings(moss)
     input_track(moss, channel)
-    moss.device("rate", "fewer-pairs", 192000)
-    # Moss opens the input again. Nothing shows when it has, and until then it still records.
-    moss.do("wait 3")
+    audio_settings(moss)
     name = moss.name
-    if "dismiss-notice" in moss.controls(name + "-before"):
+    start_test(moss, name + "-before", channel)
+    moss.device("rate", "fewer-pairs", 192000)
+    # Fewer meters show that Moss has opened the input again. Until then it would still record.
+    wait_for_lit_meters(moss, name + "-after", fewer, 192000, time.monotonic() + 10)
+    close_settings(moss)
+    if "dismiss-notice" in moss.controls(name + "-main"):
         moss.do("click #dismiss-notice")
     moss.do("key r", f'wait-for "has only {fewer} inputs" 10')
     moss.save("shot", name)

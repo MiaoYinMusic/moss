@@ -94,9 +94,16 @@ fn settings(slot: &Slot, knobs: &[(u16, f64)]) -> Result<Vec<(u16, Option<f64>)>
 /// All that are assigned, in the order of their sources. One with an amount of 0 stays in the
 /// list until somebody takes it off.
 pub fn modulations(project: &Project, slot: SlotId) -> Vec<Modulation> {
-    let Ok(slot) = synth(project, slot) else {
+    project
+        .slot(slot)
+        .map_or_else(Vec::new, |slot| modulations_of(project, slot))
+}
+
+/// The assignments of a slot as heard, with the automation curves of the song.
+pub fn modulations_of(project: &Project, slot: &Slot) -> Vec<Modulation> {
+    if !is_wave_synth(&slot.device) {
         return Vec::new();
-    };
+    }
     let curves = project.automated_knobs(slot.id).filter_map(|of| match of {
         Automated::Knob(_, id) => Some(id),
         _ => None,

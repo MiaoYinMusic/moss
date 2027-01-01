@@ -7,6 +7,7 @@ mod concurrent_edits;
 mod partial_undo;
 mod single_actions;
 mod song_sharing;
+mod stack_regions;
 mod templates;
 mod wave_synth;
 

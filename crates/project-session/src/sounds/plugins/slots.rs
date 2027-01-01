@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
 use moss_plugin_host::{AudioConfig, Health, Timing};
-use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
+use moss_project_model::{Automated, EditError, FileHash, PluginFormat, Project, SlotId, TrackId};
 
 use super::built_in_effects::{SlotIndices, table_curves, unknown_in};
 use super::live_instance::{Event, Leaving, Live, Phase};
@@ -77,8 +77,12 @@ impl Slots {
     pub fn set_frozen(&mut self, tracks: BTreeSet<TrackId>) {
         if self.frozen != tracks {
             self.frozen = tracks;
-            self.look_at = Some(Instant::now());
+            self.look_again();
         }
+    }
+
+    pub fn look_again(&mut self) {
+        self.look_at = Some(Instant::now());
     }
 
     /// Makes plugins fit the project. Returns the tracks on which one has begun or
@@ -93,7 +97,8 @@ impl Slots {
         need: &NeedFirst,
     ) -> Vec<TrackId> {
         let now = Instant::now();
-        if has_edits || self.look_at.is_some_and(|at| now >= at) {
+        let look = has_edits || self.look_at.is_some_and(|at| now >= at);
+        if look {
             self.look_at = None;
             let unfound = std::mem::take(&mut self.unfound);
             self.follow(core, now);
@@ -151,10 +156,11 @@ impl Slots {
                 0
             };
             let rebuild = live.build != build;
-            let is_other = matches!(
-                live.device.plugin_key(),
-                Some(moss_project_model::PluginKey::Vst3(_))
-            ) && (connected != live.side_chain || outputs != live.outputs);
+            let is_other = match live.device.plugin().map(|plugin| &plugin.format) {
+                Some(PluginFormat::Vst3) => connected != live.side_chain || outputs != live.outputs,
+                Some(PluginFormat::Clap) => outputs != live.outputs,
+                _ => false,
+            };
             if !is_other {
                 live.saving_route = None;
             }
@@ -219,7 +225,7 @@ impl Slots {
             }
         }
         self.seat(&mut core.engine, now);
-        self.turn_knobs(core, has_edits, now);
+        self.turn_knobs(core, look, now);
         let playing = self.live.iter().filter(|live| live.device.is_instrument());
         let playing = playing.filter(|live| !live.is_in_files && live.is_playing());
         let playing: BTreeSet<_> = playing.map(|live| live.track).collect();
@@ -293,14 +299,15 @@ impl Slots {
                 live.bypassed = slot.bypassed;
                 live.is_in_files =
                     in_files.contains(&slot.id) || needs_file && slot.device.is_instrument();
-                live.settings = slot.state;
+                live.request_settings(slot.state, core.editor.slot_state_revision(slot.id), now);
                 live.first_is_due |= plugin.is_some()
                     && slot.state.is_none()
                     && !self.unset_at_open.contains(&slot.id)
                     && !project.was_rendered_through(slot.id);
-                live.knobs = knobs_of(slot);
-                live.unknown = unknown_in(slot, project);
-                live.build_tables(table_curves(slot, project));
+                let heard = core.slot_heard(live.slot).unwrap_or(slot);
+                live.knobs = knobs_of(heard);
+                live.unknown = unknown_in(heard, project);
+                live.build_tables(table_curves(heard, project));
                 let has_failed = matches!(live.phase, Phase::Failed(_));
                 if plugin.is_some() {
                     live.set_curves(curves_of(project, slot.id));
@@ -440,20 +447,20 @@ impl Slots {
 
     /// Of Moss's own effects. The plan has the curves of those that move by
     /// themselves.
-    fn turn_knobs(&mut self, core: &mut Core, has_edits: bool, now: Instant) {
+    fn turn_knobs(&mut self, core: &mut Core, looked: bool, now: Instant) {
         let places = self.live.iter().filter(|live| live.is_playing());
         let places = places.filter_map(|live| Some((live.slot, live.seat.place()?.index)));
         let places: SlotIndices = places.collect();
         let has_moved = places != self.places;
         self.places = places;
         core.mix.is_new |= has_moved;
-        let is_due = has_edits || core.mix.is_new;
+        let is_due = looked || core.mix.is_new;
         for live in &mut self.live {
             let Some(own) = &mut live.own else {
                 continue;
             };
             own.tick(now);
-            if let Some(slot) = core.editor.project().slot(live.slot).filter(|_| is_due) {
+            if let Some(slot) = core.slot_heard(live.slot).filter(|_| is_due) {
                 own.follow(core, slot, now);
             }
         }
@@ -621,6 +628,24 @@ impl Slots {
 
     // ---- settings -------------------------------------------------------------
 
+    pub fn look_in_open_editors(&mut self, core: &Core) {
+        for live in &mut self.live {
+            if live.request_is_current(&core.editor) {
+                live.look_in_open_editor();
+            }
+        }
+    }
+
+    /// Closing can save settings before a normal tick has followed the latest edits.
+    pub fn discard_superseded_saves(&mut self, core: &Core) {
+        let now = Instant::now();
+        for live in &mut self.live {
+            if live.is_mine && !live.request_is_current(&core.editor) {
+                live.discard_save(now);
+            }
+        }
+    }
+
     /// Puts changed settings into the project without waiting for a rest. See
     /// [`is_saved`](Self::is_saved).
     pub fn hurry(&mut self) {
@@ -668,6 +693,12 @@ impl Slots {
                 .for_each(|(all, more)| *all += more);
         }
         left
+    }
+
+    /// Whether the disk is what [`is_saved`](Self::is_saved) waits for.
+    pub fn is_writing(&self) -> bool {
+        let mut keepers = self.live.iter().filter_map(Live::keeper);
+        keepers.any(PluginStateSaver::is_writing)
     }
 
     /// Whether every plugin plays with the settings of the project, or never will.
@@ -805,12 +836,15 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             return live.stop(Phase::Failed(why));
         }
         Event::First(settings) => {
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             match core.editor.set_first_state(live.slot, settings) {
                 Ok(()) => {
                     // It may have been removed meanwhile.
                     let slot = core.editor.project().slot(live.slot);
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
-                        live.saved(settings);
+                        live.saved(settings, &core.editor);
                         core.profile.plugin_saved(&core.editor, live.slot);
                     }
                 }
@@ -818,6 +852,10 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             }
         }
         Event::Changed(settings, by) => {
+            // Undo or a collaborator can change the slot before the next normal tick.
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             let save = |e: &mut moss_project_model::Editor| e.set_slot_state(live.slot, settings);
             let result = if by.is_some() {
                 crate::session::job_edit(&mut core.editor, by.as_ref(), "Change Plug-in", save)
@@ -826,7 +864,7 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             };
             match result {
                 Ok(()) => {
-                    live.saved(settings);
+                    live.saved(settings, &core.editor);
                     core.profile.plugin_saved(&core.editor, live.slot);
                 }
                 Err(error @ EditError::Disk(_)) => {

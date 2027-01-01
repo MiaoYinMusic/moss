@@ -1419,7 +1419,7 @@ impl Body<'_> {
                 let tick = at as f64 + f32::from(x - edge) as f64 * self.viewport.ticks_per_px();
                 let elapsed = (tempo.frames_at(tick) - tempo.frames_at(at as f64)) / duration;
                 for (i, prior) in last.iter_mut().enumerate() {
-                    if !fade.cross && i > 0 {
+                    if !fade.is_crossfade() && i > 0 {
                         break;
                     }
                     let gain = fade.gain(elapsed, i == 0);

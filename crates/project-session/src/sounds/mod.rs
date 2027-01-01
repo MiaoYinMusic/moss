@@ -134,15 +134,16 @@ pub(crate) struct Sounds {
 }
 
 /// How long a project that closes waits for the next answer of its plugins about their last
-/// settings, and for an import.
+/// settings, and for an import. It does not count while the disk still writes an answer.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How long it waits for all answers together. The window stands still meanwhile.
 const ALL_LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// How long to wait for plugins of which one may be slow, and another one may never answer.
 struct Patience {
-    /// The least that was missing until now, see [`Slots::unsaved`], and since when.
+    /// The least that was missing until now, see [`Slots::unsaved`].
     least: [usize; 3],
+    /// The last answer, or the last moment in which the disk was writing one.
     since: Instant,
     until: Instant,
 }
@@ -157,16 +158,28 @@ impl Patience {
     }
 
     /// Whether to wait on, with so much missing now.
-    fn lasts(&mut self, left: [usize; 3], now: Instant) -> bool {
+    fn lasts(&mut self, left: [usize; 3], is_writing: bool, now: Instant) -> bool {
         // Some plugins change something all the time. That is no progress.
         if left < self.least {
             (self.least, self.since) = (left, now);
+        }
+        // No plug-in can hurry the disk.
+        if is_writing {
+            self.since = now;
         }
         now < self.until.min(self.since + LAST_WORDS)
     }
 }
 
+/// The wait for the last settings of the plug-ins, see
+/// [`ask_for_settings`](crate::Session::ask_for_settings).
+pub struct SettingsWait(Patience);
+
 impl Sounds {
+    pub(crate) fn look_at_slots(&mut self) {
+        self.slots.look_again();
+    }
+
     /// Once, when the project is there.
     pub fn open(&mut self, core: &mut Core) {
         // An old project can have settings missing even for a plug-in that
@@ -617,7 +630,7 @@ impl crate::Session {
         self.sounds.overviews = Default::default();
         self.sounds.files = Files::default();
         self.sounds.frozen = FrozenTracks::default();
-        self.finish_settings(true);
+        self.finish_open_plugin_settings(true);
         // Of a song that is on no disk, nothing is left to open again.
         let unsaved = if tell_unsaved && self.core.editor.folder().is_some() {
             self.core
@@ -632,14 +645,43 @@ impl crate::Session {
         (imports.close(&self.core), unsaved)
     }
 
-    /// Before a disconnect question, capture the same settings as Close.
-    /// Leave imports and live gestures alone in case the user cancels.
-    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+    /// An open editor can have changes even if the plug-in has reported none.
+    pub(crate) fn finish_open_plugin_settings(&mut self, closing: bool) -> bool {
+        self.sounds.slots.look_in_open_editors(&self.core);
+        self.finish_settings(closing)
+    }
+
+    /// The ticks bring the answers. `None` if the project has all of them already.
+    pub(crate) fn request_settings(&mut self) -> Option<SettingsWait> {
+        let patience = self.hurry_settings();
+        (!self.sounds.slots.is_saved()).then_some(SettingsWait(patience))
+    }
+
+    /// Whether a plug-in can still answer, see [`ask_for_settings`](Self::ask_for_settings).
+    pub fn awaits_settings(&self, wait: &mut SettingsWait) -> bool {
+        let slots = &self.sounds.slots;
+        !slots.is_saved()
+            && wait
+                .0
+                .lasts(slots.unsaved(), slots.is_writing(), Instant::now())
+    }
+
+    fn hurry_settings(&mut self) -> Patience {
+        self.sounds.slots.discard_superseded_saves(&self.core);
         self.sounds.slots.hurry();
+        Patience::new(self.sounds.slots.unsaved(), Instant::now())
+    }
+
+    /// Wait for pending settings and, when closing, imports.
+    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         let mut changed = false;
-        let mut patience = Patience::new(self.sounds.slots.unsaved(), Instant::now());
+        let mut patience = self.hurry_settings();
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
-            && patience.lasts(self.sounds.slots.unsaved(), Instant::now())
+            && patience.lasts(
+                self.sounds.slots.unsaved(),
+                self.sounds.slots.is_writing(),
+                Instant::now(),
+            )
         {
             if self.sounds.slots.is_setting() {
                 self.sounds.tick_parameters(&mut self.core, closing);

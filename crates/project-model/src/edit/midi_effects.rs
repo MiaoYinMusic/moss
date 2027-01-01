@@ -49,45 +49,6 @@ impl Editor {
         self.add_slot(track, Device::MidiFx(effect), index, None)
     }
 
-    pub fn load_midi_preset(&mut self, slot: SlotId, index: usize) -> Result<(), EditError> {
-        let effect = self.find_slot(slot)?.device.midi_effect();
-        let effect = effect.ok_or(EditError::WrongKind("choose a MIDI effect"))?;
-        let knobs = effect.preset(index);
-        let knobs = knobs.ok_or(EditError::OutOfRange("choose a preset in the list"))?;
-        let knobs: Vec<_> = (knobs.into_iter())
-            .map(|(id, value)| (id, Some(value)))
-            .collect();
-        self.write_midi_preset(slot, &knobs)
-    }
-
-    /// The knobs of a preset, some of them perhaps where somebody wants them instead. `None` is
-    /// where a new effect has it. Of two people who load two presets at once, all hear one of the
-    /// two whole. What stands where it does in a new effect goes from the song. The same preset
-    /// again is no step for Cmd-Z.
-    pub fn write_midi_preset(
-        &mut self,
-        slot: SlotId,
-        knobs: &[(u16, Option<f64>)],
-    ) -> Result<(), EditError> {
-        let there = self.find_slot(slot)?;
-        let effect = there.device.midi_effect();
-        let effect = effect.ok_or(EditError::WrongKind("choose a MIDI effect"))?;
-        let usual = |id| effect.usual(id).map(f64::from);
-        let stands = |id| there.knobs.get(&id).copied().or_else(|| usual(id));
-        let is_there = |&(id, value): &(u16, Option<f64>)| {
-            let wanted = value.or_else(|| usual(id));
-            stands(id) == wanted
-        };
-        if knobs.iter().all(is_there) {
-            return Ok(());
-        }
-        let stored = |&(id, value): &(u16, Option<f64>)| {
-            (id, value.filter(|value| usual(id) != Some(*value)))
-        };
-        let knobs: Vec<_> = knobs.iter().map(stored).collect();
-        self.group("Load MIDI FX Preset", |e| e.set_knobs(slot, &knobs))
-    }
-
     /// Absolute pitches for one input key in Chord's Per Key mode.
     pub fn set_midi_chord(&mut self, slot: SlotId, key: u8, notes: &[u8]) -> Result<(), EditError> {
         if self.find_slot(slot)?.device.midi_effect() != Some(MidiEffect::Chord) {
@@ -144,6 +105,14 @@ impl Editor {
         let mut tracks = BTreeMap::<_, Vec<_>>::new();
         for id in ids.iter().copied().collect::<BTreeSet<_>>() {
             let c = self.find_clip(id)?;
+            // The MIDI effects of the track are off afterwards, also for these.
+            let layers = self.project.layers.get(&c.track);
+            if let Some(main) = layers.and_then(|clips| clips.first()?.above) {
+                return Err(EditError::MidiFromAbove {
+                    track: self.find_track(c.track)?.name.clone(),
+                    stack: self.find_track(main)?.name.clone(),
+                });
+            }
             self.check_notes(c.source)?;
             self.check_midi_track(c.track)?;
             if c.track != c.sound_from || c.pinned.is_some() {

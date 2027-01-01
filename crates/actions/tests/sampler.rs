@@ -481,15 +481,18 @@ fn a_new_loop_has_room_for_the_most_that_the_answer_names() {
 fn a_preset_of_the_sampler_is_told_by_what_differs() {
     let mut band = sampler();
     let all = read(&mut band, json!({"kind":"presets","slot":"s1"}));
-    assert_eq!(all["items"], json!(Instrument::Sampler.presets()));
-    let good_for = all["good_for"].as_object().unwrap();
-    assert_eq!(good_for.len(), Instrument::Sampler.presets().len());
-    assert_eq!(good_for["Telephone"], "Voices on a small speaker");
+    let rows = all["items"].as_array().unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row["name"].clone()).collect();
+    assert_eq!(json!(names), json!(Instrument::Sampler.presets()));
+    assert!(rows.iter().all(|row| row["good_for"].is_string()));
+    let phone = { rows.iter() }.find(|row| row["name"] == "Telephone");
+    assert_eq!(phone.unwrap()["good_for"], "Voices on a small speaker");
     // Also before one is inserted, and a Synth says nothing.
     let same = read(&mut band, json!({"kind":"presets","slot":"Sampler"}));
     assert_eq!(same, all);
     let synth = read(&mut band, json!({"kind":"presets","slot":"Synth"}));
-    assert!(synth.get("good_for").is_none());
+    let mut synth = synth["items"].as_array().unwrap().iter();
+    assert!(synth.all(|row| row.get("good_for").is_none()));
 
     let load = json!([{"do":"set_effect","slot":"s1","preset":"Telephone","knobs":{"Voices":64}}]);
     let done = act(&mut band, load).unwrap()["done"][0].clone();

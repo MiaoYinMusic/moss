@@ -12,9 +12,10 @@ use moss_instruments::drums::{NAMES, sound_knobs};
 use moss_project_model::{
     Automated, EditError, Editor, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, TrackKind, UndoScope,
 };
-use moss_project_session::drums::{PadSource, knobs_of_pad, set_pad};
+use moss_project_session::drums::{Of, PadSource, knobs_of_pad, set_pad};
+use moss_project_session::instrument_presets::load;
 use moss_project_session::{
-    BounceRange, Effect, Format, Instrument, PADS, Session, SharingStatus, SlotStatus,
+    BounceRange, Effect, FactoryDevice, Format, Instrument, PADS, SharingStatus, SlotStatus,
 };
 use support::{Rig, peak, until};
 
@@ -102,10 +103,31 @@ fn a_window_sees_which_pads_are_hit() {
     rig.play_for(Duration::from_millis(400));
     let view = rig.drums_shown(slot).unwrap();
     assert_eq!((view.hits[0], view.hits[1]), (1, 0));
+    assert_eq!((view.velocities[0], view.velocities[1]), (127, 0));
     assert!((0.2..0.6).contains(&view.ages[0]), "{}", view.ages[0]);
     assert!(view.levels[0] > view.levels[1]);
     // Only the Drums have pads.
     assert_eq!(rig.drums_shown(gain), None);
+}
+
+/// A hand on a pad in a window. The old panel of the Drums does not say how hard.
+#[test]
+fn a_pad_sounds_as_loud_as_it_is_struck() {
+    let mut rig = Rig::new("Anna");
+    let slot = drums(&mut rig, [KICK; 4]);
+    rig.until("the drums play", |rig| {
+        rig.slot_state(slot).status == SlotStatus::Ready
+    });
+    // From the first question on, the device says what it does.
+    rig.drums_shown(slot);
+    for (velocity, heard) in [(Some(1), 1), (Some(64), 64), (Some(127), 127), (None, 110)] {
+        rig.play_pad(slot, SNARE, velocity).unwrap();
+        rig.play_for(Duration::from_millis(100));
+        assert_eq!(rig.drums_shown(slot).unwrap().velocities[1], heard);
+        rig.release_pad(slot, SNARE);
+        rig.play_for(Duration::from_millis(100));
+        assert!(rig.held_keys().next().is_none());
+    }
 }
 
 /// Where every knob stands, also those that the song does not name.
@@ -171,9 +193,14 @@ fn the_same_kit_again_is_no_step() {
     let slot = drums(&mut rig, [KICK; 4]);
     let steps = |rig: &Rig| rig.editor().history().len();
     let count = steps(&rig);
-    // New Drums are Studio.
-    rig.load_preset(slot, 0).unwrap();
-    assert_eq!(steps(&rig), count);
+    // New Drums are Studio, and the song gets only the name.
+    let new = stands(&rig, slot);
+    for _ in 0..2 {
+        rig.load_preset(slot, 0).unwrap();
+        assert_eq!(stands(&rig, slot), new);
+        assert_eq!(steps(&rig), count + 1);
+    }
+    let count = count + 1;
     rig.load_preset(slot, 5).unwrap();
     assert_eq!(steps(&rig), count + 1);
     rig.load_preset(slot, 5).unwrap();
@@ -182,6 +209,29 @@ fn the_same_kit_again_is_no_step() {
     assert_eq!(steps(&rig), count + 1);
     rig.undo(UndoScope::Edits).unwrap();
     assert_eq!(stands(&rig, slot), Instrument::Drums.preset(0).unwrap());
+}
+
+/// A window tries a sound with a held knob before it keeps it.
+#[test]
+fn a_sound_that_was_tried_is_one_step_when_it_is_kept() {
+    let mut rig = Rig::new("Anna");
+    let slot = drums(&mut rig, [KICK; 4]);
+    let all = knobs_of_pad(pad("Snare"));
+    let [tune, sound] = [Of::Tune, Of::Sound].map(|of| all[of as usize]);
+    rig.turn_knobs(slot, &[(tune, Some(5.))]).unwrap();
+    let (new, steps) = (stands(&rig, slot), rig.editor().history().len());
+    for n in [7., 8.] {
+        rig.turn_by_hand(slot, &[(sound, n)], false).unwrap();
+    }
+    assert_eq!(rig.editor().history().len(), steps);
+    rig.change_pad(slot, &[(sound, 8.)]).unwrap();
+    assert_eq!(rig.held_knobs().count(), 0);
+    let knobs = |rig: &Rig| rig.project().slot(slot).unwrap().knobs.clone();
+    assert_eq!(knobs(&rig).get(&sound), Some(&8.));
+    assert_eq!(rig.editor().history().len(), steps + 1);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(stands(&rig, slot), new);
+    assert!(rig.change_pad(slot, &[(9999, 1.)]).is_err());
 }
 
 #[test]
@@ -283,7 +333,9 @@ fn a_kit_loaded_in_a_group_wins_every_knob() {
         e.set_clock_correction(1000);
         e.group("Change Sound and Kit", |e| {
             e.turn_knobs(slot, &[(kick, Some(1.))])?;
-            Session::load_preset_in(e, slot, kit)
+            let kits = FactoryDevice::Instrument(Instrument::Drums).presets();
+            load(e, slot, &kits[kit]).unwrap();
+            Ok(())
         })
     })
     .unwrap();

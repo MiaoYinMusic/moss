@@ -1,6 +1,5 @@
 //! Stdio ends here. A helper can list tools and answer ping even without a window.
 use super::wire::{self, Reply, Request, UnixStream, VERSION};
-use moss_project_session::Instrument;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Write};
@@ -72,10 +71,10 @@ fn tool_list() -> Value {
             "inputSchema":{"type":"object","examples":[example],"properties":properties,"required":required,"additionalProperties":false}
         })
     };
-    let mut list = json!({"tools":[
+    json!({"tools":[
         tool("look","Survey tracks, short IDs, BPM, keys if set, selection, held keys, playhead, cycle and punch range in bars.",json!({}),json!({}),&[]),
-        tool("read",r#"Inspect one thing in pages. While more is positive pass the returned skip. Kind pointing gives the selection, playhead, cycle and punch ranges. While local keys are down, held_keys lists the notes that sound, lowest first. While the person's keyboard is transposed, keyboard_transpose gives the semitones. Kind people tells who works on the project, in which alternative, and what they do. Kind midi_activity counts what MIDI keyboards have sent, without notes: read it twice to see whether anything arrives. Kind audio lists project files, newest first. Use unused:true for unused files. Give recording to add_audio to add it to the song. Kind check (optional from, to) finds empty, overlapping or cut regions, cut notes, keys struck twice, semitone clashes, silent tracks and unavailable recordings or samples. Kind waveform gives the lowest and highest samples of an audio region, of each channel if the two differ, in up to 100 rows. Use from and to for a closer look. Kind region takes region (500 rows per list, hidden:true includes trimmed MIDI) or regions (all, selected, an ID list or a track/range, up to 1500 events). A range goes by region edges including loops and muted regions, not by ringing tails. Details accepts either. Give region for takes, flex and pitches (optional take, set_strip flex pitch first). Region with take shows the notes of another MIDI take, track for strip or automation points. Automation without track lists curves. Use slot for knobs, parameters, presets or zones. For knobs and presets slot can be a built-in name such as EQ. With knobs of one slot, group gives only that group, such as the pad Kick of Drums. Knobs with track or slots gives only the turned knobs of several effects. Numbers of notes, hits, takes, comps and pitches keep the meaning of your last read, also after edits. History gives limit rows (20), with step everything that it changed and its numbered actions, also of others (Ben 96), with region also its notes before and after. Plugins lists the installed ones, built-ins apart, with the person's stars and groups, and with starred:true or group only those. Positions in bars."#,json!({"kind":"region","region":"r1","skip":0}),
-            json!({"kind":{"type":"string","enum":["check","audio","project","people","pointing","midi_activity","tempo","signatures","keys","chords","markers","sections","history","plugins","templates","strip","automation","knobs","parameters","region","details","takes","flex","pitches","waveform","groups","zones","presets"]},"region":string,"regions":{"anyOf":[string,{"type":"array","items":string},{"type":"object","properties":{"track":string,"from":string,"to":string},"additionalProperties":false}]},"slot":string,"slots":{"type":"array","items":string,"minItems":1},"track":string,"from":string,"to":string,"hidden":{"type":"boolean"},"unused":{"type":"boolean"},"starred":{"type":"boolean"},"group":string,"take":number,"step":{"anyOf":[number,string]},"limit":{"type":"integer","minimum":1,"maximum":100},"skip":{"type":"integer","minimum":0}}),&["kind"]),
+        tool("read",r#"Inspect one thing in pages. Pass the returned skip when more is positive, or when more_hits is positive for flex. Kind pointing gives the selection, playhead, cycle and punch ranges. While local keys are down, held_keys lists the notes that sound, lowest first. While the person's keyboard is transposed, keyboard_transpose gives the semitones. Kind people tells who works on the project, in which alternative, and what they do. Kind midi_activity counts what MIDI keyboards have sent, without notes: read it twice to see whether anything arrives. Kind audio lists project files, newest first. Use unused:true for unused files. Give recording to add_audio to add it to the song. Kind check (optional from, to) finds empty, overlapping or cut regions, cut notes, keys struck twice, semitone clashes, silent tracks and unavailable recordings or samples. Kind waveform gives the lowest and highest samples of an audio region, of each channel if the two differ, in up to 100 rows. Use from and to for a closer look. Kind region takes region (500 rows per list, hidden:true includes trimmed MIDI) or regions (all, selected, an ID list or a track/range, up to 1500 events). A range goes by region edges including loops and muted regions, not by ringing tails. Details accepts either. Give region for takes, flex and pitches (optional take, set_strip flex pitch first). Region with take shows the notes of another MIDI take, track for strip or automation points. Automation without track lists curves. Use slot for knobs, parameters, presets or zones. For knobs and presets slot can be a built-in name such as EQ. Preset rows give name and any category, good_for, own, starred or unusable reason. Search matches words in the name, category or good_for. Give category only for devices that have categories. With knobs of one slot, group gives only that group, such as the pad Kick of Drums. Knobs with track or slots gives only the turned knobs of several effects. Numbers of notes, hits, takes, comps and pitches keep the meaning of your last read, also after edits. History gives limit rows (20), with step everything that it changed and its numbered actions, also of others (Ben 96), with region also its notes before and after. Plugins lists the installed ones, built-ins apart, with the person's stars and groups, and with starred:true or group only those. Positions in bars."#,json!({"kind":"region","region":"r1","skip":0}),
+            json!({"kind":{"type":"string","enum":["check","audio","project","people","pointing","midi_activity","tempo","signatures","keys","chords","markers","sections","history","plugins","templates","strip","automation","knobs","parameters","region","details","takes","flex","pitches","waveform","groups","zones","presets"]},"region":string,"regions":{"anyOf":[string,{"type":"array","items":string},{"type":"object","properties":{"track":string,"from":string,"to":string},"additionalProperties":false}]},"slot":string,"slots":{"type":"array","items":string,"minItems":1},"track":string,"from":string,"to":string,"hidden":{"type":"boolean"},"unused":{"type":"boolean"},"starred":{"type":"boolean"},"group":string,"category":string,"search":string,"take":number,"step":{"anyOf":[number,string]},"limit":{"type":"integer","minimum":1,"maximum":100},"skip":{"type":"integer","minimum":0}}),&["kind"]),
         tool("find_actions",r#"List names with no words. Give up to 30 names of actions for all of their schemas and examples, or other words for the best matches."#,json!({"words":"swing add_track set_strip"}),json!({"words":string}),&[]),
         tool("do",r#"Edit in order as one undo step, with up to 500 actions. Use as for later references and a fresh id per request. Retry with the same label and actions. Send jobs alone. set_track_inputs, monitor_tracks and arm_tracks at the end run after the step and are not part of it. An error in their entry in done leaves the edits in place."#,json!({"label":"Set tempo","actions":[{"do":"set_tempo","at":"1","bpm":112}]}),
             json!({"label":string,"id":string,"actions":{"type":"array","minItems":1,"maxItems":500,"items":{"type":"object","properties":{"do":string},"required":["do"],"additionalProperties":true}}}),&["label","actions"]),
@@ -86,19 +85,7 @@ fn tool_list() -> Value {
         tool("favorites",concat!(r#"The person's favorite plug-ins (star, unstar) and groups of plug-ins, as in the menu of a plug-in slot. These are not the groups of tracks. Read plugins shows them. plugins takes names from there such as EQ or "Echo (CLAP)", as each format has its own star. add_group can fill the new group with plugins, rename_group takes the new name, and move_group a position from 1. delete_group deletes no plug-in. They belong to this "#, moss_project_session::computer!(), r#" and all its projects, without an undo step, so change only what the person asked for."#),json!({"action":"star","plugins":["EQ"]}),json!({"action":{"type":"string","enum":["star","unstar","add_group","rename_group","move_group","delete_group","add_to_group","remove_from_group"]},"plugins":{"type":"array","items":string,"minItems":1},"group":string,"name":string,"position":number}),&["action"]),
         tool("plugin","Read guide topics start, clap, vst3, au or share. Add an absolute bundle path, with the key that its first add gave, and use job for its check. Look lists local builds. Remove a bundle by plug-in name or id.",json!({"action":"guide"}),json!({"action":{"type":"string","enum":["guide","add","look","remove"]},"topic":{"type":"string","enum":["start","clap","vst3","au","share"]},"path":string,"key":string,"plugin":string}),&["action"]),
         tool("job",r#"Wait for a result. The last 100 results can be read again. After 25 seconds it gives the progress (0 to 1) instead. Or request cancellation."#,json!({"job":1}),json!({"job":number,"cancel":{"type":"boolean"}}),&["job"])
-    ]});
-    // Only it has so many presets.
-    if Instrument::known().contains(&Instrument::WaveSynth) {
-        let read = &mut list["tools"][1];
-        let text = read["description"].as_str().unwrap_or_default();
-        read["description"] = json!(format!(
-            "{text} Presets of the Wave Synth take a category such as Bass and words to search."
-        ));
-        let fields = &mut read["inputSchema"]["properties"];
-        fields["category"] = string.clone();
-        fields["search"] = string;
-    }
-    list
+    ]})
 }
 
 enum Event {
@@ -449,13 +436,13 @@ mod tests {
     }
     #[test]
     fn read_explains_how_to_check_an_edit() {
+        assert!(!tools().to_string().contains("Wave Synth"));
         let read = &tools()["tools"][1];
         assert_eq!(read["name"], "read");
         assert_eq!(read["inputSchema"]["properties"]["take"]["minimum"], 1);
         check_arguments("read", &json!({"kind":"audio","unused":true})).unwrap();
-        // Only with a Wave Synth, which nobody has offered here.
-        let search = json!({"kind":"presets","slot":"Synth","search":"bell"});
-        assert!(check_arguments("read", &search).is_err());
+        let search = json!({"kind":"presets","slot":"EQ","category":"Voice","search":"air"});
+        check_arguments("read", &search).unwrap();
         assert!(
             read["description"]
                 .as_str()

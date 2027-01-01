@@ -141,7 +141,7 @@ class Player:
         if self.name == "anna":
             language = {"languages.py": "zh-Hans",
                         "language-setting.py": "settings"}.get(Path(story).name, language)
-        elif Path(story).name == "wave-synth.py":
+        elif Path(story).name in ("instruments.py", "wave-synth.py"):
             language = "zh-Hans"
         if language:
             options += "--language", language
@@ -287,7 +287,8 @@ class Player:
         file = re.escape(Path(name).name)
         # Silence has no levels.
         levels = r"(?: Loudness \S+ LUFS, true peak \S+ dBTP\.)?"
-        done = (rf"(?:Bounced to “{file}”\.{levels}|Exported “{file}”\.|"
+        chinese = rf"已并轨到“{file}”。(?:响度 \S+ LUFS，真峰值 \S+ dBTP。)?"
+        done = (rf"(?:Bounced to “{file}”\.{levels}|{chinese}|Exported “{file}”\.|"
                 r"Exported \d+ audio files\.)")
         for state in self.states():
             # The newest one is the first.

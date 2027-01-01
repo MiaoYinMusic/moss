@@ -337,6 +337,42 @@ fn ctrl_draws_a_note_on_the_grid_until_released_and_pressed_again(cx: &mut TestA
     }
 }
 
+/// Ctrl has added the note to the selection. Until it goes down again, it does not mean finer steps.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn a_note_that_ctrl_adds_goes_to_the_grid_with_the_others(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    let other = r.at(2160 * T, 62);
+    let control = Modifiers::control();
+    // The middle, the start and the end of the note.
+    for tick in [1200 * T, 970 * T, 1430 * T] {
+        let [from, to] = [tick, tick + 330 * T].map(|tick| r.at(tick, 60));
+        let mut dragged = |pressed: Modifiers, then: &[Modifiers]| {
+            r.cx.simulate_click(other, NONE);
+            r.cx.simulate_mouse_down(from, MouseButton::Left, pressed);
+            for &keys in then {
+                r.cx.simulate_modifiers_change(keys);
+            }
+            let now = then.last().copied().unwrap_or(pressed);
+            r.cx.simulate_mouse_move(to, MouseButton::Left, now);
+            r.cx.simulate_mouse_up(to, MouseButton::Left, now);
+            let edits = r.edits();
+            let [RollEvent::Move { ids, ticks, .. } | RollEvent::Resize { ids, ticks, .. }] =
+                &edits[..]
+            else {
+                panic!("{edits:?}");
+            };
+            assert_eq!(ids[..], [1, 2]);
+            *ticks
+        };
+        let plain = dragged(SHIFT, &[NONE]);
+        let fine = dragged(SHIFT, &[control]);
+        assert_ne!(fine, plain);
+        assert_eq!(dragged(control, &[]), plain);
+        assert_eq!(dragged(control, &[NONE, control]), fine);
+    }
+}
+
 /// The Audio Editor has the same ruler.
 #[gpui::test]
 fn the_ruler_shows_the_groups_of_six_eight_apart_from_bars_and_beats(cx: &mut TestAppContext) {
@@ -1071,6 +1107,63 @@ fn index_keeps_sustains_and_skips_invisible_notes() {
     };
     assert_eq!(ids(1002 * 240 * T, 1004 * 240 * T), [1000, 1002, 1003]);
     assert_eq!(ids(19000 * 240 * T + 120 * T, 19002 * 240 * T), [19001]);
+}
+
+/// A display without Retina has one pixel for each point, so a thinner line can fall between two.
+#[gpui::test]
+fn each_white_key_has_its_edge_on_every_display(cx: &mut TestAppContext) {
+    let r = Rig::new(cx);
+    for (scale, height) in [1., 1.25, 1.5, 2.]
+        .into_iter()
+        .flat_map(|scale| [5.3, 9.5, 16.].map(|height| (scale, height)))
+    {
+        let window = r.cx.window_handle();
+        r.cx.simulate_window_scale_factor_change(window, scale);
+        r.roll.update(r.cx, |v, cx| {
+            let factor = height / v.viewport.track_height();
+            let extent = v.extent();
+            v.viewport.zoom_rows_at(150., factor, extent, KEY_HEIGHTS);
+            cx.notify();
+        });
+        for step in 0..24 {
+            let (lanes, keys) = r.read(|v| (v.areas.lanes, v.areas.keys));
+            r.cx.simulate_event(ScrollEvent {
+                position: lanes.center(),
+                delta: ScrollDelta::Pixels(point(px(0.), px(0.37))),
+                ..Default::default()
+            });
+            // One of the keys is lit.
+            let over = point(keys.left() + px(5.), keys.center().y);
+            r.cx.simulate_mouse_move(over, None, NONE);
+            r.cx.run_until_parked();
+            let edges: Vec<_> = r.read(|v| {
+                let h = px(v.viewport.track_height());
+                let whites = (1..=127).filter(|&key| !black(key));
+                let edges = whites.map(|key| {
+                    let behind_black = if black(key - 1) { h / 2. } else { px(0.) };
+                    (key, v.y(key) + h + behind_black)
+                });
+                let shown = keys.top() + px(2.)..keys.bottom() - px(2.);
+                edges.filter(|(_, y)| shown.contains(y)).collect()
+            });
+            assert!(edges.len() > 5, "{edges:?}");
+            let lines: Vec<_> = r.cx.update(|window, _| {
+                let quads = window.painted_quads().into_iter();
+                let of_edges = Some(crate::widgets::theme::text_dim());
+                let lines = quads.filter(|q| q.background.as_solid() == of_edges);
+                let lines = lines.map(|q| q.bounds.map(|v| px(v.0 / scale)));
+                let lines = lines.filter(|b| b.size.width == keys.size.width);
+                lines.filter(|b| b.size.height > px(0.)).collect()
+            });
+            for (key, y) in edges {
+                let is_there = lines
+                    .iter()
+                    .any(|line| (line.bottom() - y).abs() <= px(0.51));
+                let name = key_name(key);
+                assert!(is_there, "{name} at {scale}, {height} high, step {step}");
+            }
+        }
+    }
 }
 
 #[gpui::test]

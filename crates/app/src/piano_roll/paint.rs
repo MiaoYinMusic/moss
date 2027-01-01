@@ -152,7 +152,7 @@ impl Render for PianoRoll {
                 view.on_modifiers_changed(cx.listener(
                     |roll, event: &ModifiersChangedEvent, _, cx| {
                         if let Some(g) = &mut roll.gesture {
-                            g.holds_pencil_key &= event.modifiers.control;
+                            g.ctrl.leave_out(event.modifiers);
                         }
                         cx.notify();
                     },
@@ -705,11 +705,12 @@ impl PianoRoll {
                     }
                     rect(window, b, bg);
                     if !dark {
+                        // Edges go to whole pixels. A thinner line can lose its last one.
                         rect(
                             window,
                             Rect::new(
-                                point(b.left(), b.bottom() - px(0.75)),
-                                size(b.size.width, px(0.75)),
+                                point(b.left(), b.bottom() - px(1.0)),
+                                size(b.size.width, px(1.0)),
                             ),
                             theme::text_dim(),
                         );

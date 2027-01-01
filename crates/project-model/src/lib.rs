@@ -29,8 +29,9 @@ mod midi_effects;
 mod project_folder;
 mod template;
 pub use midi_effects::{
-    CHORD_KEYS, DrawnSteps, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect, MidiInput, MidiKnob,
-    MidiLight, MidiLightKind, MidiLights, MidiPlayer, MidiPreset, MidiScore, StepLane, chord_start,
+    CHORD_KEYS, DrawnSteps, EchoEnd, EchoRow, MAX_MIDI_FX, MIDI_STEPS, MidiChain, MidiEffect,
+    MidiInput, MidiKnob, MidiLight, MidiLightKind, MidiLights, MidiLines, MidiPlayer, MidiPreset,
+    MidiScore, StepLane, chord_start, echo_row, touch,
 };
 mod playback;
 mod project;
@@ -44,7 +45,10 @@ pub use project::sampler_zones::{
 };
 
 pub use alternatives::{AllSongs, Alternative};
-pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
+pub use change::{
+    Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT, newest_format,
+    offer_stack_regions,
+};
 pub use change_table::Document;
 pub use conflicts::{EditConflict, Outcome};
 pub use edit::{

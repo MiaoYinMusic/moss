@@ -137,12 +137,14 @@ Clients often time out after about a minute (60 seconds by default in Codex). Bo
 
 Jobs continue after an ordinary connection loss. An authorized agent with the same name working for the same person can check or cancel them. Disconnecting a client in Settings cancels jobs for that name. Closing the project or turning off agent access cancels all agent jobs. Queued jobs return `queued:true`. A failed job gives a tool error. For an unknown number, Moss lists only your own active job numbers.
 
+Cancelling a template save while it copies leaves the old template in place. Once Moss starts putting the new folder in place, the job reports the result of the save.
+
 ## Permission limits
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone in a call, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place. `edit_preset` can move a preset file of the [Wave Synth](editing.md#wave-synth), which is not offered yet, to the Trash.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place. `edit_preset` can move a [preset file](editing.md#presets) of any built-in device to the Trash.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

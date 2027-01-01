@@ -73,6 +73,11 @@ fn main() -> ExitCode {
         moss_project_session::offer_wave_synth();
     }
 
+    // Regions on a main track are not finished either, and the same holds for them.
+    if std::env::var_os("MOSS_STACK_MIDI").is_some_and(|value| value == "1") {
+        moss_project_model::offer_stack_regions();
+    }
+
     if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
         return agents::mcp::run();
     }
@@ -136,6 +141,10 @@ fn main() -> ExitCode {
         #[cfg(feature = "offscreen")]
         if show == "wave-synth" {
             return effect_panel::measure_wave_synth();
+        }
+        #[cfg(feature = "offscreen")]
+        if show == "drums" {
+            return effect_panel::measure_drums();
         }
         if show == "controls" {
             return widgets::capture_controls(&args);

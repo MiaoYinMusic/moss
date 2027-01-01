@@ -10,7 +10,7 @@ use crate::playback_plan::Material;
 use crate::recording;
 use crate::{FileState, Session, SessionError, Setup};
 
-use super::{RECORDING, file_transfers, invite, local_server, upload_receipts};
+use super::{Hand, RECORDING, file_transfers, invite, local_server, upload_receipts};
 
 /// The connection, for the Share dialog.
 #[derive(Clone, Default, PartialEq)]
@@ -134,6 +134,8 @@ pub struct PersonState {
     pub is_following: bool,
     /// In ticks, some times a second.
     pub playhead: Option<f64>,
+    /// The numbers of a device that they hold.
+    pub hand: Option<Hand>,
 }
 
 /// Listening together.
@@ -434,7 +436,7 @@ impl Session {
         if !self.sharing_through_server() {
             return removing.then(|| warning.to_owned());
         }
-        self.sharing.pending_settings |= self.finish_settings(false);
+        self.sharing.pending_settings |= self.finish_open_plugin_settings(false);
         let sharing = self.sharing();
         let mut pending = Vec::new();
         if removing {
@@ -513,6 +515,20 @@ impl Session {
     /// online.
     pub fn people(&self) -> Vec<PersonState> {
         self.sharing.people(&self.core)
+    }
+
+    /// Shows the others that the person here holds these numbers of a device, or has just turned
+    /// them. Say it again and again while a hand is on them: it ends half a second after the last
+    /// time, so nothing that closes, goes away or breaks can leave a hand behind. Nothing of it
+    /// is in the song.
+    pub fn show_hand(&mut self, hand: Hand) {
+        self.sharing.show_hand(&self.core, hand);
+    }
+
+    /// The hands of the others in the open alternative, each with the name to show. If two hold
+    /// the same number, the first one counts, which is the same for everybody.
+    pub fn hands(&self) -> impl Iterator<Item = (Hand, &str)> {
+        self.sharing.hands(&self.core)
     }
 
     /// Plays what the others play, and lets them hear what I play. Whoever presses

@@ -16,10 +16,12 @@ fn main() -> std::process::ExitCode {
 mod tones {
     const TONES: usize = 64;
     const SILENCE_PEAK: f32 = 0.000_031_622_776;
-    const RIGHT_SHARE: f64 = 0.99;
+    /// At 192 kHz a silent buffer of 32 frames takes only 0.0017 of a tenth of a second, and one that
+    /// is missing near its edge even less.
+    const RIGHT_SHARE: f64 = 0.999_999;
 
     pub fn frequency(channel: usize) -> usize {
-        400 + 50 * channel
+        401 + 50 * channel
     }
 
     #[derive(Debug, PartialEq, Eq)]
@@ -466,6 +468,57 @@ mod tests {
             let reading = measure(Some(&samples), 7, rate as f64, rate);
             assert!(reading.tone.unwrap().1 >= 0.99, "{rate}: {reading:?}");
             assert_eq!(reading.verdict, Verdict::Torn, "{rate}: {reading:?}");
+        }
+    }
+
+    /// Breaks each tone near the beginning, where only ten frames are out of step with the rest,
+    /// and in the middle of a tenth of a second.
+    fn verdicts_with_a_broken_block(break_it: fn(&mut Vec<f32>, usize)) -> Vec<Verdict> {
+        let mut verdicts = Vec::new();
+        for rate in RATES {
+            for start in [10, rate / 2 + rate / 20] {
+                for channel in 0..18 {
+                    let mut samples = tone(rate, channel);
+                    break_it(&mut samples, start);
+                    let reading = measure(Some(&samples), channel, rate as f64, rate);
+                    verdicts.push(reading.verdict);
+                }
+            }
+        }
+        verdicts
+    }
+
+    #[test]
+    fn a_missing_block_of_32_frames_tears_every_tone() {
+        let verdicts = verdicts_with_a_broken_block(|samples, start| {
+            samples.drain(start..start + 32);
+        });
+        assert!(
+            verdicts.iter().all(|it| *it == Verdict::Torn),
+            "{verdicts:?}"
+        );
+    }
+
+    #[test]
+    fn a_silenced_block_of_32_frames_tears_every_tone() {
+        let verdicts = verdicts_with_a_broken_block(|samples, start| {
+            samples[start..start + 32].fill(0.0);
+        });
+        assert!(
+            verdicts.iter().all(|it| *it == Verdict::Torn),
+            "{verdicts:?}"
+        );
+    }
+
+    #[test]
+    fn a_missing_fiftieth_of_a_second_tears_every_tone() {
+        for rate in RATES {
+            for channel in 0..18 {
+                let mut samples = tone(rate, channel);
+                samples.drain(rate / 20..rate / 20 + rate / 50);
+                let reading = measure(Some(&samples), channel, rate as f64, rate);
+                assert_eq!(reading.verdict, Verdict::Torn, "{rate}: {reading:?}");
+            }
         }
     }
 

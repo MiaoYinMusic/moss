@@ -12,7 +12,7 @@ mod musical_input;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, all};
 use moss_project_model::{Bars, Clock, Editor, Person, PersonId, Project, Ticks, TrackKind};
-use moss_project_session::Session;
+use moss_project_session::{Effect, FactoryDevice, Session};
 use musical_input::{Length, Pitch, Position};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -438,7 +438,11 @@ fn inspect_strip(
             let knobs = pages(d, s, json!({"kind":"knobs","slot":id}));
             assert_eq!(knobs, pages(d, s, json!({"kind":"parameters","slot":id})));
             let presets = pages(d, s, json!({"kind":"presets","slot":id}));
-            assert_eq!(knobs["presets"], presets["items"]);
+            let names: Vec<_> = list(&presets["items"])
+                .iter()
+                .map(|row| &row["name"])
+                .collect();
+            assert_eq!(knobs["presets"], json!(names));
             if slot["name"] == "Sampler" {
                 slot["zones"] = pages(d, s, json!({"kind":"zones","slot":id}))["items"].take();
             }
@@ -749,6 +753,22 @@ struct Counts {
     ok: BTreeMap<String, usize>,
     failed: usize,
     requests: usize,
+}
+
+impl Counts {
+    /// One action that nothing refuses.
+    fn send(&mut self, desk: &mut ActionRunner, rig: &mut Rig, action: Value) -> Value {
+        let name = string(&action["do"]).to_owned();
+        let request = Request {
+            label: name.clone(),
+            actions: vec![action],
+            id: None,
+        };
+        let answer = perform(desk, rig, &request).unwrap();
+        self.requests += 1;
+        *self.ok.entry(name).or_default() += 1;
+        answer
+    }
 }
 
 fn perform(d: &mut ActionRunner, s: &mut Session, req: &Request) -> Result<Value, Problem> {
@@ -1394,19 +1414,7 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
         .unwrap();
     let mut desk = ActionRunner::new("Band");
     desk.look(&rig, &Pointing::default());
-    let mut send = |desk: &mut ActionRunner, rig: &mut Rig, action: Value| {
-        let name = string(&action["do"]).to_owned();
-        let request = Request {
-            label: name.clone(),
-            actions: vec![action],
-            id: None,
-        };
-        let answer = perform(desk, rig, &request).unwrap();
-        counts.requests += 1;
-        *counts.ok.entry(name).or_default() += 1;
-        answer
-    };
-    send(
+    counts.send(
         &mut desk,
         &mut rig,
         json!({"do":"take_over","slots":["s1"]}),
@@ -1422,7 +1430,7 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     rig.play_live(LiveEvent::NoteOn { key, velocity: 90 });
     rig.play_for(10 * support::TICK);
     rig.play_live(LiveEvent::NoteOff { key });
-    let capture = send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
+    let capture = counts.send(&mut desk, &mut rig, json!({"do":"capture_midi"}));
     rig.stop();
     let step = capture["step"].as_u64().unwrap();
     desk.undo(&mut rig, step).unwrap();
@@ -1443,7 +1451,7 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     plugin.slow.set(r.next(2) == 1);
     let [a, b] = [(); 2].map(|_| (1 + r.next(255)) as u8);
     let values = json!({"7": a as f64 / 255., "Second": b as f64 / 255.});
-    let answer = send(
+    let answer = counts.send(
         &mut desk,
         &mut rig,
         json!({"do":"set_parameter","slot":"s1","parameters":values}),
@@ -1453,6 +1461,25 @@ fn plugin_requests(seed: u64, counts: &mut Counts) {
     assert_eq!((plugin.knob(), plugin.other()), (a, b));
     desk.undo(&mut rig, step).unwrap();
     assert_eq!(rig.project().slot(slot).unwrap().state, before);
+}
+
+/// Presets are files, so no step takes them back.
+fn preset_requests(seed: u64, counts: &mut Counts) {
+    const ALL: [Effect; 3] = [Effect::Gain, Effect::Reverb, Effect::Eq];
+    let effect = ALL[Random(seed).next(ALL.len())];
+    let device = FactoryDevice::Fx(effect);
+    let mut rig = Rig::new("Band");
+    let mut desk = ActionRunner::new("Band");
+    for action in [
+        json!({"do":"add_track","kind":"audio","name":"Voice"}),
+        json!({"do":"add_effect","track":"Voice","effect":device.name()}),
+        json!({"do":"save_preset","slot":"s1","name":"Mine","good_for":"Verses"}),
+        json!({"do":"edit_preset","device":device.name(),"preset":"Mine","starred":true}),
+    ] {
+        counts.send(&mut desk, &mut rig, action);
+    }
+    let mine = rig.instrument_presets().named(device, "Mine").unwrap();
+    assert!(mine.is_starred && mine.good_for() == "Verses");
 }
 
 #[test]
@@ -1466,6 +1493,7 @@ fn random_requests() {
     for seed in seed_range(n) {
         counts.add(recordings(seed));
         plugin_requests(seed, &mut counts);
+        preset_requests(seed, &mut counts);
     }
     println!("{} requests, {} refused", counts.requests, counts.failed);
     for action in all() {

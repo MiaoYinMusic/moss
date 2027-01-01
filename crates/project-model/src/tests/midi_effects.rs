@@ -256,6 +256,18 @@ fn whoever_sets_the_old_scale_hears_it() {
     assert_eq!(both, blues);
 }
 
+/// What a window shows of a slot.
+fn preview(
+    p: &Project,
+    slot: SlotId,
+    held: impl Fn(Automated) -> Option<f64>,
+    drawn: Option<&DrawnSteps>,
+    (notes, until): (&[PlayNote], Ticks),
+) -> Option<Vec<PlayNote>> {
+    let chain = p.midi_chain_of(p.slot(slot).unwrap(), held, drawn)?;
+    Some(chain.plays(notes, until))
+}
+
 #[test]
 fn the_preview_is_what_plays() {
     let mut e = editor(0);
@@ -270,18 +282,18 @@ fn the_preview_is_what_plays() {
     let p = e.project();
     let mut notes = p.performance(without).notes;
     // Each one gets what the one before has made.
-    for slot in [chord, arpeggiator] {
-        let made = p.midi_preview(slot, nothing_held, None, &notes, 4 * BAR);
+    for id in [chord, arpeggiator] {
+        let made = preview(p, id, nothing_held, None, (&notes, 4 * BAR));
         notes = made.unwrap();
     }
     assert_eq!(notes, p.performance(track).notes);
     // With a knob and a step in the hand, and the same when they are written.
     let latch = |of| (of == Automated::Knob(arpeggiator, 3000)).then_some(1.);
     let rest = steps(arpeggiator, StepLane::Kind, 0, &[1]);
-    let held = p.midi_preview(arpeggiator, latch, Some(&rest), &notes, 4 * BAR);
+    let held = preview(p, arpeggiator, latch, Some(&rest), (&notes, 4 * BAR));
     assert_ne!(
         held,
-        p.midi_preview(arpeggiator, nothing_held, None, &notes, 4 * BAR)
+        preview(p, arpeggiator, nothing_held, None, (&notes, 4 * BAR))
     );
     assert_eq!(
         (p.midi_place(chord), p.midi_place(arpeggiator)),
@@ -292,12 +304,52 @@ fn the_preview_is_what_plays() {
     // A window also shows an effect that is off.
     e.bypass_slot(arpeggiator, true).unwrap();
     let p = e.project();
-    let written = p.midi_preview(arpeggiator, nothing_held, None, &notes, 4 * BAR);
+    let written = preview(p, arpeggiator, nothing_held, None, (&notes, 4 * BAR));
     assert_eq!(held, written);
     assert_eq!(p.midi_place(arpeggiator), None);
     // An instrument has none.
     let organ = p.slots(track)[0].id;
-    assert_eq!(p.midi_preview(organ, nothing_held, None, &[], BAR), None);
+    assert_eq!(preview(p, organ, nothing_held, None, (&[], BAR)), None);
+}
+
+/// How long a window waits for a picture. Run it with `--release`.
+#[test]
+#[ignore = "only prints times"]
+fn what_a_preview_costs() {
+    let mut e = editor(0);
+    let (_, slots) = keys_with(&mut e, &crate::MidiEffect::ALL);
+    let held = [60, 64, 67, 71].map(|key| PlayNote {
+        hold: Default::default(),
+        start: 0,
+        end: 2 * BAR,
+        key,
+        velocity: 100,
+    });
+    for points in [0, 200] {
+        for i in 0..points {
+            e.add_tempo_point(i * BEAT, crate::Bpm::new(100. + i as f64))
+                .unwrap();
+        }
+        let p = e.project();
+        for slot in &slots {
+            let begin = std::time::Instant::now();
+            for _ in 0..1000 {
+                let notes = preview(p, *slot, |_| None, None, (&held, 2 * BAR));
+                std::hint::black_box(notes);
+            }
+            let effect = p.slot(*slot).unwrap().device.midi_effect().unwrap();
+            let time = begin.elapsed().as_secs_f64() * 1000.;
+            println!("{effect:?}, {points} points in the tempo: {time:.1} µs");
+        }
+    }
+}
+
+/// Writes every number of a preset at once.
+fn load_preset(e: &mut Editor, slot: SlotId, index: usize) {
+    let effect = e.project().slot(slot).unwrap().device.midi_effect();
+    let knobs = effect.unwrap().preset(index).unwrap().into_iter();
+    let knobs: Vec<_> = knobs.map(|(id, value)| (id, Some(value))).collect();
+    e.set_knobs(slot, &knobs).unwrap();
 }
 
 /// What a slot has of the numbers that a preset sets.
@@ -325,11 +377,11 @@ fn of_two_presets_at_once_one_is_there_whole() {
             let mut band = Band::new(2);
             let (track, slots) = keys_with(&mut band.editors[0], &[effect]);
             if let Some(index) = before {
-                band.editors[0].load_midi_preset(slots[0], index).unwrap();
+                load_preset(&mut band.editors[0], slots[0], index);
             }
             band.sync_all();
-            band.editors[0].load_midi_preset(slots[0], one).unwrap();
-            band.editors[1].load_midi_preset(slots[0], two).unwrap();
+            load_preset(&mut band.editors[0], slots[0], one);
+            load_preset(&mut band.editors[1], slots[0], two);
             band.sync_all();
             let presets = [one, two].map(|index| effect.preset(index).unwrap());
             let now = standing(&band.editors[0], slots[0], &presets[0]);
@@ -350,7 +402,7 @@ fn a_later_scale_edit_is_heard_over_a_concurrent_preset() {
         band.sync_all();
         let [before_preset, before_scale] = [0, 1].map(|i| band.editors[i].history_len());
         let slot = slots[0];
-        band.editors[0].load_midi_preset(slot, 0).unwrap();
+        load_preset(&mut band.editors[0], slot, 0);
         let major = turned(&mut band.editors[1], track, slot, &[(3021, 1.)]);
         let preset = band.editors[0].changes_since(before_preset).last().unwrap();
         let scale = band.editors[1].changes_since(before_scale).last().unwrap();
@@ -373,53 +425,18 @@ fn a_later_scale_edit_is_heard_over_a_concurrent_preset() {
 fn a_preset_takes_the_place_of_what_was_there() {
     let mut e = editor(0);
     let (track, slots) = keys_with(&mut e, &[Arpeggiator]);
-    e.load_midi_preset(slots[0], 0).unwrap();
+    load_preset(&mut e, slots[0], 0);
     let fresh = e.project().performance(track).notes;
     e.set_midi_steps(&steps(slots[0], StepLane::Kind, 0, &[1; MIDI_STEPS]))
         .unwrap();
     e.set_midi_steps(&steps(slots[0], StepLane::Hits, 3, &[8]))
         .unwrap();
     let silent = e.project().clone();
-    e.load_midi_preset(slots[0], 0).unwrap();
+    load_preset(&mut e, slots[0], 0);
     assert_eq!(e.project().performance(track).notes, fresh);
     e.undo(UndoScope::Everything).unwrap();
     assert_eq!(*e.project(), silent);
     check(&e);
-}
-
-/// What stands where it does in a new effect is not in the song, and the same preset again is no
-/// step.
-#[test]
-fn a_preset_is_one_step_and_the_same_one_again_is_none() {
-    let mut e = editor(0);
-    let (_, slots) = keys_with(&mut e, &crate::MidiEffect::ALL);
-    for slot in slots {
-        let effect = e.project().slot(slot).unwrap().device.midi_effect();
-        let effect = effect.unwrap();
-        for index in (0..effect.presets().len()).rev() {
-            let before = e.project().clone();
-            let steps = e.history_len();
-            e.load_midi_preset(slot, index).unwrap();
-            let after = e.project().clone();
-            let name = effect.presets()[index].name;
-            let preset = effect.preset(index).unwrap();
-            assert_eq!(standing(&e, slot, &preset), preset, "{name}");
-            let mut stored = after.slot(slot).unwrap().knobs.iter();
-            let is_usual = |id, value| effect.usual(id).map(f64::from) == Some(value);
-            assert!(stored.all(|(id, value)| !is_usual(*id, *value)), "{name}");
-            e.load_midi_preset(slot, index).unwrap();
-            assert_eq!(*e.project(), after, "{name}");
-            if before == after {
-                assert_eq!(e.history_len(), steps, "{name}");
-                continue;
-            }
-            assert_eq!(e.history_len(), steps + 1, "{name}");
-            e.undo(UndoScope::Everything).unwrap();
-            assert_eq!(*e.project(), before, "{name}");
-            e.redo(UndoScope::Everything).unwrap();
-            assert_eq!(*e.project(), after, "{name}");
-        }
-    }
 }
 
 #[test]
@@ -437,8 +454,8 @@ fn a_preset_leaves_the_root_and_the_chords_of_single_keys() {
     let before = kept(&e);
     assert_eq!(before.0, Some(7.));
     assert_eq!(before.1[..3], [Some(36.), Some(72.), None]);
-    e.load_midi_preset(slots[0], 5).unwrap();
-    e.load_midi_preset(slots[1], 3).unwrap();
+    load_preset(&mut e, slots[0], 5);
+    load_preset(&mut e, slots[1], 3);
     assert_eq!(kept(&e), before);
 }
 
@@ -449,7 +466,7 @@ fn a_preset_is_a_small_change() {
     let (_, slots) = keys_with(&mut e, &[Arpeggiator, Chord]);
     let mut size = |slot, index| {
         e.take_outgoing();
-        e.load_midi_preset(slot, index).unwrap();
+        load_preset(&mut e, slot, index);
         let sent = e.take_outgoing();
         sent.iter()
             .map(|change| change.to_bytes().len())

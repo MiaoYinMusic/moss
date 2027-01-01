@@ -6,6 +6,7 @@ mod freeze;
 mod held_prints;
 pub(super) mod midi_takes;
 pub(super) mod mixing;
+mod stack_regions;
 pub(super) mod stacks;
 pub(super) mod takes;
 pub(super) mod timing;

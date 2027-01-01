@@ -2,7 +2,7 @@
 //! move many at once.
 
 use super::*;
-use widgets::parameters::{around, ring};
+use widgets::parameters::ring;
 
 /// The text field for the name of a macro has an id behind these, which no knob has.
 const NAMES: u16 = 1;
@@ -118,7 +118,7 @@ impl Panel {
     }
 
     fn macro_name(&self, n: usize) -> String {
-        let given = &self.data.wave.sound.macros[n];
+        let given = &self.data.sound.macros[n];
         match given.is_empty() {
             true => name_of(parameter(4010 + n as u16)).into(),
             false => given.clone(),
@@ -176,21 +176,5 @@ impl Panel {
             (Some(first), 1) => first,
             (Some(first), all) => format!("{first} {}", t!("and {more} more", more = all - 1)),
         }
-    }
-}
-
-/// A knob with marks around it.
-fn large_ring(b: Rect, unit: f32, line: f32, w: &mut Window) {
-    const MARKS: usize = 30;
-    let inside = Rect::centered_at(b.center(), size(px(76.), px(76.)));
-    ring(inside, unit, line, w);
-    for n in 0..=MARKS {
-        let at = n as f32 / MARKS as f32;
-        let (end, color) = match n % 5 {
-            0 => (44.5, theme::text_dim()),
-            _ => (42.5, theme::text_dim().opacity(0.45)),
-        };
-        let mark = [around(b, at, 40.5), around(b, at, end)];
-        paint::path(w, mark, 1.2, color);
     }
 }
