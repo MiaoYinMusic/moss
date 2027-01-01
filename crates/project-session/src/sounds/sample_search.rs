@@ -1,7 +1,7 @@
 //! Finds a loop in a sample, and the keys of several by their pitch. A thread listens to them,
 //! and then the zones change in one step.
 
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use moss_project_model::{SlotId, Sound, Zone, ZoneId};
 use moss_time_stretch::steady_pitch;
@@ -69,25 +69,34 @@ impl Session {
         by: Option<AgentEdit>,
     ) -> Result<SampleSearch, SessionError> {
         let name = |id| self.editor().zone_name(id).unwrap_or("Sample");
-        let mut samples = Vec::new();
-        let mut unheard = Vec::new();
         let first = |sound: &Sound| sound.turn_of.unwrap_or(sound.id);
+        let mut all = Vec::new();
+        let mut unheard = Vec::new();
         for sound in self.project().sounds_in_order(slot) {
-            if let Some(frames) = self.zone_frames(&sound.zone) {
-                samples.push((sound, frames));
-            } else if matches!(
-                self.file_state(sound.zone.file),
-                FileState::OnDisk | FileState::Loading(_) | FileState::Downloading(_)
-            ) {
-                let name = name(sound.id);
-                return Err(SessionError::say(format!(
-                    "Wait until “{name}” has loaded."
-                )));
-            } else {
+            let frames = self.zone_frames(&sound.zone);
+            if frames.is_none() {
+                if matches!(
+                    self.file_state(sound.zone.file),
+                    FileState::OnDisk | FileState::Loading(_) | FileState::Downloading(_)
+                ) {
+                    let name = name(sound.id);
+                    return Err(SessionError::say(format!(
+                        "Wait until “{name}” has loaded."
+                    )));
+                }
                 unheard.push(sound);
             }
+            all.push((sound, frames));
         }
-        samples.retain(|(heard, _)| unheard.iter().all(|sound| first(sound) != first(heard)));
+        let silent: HashSet<_> = unheard.iter().map(first).collect();
+        let mut samples = Vec::new();
+        let mut left_out = Vec::new();
+        for (sound, frames) in all {
+            match frames.filter(|_| !silent.contains(&first(&sound))) {
+                Some(frames) => samples.push((sound, frames)),
+                None => left_out.push(sound.id),
+            }
+        }
         if samples.is_empty()
             && let Some(sound) = unheard.first()
         {
@@ -96,9 +105,6 @@ impl Session {
                 "No sample could be read. Check “{name}” and try again."
             )));
         }
-        let all = self.project().sounds_in_order(slot).map(|sound| sound.id);
-        let is_heard = |id: &ZoneId| samples.iter().any(|(sound, _)| sound.id == *id);
-        let left_out = all.filter(|id| !is_heard(id)).collect();
         let task = Task::start(move |signals| {
             let count = samples.len() as f32;
             let of = |(i, (heard, samples)): (usize, (Sound, Arc<[f32]>))| {

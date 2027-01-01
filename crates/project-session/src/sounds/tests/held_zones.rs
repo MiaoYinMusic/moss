@@ -413,3 +413,34 @@ fn a_second_press_of_play_ends_the_sample_in_each_mode() {
     }
 }
 
+/// Before the thread listens to them, the window waits.
+#[test]
+fn many_samples_take_no_more_time_for_each_to_map_than_few() {
+    let quickest = |count: u64| {
+        let mut rig = Rig::new("Anna");
+        let (_, slot, _) = sampler(&mut rig, &[second(FILE, 0)]);
+        rig.edit(|e| {
+            (0..count).try_for_each(|n| {
+                let whole = Zone::new(FILE, 3 * SECOND);
+                let zone = Zone {
+                    start: n,
+                    end: n + 300,
+                    ..whole
+                };
+                e.add_zone(slot, zone).map(drop)
+            })
+        })
+        .unwrap();
+        let time = |_| {
+            let begin = Instant::now();
+            let search = rig.map_by_pitch(slot, None).unwrap();
+            let time = begin.elapsed();
+            drop(search);
+            time
+        };
+        (0..8).map(time).min().unwrap()
+    };
+    // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
+    let [few, many] = [500, 8_000].map(quickest);
+    assert!(many < 100 * few, "{few:?} and {many:?}");
+}

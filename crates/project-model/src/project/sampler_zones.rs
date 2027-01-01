@@ -161,7 +161,17 @@ impl Project {
     }
     /// The same, and those that take turns with a zone come behind it, as people read them.
     pub fn sounds_in_order(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
-        let with_turns = move |(id, _)| self.sound(id).into_iter().chain(self.turns_of(id));
+        // One pass over all of them, because a Sampler can have thousands.
+        let mut turns: HashMap<_, Vec<_>> = HashMap::new();
+        for sound in self.sounds(slot) {
+            if let Some(first) = sound.turn_of {
+                turns.entry(first).or_default().push(sound);
+            }
+        }
+        let with_turns = move |(id, _)| {
+            let turns = turns.remove(&id).into_iter().flatten();
+            self.sound(id).into_iter().chain(turns)
+        };
         self.zones(slot).flat_map(with_turns)
     }
     /// The recordings that take turns with a zone, without itself.
