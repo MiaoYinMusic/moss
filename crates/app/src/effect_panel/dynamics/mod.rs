@@ -596,9 +596,10 @@ fn status(
         .child(placed(max).child(button))
 }
 
-/// Says that everybody hears something else than the sound, and ends that.
+/// Says that everybody hears something else than the sound, and ends that. A device that is off
+/// leaves the sound alone.
 fn notice(panel: &Panel, cx: &Context<Panel>) -> Option<Stateful<Div>> {
-    let (_, live) = panel.family.as_ref()?;
+    let (_, live) = panel.family.as_ref().filter(|_| !panel.data.bypassed)?;
     let heard = |id| live.read(cx).shown().heard.get(&id).copied();
     let has = |id| heard(id).is_some_and(|value| value != 0.);
     // With both on one hears the detector alone.

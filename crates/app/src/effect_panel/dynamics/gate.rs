@@ -256,7 +256,7 @@ fn status_words(layout: Layout, shown: &Shown, reduction: Option<f32>) -> Vec<(F
     let reduction = reduction.filter(|_| shown.is_on && shown.song.is_playing);
     let frame = reduction_frame(layout);
     let (number, y, _, h) = frame;
-    let listening = shown.heard[&LISTEN] != 0.;
+    let listening = shown.is_on && shown.heard[&LISTEN] != 0.;
     let (says, green) = state(Levels::of(shown.heard).duck, reduction);
     let state = div()
         .debug_selector(|| "gate-state".into())

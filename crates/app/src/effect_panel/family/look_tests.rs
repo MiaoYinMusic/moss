@@ -355,6 +355,40 @@ fn a_round_grip_turns_its_number(cx: &mut TestAppContext) {
     assert!((moved.top() - grip.top() + px(10.)).abs() < px(0.5));
 }
 
+#[gpui::test]
+fn a_device_that_is_off_says_of_nobody_that_they_hear_something_else(cx: &mut TestAppContext) {
+    const LISTEN: u16 = 23;
+    const DELTA: u16 = 28;
+    for (effect, id) in [
+        (Effect::Compressor, LISTEN),
+        (Effect::Compressor, DELTA),
+        (Effect::Limiter, DELTA),
+        (Effect::Gate, LISTEN),
+    ] {
+        let device = Face::Fx(effect);
+        let family = Family::of(device).unwrap();
+        let (_, cx) = example::tests::open_example(cx, device, family);
+        let gold = |cx: &mut VisualTestContext| {
+            paint(cx);
+            let gold = gpui::Background::from(gpui::Hsla::from(gpui::rgb(0xedc456)));
+            let quads = cx.update(|w, _| w.painted_quads());
+            let is_there = quads.iter().any(|quad| quad.background == gold);
+            (is_there, cx.debug_bounds("monitor-notice").is_some())
+        };
+        let press = |cx: &mut VisualTestContext, button| {
+            let at = center(cx, button);
+            cx.simulate_click(at, Modifiers::none());
+        };
+        assert_eq!(gold(cx), (false, false), "{effect:?}");
+        press(cx, format!("knob-{id}").leak());
+        assert_eq!(gold(cx), (true, true), "{effect:?}");
+        press(cx, "effect-power");
+        assert_eq!(gold(cx), (false, false), "{effect:?} is off");
+        press(cx, "effect-power");
+        assert_eq!(gold(cx), (true, true), "{effect:?} is on again");
+    }
+}
+
 /// The power button, tabs and switches are all on the same green while it is on.
 #[gpui::test]
 fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
@@ -362,6 +396,9 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
         Face::Fx(Effect::Delay),
         Face::Fx(Effect::Reverb),
         Face::Fx(Effect::Compressor),
+        Face::Fx(Effect::Limiter),
+        Face::Fx(Effect::Gate),
+        Face::Fx(Effect::Gain),
         Face::Fx(Effect::Eq),
         Face::Instrument(Instrument::Drums),
         Face::Midi(MidiEffect::Arpeggiator),
@@ -376,6 +413,10 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
             quads.iter().filter(|quad| quad.background == lit).count()
         };
         assert!(green(cx) > 1, "{device:?} has a lit button");
+        let power = center(cx, "effect-power");
+        cx.simulate_click(power, Modifiers::none());
+        assert_eq!(green(cx), 0, "{device:?} at once");
+        // Then the song says the same.
         panels.update(cx, |panels, cx| {
             let sound = Sound {
                 device: Some(device),

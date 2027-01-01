@@ -177,6 +177,7 @@ impl Panel {
             .when_some(behind, |d, behind| d.bg(behind));
         let power = self.pressed(power, "effect-power", cx, move |p, _, _, cx| {
             p.data.bypassed = on;
+            p.follow_power(cx);
             p.follow_family(cx);
             cx.emit(PanelEvent::Bypass { slot, bypassed: on });
             cx.notify();

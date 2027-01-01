@@ -1139,8 +1139,13 @@ pub(in crate::effect_panel) fn monitor(
     shape: Option<Icon>,
     name: Text,
 ) -> Stateful<Div> {
-    let quiet = is_quiet(params, id);
-    let face = monitor_face(params.value(id) != 0., quiet, shape, name.look_up())
+    let (is_on, quiet) = (params.value(id) != 0., is_quiet(params, id));
+    let name = name.look_up();
+    let face = match is_on && params.is_off() {
+        true => signed(button_of(params, true, quiet), quiet, shape, name),
+        false => monitor_face(is_on, quiet, shape, name),
+    };
+    let face = face
         .gap(px(6.))
         .children(params.place(id))
         .children(automation(params, id, true))
@@ -1154,11 +1159,15 @@ pub(in crate::effect_panel) fn monitor_face(
     shape: Option<Icon>,
     name: &'static str,
 ) -> Div {
-    let (face, ink) = if on {
+    let face = if on {
         (gold(quiet), NOTICE_INK)
     } else {
         (button(false, quiet), INK)
     };
+    signed(face, quiet, shape, name)
+}
+
+fn signed((face, ink): (Div, u32), quiet: bool, shape: Option<Icon>, name: &'static str) -> Div {
     face.children(shape.map(|shape| icon(shape, 14., field_color(ink, quiet))))
         .child(name)
 }

@@ -436,3 +436,28 @@ fn a_hundred_pictures_of_eight_moving_eq_bands(cx: &mut TestAppContext) {
         begin.elapsed().as_secs_f64() * 1000. / PICTURES as f64
     );
 }
+
+/// The other tests count what is made again. This one is about drawing the window at all.
+#[test]
+fn an_eq_asks_for_nothing_when_the_sound_is_over() {
+    let fourth = EqBand::of(4);
+    let values: BTreeMap<_, _> = (Effect::Eq.parameters().iter())
+        .map(|knob| (knob.id, knob.default))
+        .chain([(fourth.range, -6.), (fourth.threshold, -40.)])
+        .collect();
+    let mut bench = Bench::new(Effect::Eq, &values);
+    let mut eq = Eq::default();
+    let mut hear = |bench: &Bench| bench.tell(|news| eq.hear(news, Open::default()));
+    let tone = |n: i64| [(0.5 * (TAU * 600. * n as f64 / RATE).sin()) as f32; 2];
+    hear(&bench);
+    bench.play(24_000, &tone, None);
+    assert!(hear(&bench).pictures);
+    for frame in 0..30 {
+        bench.stand(1_600, &|_| [0.; 2]);
+        let wants = hear(&bench);
+        // The last sound stays live for a moment.
+        if frame >= 10 {
+            assert!(!wants.pictures && !wants.controls, "{frame}");
+        }
+    }
+}
