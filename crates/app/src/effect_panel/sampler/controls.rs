@@ -101,7 +101,7 @@ const OF_THE_MAP: [Parameter; 9] = [
     Parameter::new(KEYS_HIGH, n!("High").0, KEY, 127.),
     Parameter::new(VELOCITY_LOW, n!("Low").0, VELOCITY_EDGE, 1.),
     Parameter::new(VELOCITY_HIGH, n!("High").0, VELOCITY_EDGE, 127.),
-    Parameter::new(CHOKE, n!("Choke").0, range(0., 64., 127., Unit::Count), 0.),
+    Parameter::new(CHOKE, n!("Choke").0, range(0., 64., 255., Unit::Count), 0.),
     Parameter::new(GAIN, n!("Gain").0, range(-96., 0., 24., Unit::Decibels), 0.),
     Parameter::new(PAN, n!("Pan").0, range(-100., 0., 100., Unit::Percent), 0.),
     Parameter::new(
@@ -322,7 +322,15 @@ fn turn(numbers: &BTreeMap<u16, f64>, shown: &Shown) -> Turned {
     if set.len() > 1 {
         return trimmed(numbers, shown, view, &set);
     }
-    Turned::Zone(zone, moved(view, &set, numbers))
+    placed(view, moved(view, &set, numbers))
+}
+
+/// A hand can hold a number and leave it where it is, and the song has no step for that.
+fn placed(view: &ZoneView, zone: Zone) -> Turned {
+    if zone == view.zone {
+        return Turned::Once(PanelEvent::DropZones);
+    }
+    Turned::Zone(view.id, zone)
 }
 
 /// Start belongs to the first slice and End to the last one. Together they move all of them.
@@ -330,7 +338,7 @@ fn trimmed(numbers: &BTreeMap<u16, f64>, shown: &Shown, view: &ZoneView, set: &[
     let before = places_of(&view.zone, set);
     let ways = [0, 1].map(|n| way(numbers, &before, n));
     let (at, end) = match ways {
-        [0, 0] => return Turned::Zone(view.id, view.zone),
+        [0, 0] => return Turned::Once(PanelEvent::DropZones),
         [one, other] if one == other => {
             let room = view.frames().saturating_sub(before[1]);
             let shift = SliceEdit::Shift(one.clamp(-(before[0] as i64), room as i64));
@@ -346,7 +354,7 @@ fn trimmed(numbers: &BTreeMap<u16, f64>, shown: &Shown, view: &ZoneView, set: &[
     let id = set[at].0;
     let piece = shown.data.zones.iter().find(|view| view.id == id);
     piece.map_or(NEUTRAL, |piece| {
-        Turned::Zone(id, Trim::moved(piece, end, false, ways[end]))
+        placed(piece, Trim::moved(piece, end, false, ways[end]))
     })
 }
 
@@ -443,6 +451,12 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
                 VELOCITY_HIGH => Some(t!("Velocity High")),
                 _ => None,
             };
+            // In its row "Keys" or "Velocity".
+            let name = match id {
+                KEYS_LOW | VELOCITY_LOW => Some(t!("Low")),
+                KEYS_HIGH | VELOCITY_HIGH => Some(t!("High")),
+                _ => None,
+            };
             let says = if id <= KEYS_HIGH {
                 parts::notes::key_name(value as u8)
             } else if id == CHOKE && value == 0. {
@@ -454,6 +468,7 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
                 id,
                 Note {
                     says: Some(says),
+                    name,
                     whole_name,
                     typed: if id == CHOKE {
                         Some(Rc::new(|text| {

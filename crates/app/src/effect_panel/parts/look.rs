@@ -835,17 +835,17 @@ pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
 }
 
 /// The same for a choice that is no parameter, such as the scale of a picture. `choose` gets the
-/// number of the item. `also` stands dim behind the chosen name, such as how many there are.
+/// number of the item. `now` is the name in the field, and `also` stands dim behind it, such as how
+/// many there are.
 pub(in crate::effect_panel) fn own_choice(
     panel: &Panel,
     key: &'static str,
     name: Text,
     items: Vec<SharedString>,
-    (chosen, also): (usize, Option<SharedString>),
+    (chosen, now, also): (usize, SharedString, Option<SharedString>),
     choose: impl Fn(&mut Panel, usize, &mut Context<Panel>) + 'static,
     cx: &Context<Panel>,
 ) -> Div {
-    let now = items[chosen].clone();
     let face = field(FIELD, 10., false)
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
         .hover(|s| s.bg(rgb(HOVER)))

@@ -88,7 +88,7 @@ static VOICES: Family = Family {
             "lane",
             n!("Page"),
             lanes,
-            (lane.into(), None),
+            (lane.into(), "Here".into(), None),
             choose,
             cx,
         );

@@ -340,11 +340,9 @@ fn whatever_takes_the_picture_away_ends_the_pull(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_ends_are_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext) {
-    let (stand, cx) = stand(cx);
-    let focused = |cx: &mut VisualTestContext| {
-        let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
-        cx.update(|w, cx| numbers.read(cx).focused(w))
-    };
+    let (mut stand, cx) = stand(cx);
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    let focused = |cx: &mut VisualTestContext| cx.update(|w, cx| numbers.read(cx).focused(w));
     let panel = stand.panel(cx);
     cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, START, w, cx)));
     paint(cx);
@@ -369,9 +367,13 @@ fn the_ends_are_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext)
         cx.simulate_keystrokes(key);
         paint(cx);
         let told = stand.told();
-        let [PanelEvent::Zone(_, zone)] = told[..] else {
+        let [PanelEvent::Zone(id, zone)] = told[..] else {
             panic!("{key}: {told:?}");
         };
+        stand.change(cx, |data| {
+            let view = data.zones.iter_mut().find(|view| view.id == id);
+            view.unwrap().zone = zone;
+        });
         let end = zone.sustain.unwrap().1;
         assert_eq!(end as i64 - last as i64, way, "{key}");
         last = end;

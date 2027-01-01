@@ -340,7 +340,7 @@ msgid "Added {address}. To use it, choose it above."
 msgstr "已添加 {address}。要使用它，请在上方选取。"
 
 msgid "After Release"
-msgstr "释音后"
+msgstr "松键后"
 
 msgid "After installing a plug-in, scan for new plug-ins."
 msgstr "安装插件后，请扫描新插件。"

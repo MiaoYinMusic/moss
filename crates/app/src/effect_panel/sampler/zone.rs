@@ -121,17 +121,12 @@ pub(super) fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let shown = live.read(cx).shown();
     let small = is_low(layout);
     let Some(hand) = InHand::of(&shown) else {
-        let [zone, _] = mapping::frames(layout);
-        let round_robin = heading(t!("Round Robin"))
-            .text_color(rgb(DIM))
-            .opacity(0.55);
-        let title = parts::placed((561., top_of(layout), 200., 24.)).child(round_robin);
-        return div().child(title).when(!panel.is_browsing(), |cards| {
-            let width = layout.width - 2. * zone.0;
-            let face = parts::placed((zone.0, zone.1, width, zone.3));
-            let face = face.flex().items_center().justify_center();
-            cards.child(face.child(stage::add_sample(panel, false, cx)))
-        });
+        let add = div()
+            .flex_none()
+            .child(stage::add_sample(panel, false, cx).px(px(11.)));
+        let card = parts::placed(layout.knobs()).flex();
+        let card = card.items_center().justify_center().child(add);
+        return div().when(!panel.is_browsing(), |cards| cards.child(card));
     };
     let open = hand.recording();
     let first = hand.view.id;
@@ -184,11 +179,10 @@ fn zone_head(
         cx,
     )
     .w_auto();
+    // The name beside it can be that of a single recording.
     let remove = remove.when(count > 1, |button| {
-        button.tooltip(widgets::tip(t!(
-            "Remove all {count} recordings in this zone",
-            count
-        )))
+        let says = t!("Remove all {count} recordings in this zone", count);
+        button.aria_label(says.clone()).tooltip(widgets::tip(says))
     });
     let line = parts::placed((55., top, 476., 24.))
         .flex()
@@ -459,6 +453,9 @@ fn row_key(panel: &mut Panel, e: &KeyDownEvent, cx: &mut Context<Panel>) -> bool
             if to != at {
                 choose(panel, all[to], cx);
             }
+        }
+        _ if !e.keystroke.modifiers.modified() && e.keystroke.key == "enter" => {
+            stage::listen(panel, id, cx);
         }
         _ if !e.keystroke.modifiers.modified()
             && matches!(e.keystroke.key.as_str(), "delete" | "backspace") =>

@@ -182,7 +182,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 - `#instrument-slot` 打开乐器窗口。Synth 等窗口用 `#instrument-presets` 打开预置列表。Drums 和 Sampler 等窗口用 `#preset-name` 打开预置浏览器。`#preset-0` 是第一项。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
-- Sampler 的 `#Page-0` 到 `#Page-2` 打开“采样”“映射”和“调制”页。在“采样”页，`#tab-2040-0` 到 `#tab-2040-2` 选择播放方式，`#tab-60101-1` 打开正向循环。`#grip-60105` 到 `#grip-60108` 依次为开始、结束、循环开始和循环结束。`#grip-60102` 是交叉渐变。在“映射”页，`#mapping-zone-ID` 按 ID 选择区域，`#mapping-map` 打开“映射”菜单，`#add-turns` 为轮换采样添加录音。`#mapping-turn-ID` 打开其中一个录音，`#mapping-remove-ID` 移除它。
+- Sampler 的 `#Page-0` 到 `#Page-2` 打开“采样”“映射”和“调制”页。在“采样”页，`#tab-2040-0` 到 `#tab-2040-2` 选择播放方式，`#tab-60101-1` 打开正向循环。`#grip-60105` 到 `#grip-60108` 依次为开始、结束、循环开始和循环结束。`#grip-60102` 是交叉渐变，渐变有长度后才出现。在此之前请在 `#knob-60102` 中输入。在“映射”页，`#mapping-zone-ID` 按 ID 选择区域，`#mapping-map` 打开“映射”菜单，`#add-turns` 为轮换采样添加录音。`#mapping-turn-ID` 打开其中一个录音，`#mapping-remove-ID` 移除它。
 
 ```sh
 scripts/ui-tests/run-two-windows.sh target/midifx scripts/ui-tests/midifx.py

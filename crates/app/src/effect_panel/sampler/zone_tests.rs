@@ -583,3 +583,80 @@ fn a_row_picture_changes_only_when_its_recording_changes(cx: &mut TestAppContext
     hear(&stand, heard::notes(&[(17, 100, 0.5)]), cx);
     assert_eq!(counts(&stand, cx), [wave, rows + 1]);
 }
+
+#[gpui::test]
+fn the_rows_keys_and_velocity_say_low_and_high(cx: &mut TestAppContext) {
+    let (stand, cx) = map(cx, LARGE, 8, example::piano);
+    stand.read(cx, |panel, cx| {
+        let numbers = panel.numbers(cx);
+        for (ids, whole) in [
+            ([KEYS_LOW, KEYS_HIGH], [t!("Key Low"), t!("Key High")]),
+            (
+                [VELOCITY_LOW, VELOCITY_HIGH],
+                [t!("Velocity Low"), t!("Velocity High")],
+            ),
+        ] {
+            assert_eq!(ids.map(|id| numbers.name(id)), [t!("Low"), t!("High")]);
+            assert_eq!(ids.map(|id| numbers.whole_name(id)), whole);
+        }
+    });
+}
+
+#[gpui::test]
+fn before_the_first_sample_one_card_has_a_button_as_wide_as_its_words(cx: &mut TestAppContext) {
+    for layout in [LARGE, LOW] {
+        let (stand, cx) = map(cx, layout, 1, |data| {
+            data.zones.clear();
+            data.turns.clear();
+        });
+        let button = place(cx, "add-first-sample").unwrap();
+        assert!(button.size.width < px(160.), "{button:?}");
+        let (x, _, wide, _) = layout.knobs();
+        let window = place(cx, "effect-7").unwrap();
+        let middle = window.left() + px(x + wide / 2.);
+        assert!((button.center().x - middle).abs() < px(1.));
+        click(cx, "add-first-sample");
+        assert_eq!(stand.told(), [PanelEvent::AddSamples(7)]);
+    }
+}
+
+#[gpui::test]
+fn a_root_leaves_any_choke_group_as_it_is(cx: &mut TestAppContext) {
+    let (mut stand, cx) = map(cx, LARGE, 8, example::piano);
+    stand.change(cx, |data| data.zones[7].zone.choke = 200);
+    assert_eq!(stand.own_value(CHOKE, cx), 200.);
+    set(&stand, cx, ROOT, 66.);
+    assert_eq!(written(&stand, 8).choke, 200);
+}
+
+#[gpui::test]
+fn a_gain_on_the_map_leaves_the_way_of_cutting_alone(cx: &mut TestAppContext) {
+    use super::cuts::CUT_BY;
+    let (mut stand, cx) = map(cx, LARGE, 1, example::one_break);
+    let sample = Open {
+        page: SAMPLE,
+        ..stand.open(cx)
+    };
+    stand.change(cx, |data| {
+        data.values.insert(MODE, SLICE);
+    });
+    stand.show(cx, sample);
+    set(&stand, cx, CUT_BY, 2.);
+    stand.show(cx, example::mapped(1));
+    stand.told();
+    set(&stand, cx, GAIN, -3.);
+    written(&stand, 1);
+    stand.show(cx, sample);
+    assert_eq!(stand.own_value(CUT_BY, cx), 2.);
+}
+
+#[gpui::test]
+fn return_plays_the_row_that_is_open(cx: &mut TestAppContext) {
+    let (stand, cx) = map(cx, LARGE, 17, example::piano);
+    focus(&stand, cx, "mapping-turns");
+    cx.simulate_keystrokes("enter");
+    assert_eq!(
+        stand.told(),
+        [PanelEvent::Preview(ZoneId::from_raw(17), true)]
+    );
+}

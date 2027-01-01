@@ -135,11 +135,7 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
         false => known.id == view.turn_of.unwrap_or(view.id),
     };
     let chosen = all.iter().position(is_here).unwrap_or(0);
-    let mut names: Vec<SharedString> = all.iter().map(|view| view.name.clone().into()).collect();
-    if let Some(name) = names.get_mut(chosen) {
-        // One of its recordings that take turns can be open.
-        *name = view.name.clone().into();
-    }
+    let names = all.iter().map(|view| view.name.clone().into()).collect();
     let ids: Vec<_> = all.iter().map(|view| view.id).collect();
     let (n, count) = (chosen + 1, all.len());
     let also: SharedString = t!("{n} of {count}", n, count).into();
@@ -161,7 +157,8 @@ fn picker(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> Div {
         "sample",
         n!("Sample"),
         names,
-        (chosen, Some(also)),
+        // One of its recordings that take turns can be open.
+        (chosen, view.name.clone().into(), Some(also)),
         choose,
         cx,
     );

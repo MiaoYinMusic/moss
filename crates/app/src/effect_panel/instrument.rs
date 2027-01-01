@@ -293,8 +293,8 @@ impl Panel {
             find(before.id)
                 .is_none_or(|after| saved(before) != saved(after) || before.name != after.name)
         };
-        // Each number of the page Sample goes into the zone of now when the hand lets go. But a pull
-        // at slices counts from the places that they had.
+        // Each number of the page Sample goes into the zone of now when the hand lets go. But a
+        // place counts from where it was, and it would undo what somebody else has done.
         let slices = |data: &PanelData| {
             let all = data.zones.iter().map(|view| (view.id, view.zone));
             let set = open.map(|view| moss_project_model::slice_set(view.id, all));
@@ -303,8 +303,15 @@ impl Panel {
                 .map(|(id, zone)| (id, zone.start, zone.end))
                 .collect::<Vec<_>>()
         };
+        let places = |view: &ZoneView| {
+            let zone = &view.zone;
+            let ends = (zone.start, zone.end);
+            (zone.file, ends, zone.sustain, zone.crossfade)
+        };
+        let is_moved = open.is_some_and(|open| find(open.id).map(places) != Some(places(open)));
         let is_slicing = self.value(sampler::MODE, cx) == sampler::SLICE;
-        let mut changed_in_hand = is_held && is_slicing && slices(&self.data) != slices(data);
+        let is_cut = is_slicing && slices(&self.data) != slices(data);
+        let mut changed_in_hand = is_held && (is_moved || is_cut);
         if now.and_then(find).is_none()
             && let Some(first) = open.and_then(|view| view.turn_of).and_then(find)
         {

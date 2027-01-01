@@ -119,7 +119,7 @@ pub(super) struct Cutting {
     /// Why there are no slices, or not those that one could expect.
     notice: RefCell<Option<(FileHash, String)>>,
     /// Cut this one as soon as its hits are known.
-    waiting: Cell<Option<ZoneId>>,
+    waiting: Cell<Option<(ZoneId, FileHash)>>,
     /// The border in the hand is beyond its neighbour, so letting go of it removes it.
     pub goes: Rc<Cell<bool>>,
 }
@@ -130,7 +130,8 @@ impl Cutting {
         let notice = (view.zone.file, cut.notice.clone());
         self.notice
             .replace(Some(notice).filter(|(_, notice)| !notice.is_empty()));
-        self.waiting.set(cut.waits.then_some(view.id));
+        self.waiting
+            .set(cut.waits.then_some((view.id, view.zone.file)));
     }
 
     /// Somebody has set or removed a border, so nothing else has made these slices.
@@ -299,7 +300,8 @@ fn border(to: f64, shown: &Shown, view: &ZoneView, set: &[Piece]) -> Turned {
 /// A hand has let go of these numbers, and what the song does not keep stays here.
 pub(super) fn let_go(own: &Sounding, numbers: &BTreeMap<u16, f64>, shown: &Shown, is_kept: bool) {
     let goes = own.cutting.goes.take();
-    let view = sample(shown.data, shown.open).filter(|_| is_kept && is_slicing(shown));
+    let view = sample(shown.data, shown.open)
+        .filter(|_| is_kept && shown.open.page == SAMPLE && is_slicing(shown));
     let Some(view) = view else {
         return;
     };
@@ -324,7 +326,8 @@ pub(super) struct Slices {
 impl Slices {
     /// None outside of the mode Slice.
     pub fn in_hand(shown: &Shown, view: &ZoneView, turned: &Turned) -> Option<Self> {
-        if !is_slicing(shown) {
+        // The model cuts no sample into slices that takes turns with another one.
+        if !is_slicing(shown) || view.turn_of.is_some() {
             return None;
         }
         let mut all = set_of(shown, view);
@@ -492,7 +495,7 @@ impl Panel {
         let shown = live.read(cx).shown();
         let cutting = &shown.own::<Sounding>().cutting;
         let mut edit = None;
-        if cutting.waiting.get() != id {
+        if cutting.waiting.get() != open.map(|view| (view.id, view.zone.file)) {
             cutting.stops_waiting();
         } else if let Some(view) = open.filter(|view| view.analysis.is_some() && !is_busy)
             && cutting.waiting.get().is_some()

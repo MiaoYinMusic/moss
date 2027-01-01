@@ -415,6 +415,85 @@ fn a_shorter_new_sample_does_not_take_the_trim_out_of_the_hand(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn a_friend_who_trims_the_sample_takes_it_out_of_my_hand(cx: &mut TestAppContext) {
+    use super::controls::START;
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let from = ends_tests::grip(cx, START);
+    let to = pull(cx, from, (40., 0.));
+    assert!(matches!(
+        stand.told().last(),
+        Some(PanelEvent::HoldZone(..))
+    ));
+    stand.change(cx, |data| data.zones[1].zone.start += 7_000);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn an_end_typed_where_it_is_writes_nothing(cx: &mut TestAppContext) {
+    use super::controls::END;
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let end = stand.own_value(END, cx);
+    stand.panel(cx).update(cx, |panel, cx| {
+        panel.numbers.as_ref().unwrap().update(cx, |numbers, cx| {
+            numbers.set(vec![(END, end)], cx);
+        });
+    });
+    paint(cx);
+    let written = |event: &PanelEvent| matches!(event, PanelEvent::Zone(..));
+    assert!(!stand.told().iter().any(written));
+}
+
+#[gpui::test]
+fn hits_of_another_file_cut_nothing(cx: &mut TestAppContext) {
+    use super::cuts::{CUT_BY, SENSITIVITY};
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.clone();
+    stand.change(cx, |data| data.zones[0].analysis = None);
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| {
+        p.set(vec![(CUT_BY, 0.), (SENSITIVITY, 100.)], cx)
+    });
+    paint(cx);
+    stand.told();
+    stand.change(cx, |data| data.zones[0].zone.file = FileHash([42; 32]));
+    stand.change(cx, |data| data.zones[0].analysis = hits);
+    let cuts = |event: &PanelEvent| matches!(event, PanelEvent::Slice(..));
+    assert!(!stand.told().iter().any(cuts));
+}
+
+#[gpui::test]
+fn a_recording_that_takes_turns_offers_no_slices(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::piano(data);
+        data.values.insert(MODE, SLICE);
+    });
+    for (chosen, has_slices) in [(8, true), (17, false)] {
+        stand.show(cx, example::open(chosen));
+        assert_eq!(place(cx, "learn-key").is_some(), has_slices, "{chosen}");
+        assert_eq!(place(cx, "knob-60109").is_some(), has_slices, "{chosen}");
+        assert!(place(cx, "grip-60105").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_list_of_samples_names_what_it_opens(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::piano);
+    stand.show(cx, example::open(17));
+    assert!(homes::said(cx).contains("Felt Piano F3 mf 2"));
+    click(cx, "sample");
+    paint(cx);
+    click(cx, "option-7");
+    assert_eq!(stand.open(cx).chosen, Some(8));
+    assert!(!homes::said(cx).contains("Felt Piano F3 mf 2"));
+}
+
+#[gpui::test]
 fn a_one_frame_loop_has_four_separate_end_grips(cx: &mut TestAppContext) {
     use super::controls::{END, LOOP_END, LOOP_START, START};
     for layout in SIZES {

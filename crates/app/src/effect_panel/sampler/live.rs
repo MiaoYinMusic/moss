@@ -90,6 +90,8 @@ impl Alive for Sounding {
     fn grounds(&self, shown: &Shown, layout: Layout) -> Vec<Frame> {
         match shown.open.page {
             SAMPLE => Vec::new(),
+            // Before the first sample there is one wide card with a button.
+            MAPPING if shown.data.zones.is_empty() => vec![layout.knobs()],
             MAPPING => mapping::frames(layout).into(),
             _ => modulation::frames(layout).into(),
         }
