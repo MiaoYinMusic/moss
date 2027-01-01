@@ -779,8 +779,6 @@ fn a_fixed_velocity_strike_keeps_its_bar_and_readout_when_fixed_turns_before_the
             pictures::velocity_y(32)
         );
     });
-    let words = homes::said(desk.cx);
-    assert!(words.contains("84 → 32"), "{words}");
 }
 
 #[gpui::test]

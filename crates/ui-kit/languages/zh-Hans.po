@@ -4616,7 +4616,7 @@ msgid "Minimum"
 msgstr "最小"
 
 msgid "Minimum is above Maximum"
-msgstr "最小值高于最大值"
+msgstr "“最小”高于“最大”"
 
 msgid "Minor"
 msgstr "小调"
