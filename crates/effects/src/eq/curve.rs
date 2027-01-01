@@ -62,6 +62,11 @@ impl EqCurve {
         !self.bands[band].1.is_empty()
     }
 
+    /// What the knobs give a band, in dB: its Gain with Amount in it. 0 for a cut and a notch.
+    pub fn gain(&self, band: usize) -> f64 {
+        self.bands[band].0.gain
+    }
+
     /// How far the sound can move a band, in dB: its Range with Amount in it.
     pub fn range(&self, band: usize) -> f64 {
         self.bands[band].0.range
