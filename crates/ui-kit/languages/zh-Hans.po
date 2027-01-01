@@ -11756,6 +11756,9 @@ msgstr "{gap}，因此其中可能有一处空白。"
 msgid "{gap}. Try again. If that does not help, bypass the plug-in."
 msgstr "{gap}。请再试一次。如果还不行，请将这个插件旁通。"
 
+msgid "{group} {name}"
+msgstr "{group} {name}"
+
 msgid "{input} and following"
 msgstr "从 {input} 起依次分配"
 

@@ -221,7 +221,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let label = match (&target, p.items()) {
-            (Target::Tab(_, i), Some(items)) => text::item_of(p, items[*i]),
+            (Target::Tab(_, i), Some(items)) => text::item_of(p, items[*i]).into(),
             _ => self.whole_name(id),
         };
         let pressed = target.clone();
@@ -232,7 +232,7 @@ impl Parameters {
         };
         let is_short = matches!(target, Target::Knob(_) | Target::Ring(_))
             && self.note(id).is_some_and(|note| note.name.is_some());
-        let tip = tip.or_else(|| is_short.then(|| label.to_owned()));
+        let tip = tip.or_else(|| is_short.then(|| label.to_string()));
         let tip = self.hint(tip, ids);
         if let Some(asked) = &mut *self.asked.borrow_mut() {
             asked.extend(ids);
@@ -248,7 +248,7 @@ impl Parameters {
         let button = element
             .debug_selector(|| key.clone())
             .accessibility_id(key.clone())
-            .aria_label(label)
+            .aria_label(label.clone())
             .when_some(self.description(ids), |button, description| {
                 button.aria_description(description)
             })
