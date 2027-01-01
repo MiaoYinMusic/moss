@@ -3,8 +3,9 @@
 use super::cuts::{
     BORDER, CUSTOM, CUT_BY, DIVISION, FIRST_KEY, ORDER, PARTS, SENSITIVITY, SLICE_KEY, TEMPO,
 };
-use super::ends_tests::{escape, grip};
+use super::ends_tests::{escape, grip, zoom_at};
 use super::tests::{Stand, let_go, paint, place, pull};
+use super::wave_tests::part;
 use super::*;
 use crate::effect_panel::tests::{center, click, double};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
@@ -635,12 +636,51 @@ fn a_click_auditions_a_slice_and_only_cuts_the_open_one_by_hand(cx: &mut TestApp
     };
     assert_eq!(id, slice(6));
     assert!(frame.abs_diff(6 * HIT + HIT / 2) < 150, "{frame}");
+    assert!(place(cx, "split-hint").is_some());
     give(&stand, &[(CUT_BY, BY_PARTS)], cx);
     stand.told();
     cx.simulate_click(at, Modifiers::none());
     paint(cx);
     assert_eq!(stand.open(cx).chosen, Some(slice(6).raw()));
     assert_eq!(stand.told(), audition);
+}
+
+#[gpui::test]
+fn a_click_on_a_sample_that_takes_turns_only_plays_it(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::piano(data);
+        data.values.insert(MODE, SLICE);
+    });
+
+    // The zone itself, and then another recording of it.
+    for (chosen, keys) in [(8, BORDER), (17, controls::START)] {
+        stand.show(cx, example::open(chosen));
+        give(&stand, &[(CUT_BY, BY_HAND)], cx);
+        stand.told();
+        let wave = place(cx, "wave").unwrap();
+        cx.simulate_click(wave.center(), Modifiers::none());
+        paint(cx);
+        let told = stand.told();
+        let cuts = told.iter().any(|it| matches!(it, PanelEvent::Slice(..)));
+        assert!(!cuts, "{chosen} {told:?}");
+        let plays = told.contains(&PanelEvent::Preview(ZoneId::from_raw(8), true));
+        assert_eq!(plays, chosen == 8, "{told:?}");
+        assert!(place(cx, "split-hint").is_none());
+        let panel = stand.panel(cx);
+        let focused = cx.update(|w, cx| panel.read(cx).numbers(cx).focused(w));
+        assert_eq!(focused, Some(keys), "{chosen}");
+    }
+}
+
+#[gpui::test]
+fn the_zoom_wheel_works_over_the_border_of_another_slice(cx: &mut TestAppContext) {
+    let (stand, cx) = sliced(cx, 4);
+    let before = part(&stand, cx);
+    zoom_at(center(cx, "border-9"), cx);
+    paint(cx);
+    assert!(part(&stand, cx).span < before.span);
+    assert!(stand.told().is_empty());
 }
 
 #[gpui::test]

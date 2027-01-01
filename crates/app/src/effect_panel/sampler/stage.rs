@@ -262,7 +262,11 @@ fn cut_line(panel: &Panel, view: &ZoneView, slices: &Slices, top: f32, cx: &Cont
                 .child(wide(54., choice(numbers, DIVISION)))
                 .child(wide(108., datum(numbers, TEMPO))),
             Way::Equal => row.child(wide(72., datum(numbers, PARTS))),
-            Way::Manual => row.child(small(t!("Click the wave to split"))),
+            Way::Manual if cuts::has_turns(&panel.data, view.id) => row,
+            Way::Manual => {
+                let hint = small(t!("Click the wave to split"));
+                row.child(hint.debug_selector(|| "split-hint".into()))
+            }
         });
     let says: SharedString = cuts::says(panel.own::<Sounding>(cx), slices).into();
     let count = div().min_w_0().truncate().text_size(px(11.));

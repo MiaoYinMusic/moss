@@ -200,11 +200,12 @@ pub(super) fn surface(layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         };
         let at = across(panel, e.position, cx) as f32 * WIDE;
         let frame = panel.own::<Sounding>(cx).zoom.of(view).frame_at(at);
+        let turn_of = view.turn_of;
         cuts::press(panel, frame, cx);
         // The arrows go on from there.
         let own = panel.own::<Sounding>(cx);
-        let is_slicing = panel.value(MODE, cx) == SLICE;
-        let id = if is_slicing {
+        let has_slices = panel.value(MODE, cx) == SLICE && turn_of.is_none();
+        let id = if has_slices {
             BORDER
         } else {
             // A loop end may have lost its stop when the loop went away.

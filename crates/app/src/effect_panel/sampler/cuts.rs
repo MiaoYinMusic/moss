@@ -459,6 +459,11 @@ pub(super) fn join(panel: &mut Panel, cx: &mut Context<Panel>) {
     cx.emit(PanelEvent::Slice(right, SliceEdit::Join));
 }
 
+/// Whether other recordings take turns with this sample. The model does not cut it then.
+pub(super) fn has_turns(data: &PanelData, id: ZoneId) -> bool {
+    data.samples().any(|view| view.turn_of == Some(id))
+}
+
 /// A press auditions the slice there. It can cut only the slice that was already open.
 pub(super) fn press(panel: &mut Panel, frame: f64, cx: &mut Context<Panel>) {
     let Some(slices) = slices(panel, cx) else {
@@ -488,7 +493,8 @@ pub(super) fn press(panel: &mut Panel, frame: f64, cx: &mut Context<Panel>) {
         }
         return;
     };
-    let cuts = WAYS.get(panel.numbers(cx).value(CUT_BY) as usize) == Some(&Way::Manual);
+    let by_hand = WAYS.get(panel.numbers(cx).value(CUT_BY) as usize) == Some(&Way::Manual);
+    let cuts = by_hand && !has_turns(&panel.data, id);
     let room = zone.start + MIN_SLICE..=zone.end.saturating_sub(MIN_SLICE);
     if id == chosen.0 && cuts && room.contains(&frame) {
         open(panel, id, cx);
