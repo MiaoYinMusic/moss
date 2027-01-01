@@ -1,7 +1,8 @@
 //! Keep one song through edits, network partitions, a restart and a whole undo stack.
 
 use super::*;
-use crate::{DragMode, FadeType, Field, MidiEffect, PitchNote, Zone};
+use crate::project::value::Birth;
+use crate::{DragMode, FadeType, Field, MidiEffect, ObjectId, PitchNote, Placement, Value, Zone};
 use std::fs;
 
 fn instrument(e: &mut Editor, number: u16) -> Result<TrackId, EditError> {
@@ -202,13 +203,39 @@ impl Session {
         }
     }
 
-    fn exchange(&mut self) {
+    /// One of them is online for a moment. Without `settles` the changes only meet, in any order.
+    /// With it they come in the order of the server, and what cannot stand is taken back, as in
+    /// a session.
+    fn meet(&mut self, who: usize, all: bool, settles: bool) {
+        self.upload(who);
+        if !settles {
+            return self.deliver(who, all);
+        }
+        let mut missing = std::mem::take(&mut self.missing[who]);
+        missing.sort_unstable();
+        let missing = missing.into_iter();
+        let arriving = missing.map(|index| (index as u64 + 1, self.changes[index].clone()));
+        self.editors[who].receive(arriving).unwrap();
+        self.editors[who].settle_crossings().unwrap();
+        self.upload(who);
+    }
+
+    fn exchange(&mut self, settles: bool) {
         for who in 0..3 {
             self.upload(who);
         }
-        for who in 0..3 {
-            self.deliver(who, true);
+        let mut is_quiet = false;
+        for _ in 0..20 {
+            let before = self.changes.len();
+            for who in 0..3 {
+                self.meet(who, true, settles);
+            }
+            is_quiet = self.changes.len() == before;
+            if is_quiet {
+                break;
+            }
         }
+        assert!(is_quiet, "they never come to an end");
         let history = self.editors[0].history();
         for who in 0..3 {
             let e = &self.editors[who];
@@ -271,8 +298,23 @@ fn explained(error: EditError) {
     assert!(!error.to_string().trim().is_empty(), "{error:?}");
 }
 
+/// Whether somebody sees or hears it. A track takes its regions along without a word about them.
+fn is_in_song(e: &Editor, id: ObjectId) -> bool {
+    let record = e.document().record(id);
+    let is_clip = e.birth(id) == Some(&Birth::Clip);
+    record.is_some_and(|it| !it.is_deleted())
+        && (!is_clip || e.project().clip(ClipId(id)).is_some())
+}
+
+/// Undoes all that this person has done. What somebody else has written last stays as it is.
+///
+/// Only what comes back into the song with this can be at another time: it is where its section
+/// is now, see “Undo and history” in docs/en/development/project-model.md. Whether that is the
+/// right place, other tests ask, such as `what_comes_back_is_in_its_section_also_with_a_whole_track`.
 fn undo_all(e: &mut Editor) {
     let before = e.document().clone();
+    let objects = before.objects().map(|(id, _)| id);
+    let away: HashSet<_> = objects.filter(|id| !is_in_song(e, *id)).collect();
     let others: HashSet<_> = e
         .history()
         .iter()
@@ -296,21 +338,44 @@ fn undo_all(e: &mut Editor) {
             Err(err) => panic!("{err}"),
         }
     }
+    let after = e.document();
+    let place = |document: &crate::Document, id| match document.value(id, Field::PLACEMENT) {
+        Value::Placement(place) => Some(*place),
+        _ => None,
+    };
     for (object, record) in before.objects() {
+        let has_come_back = away.contains(&object) && is_in_song(e, object);
         for (field, entry) in record.entries() {
-            if others.contains(&entry.stamp) {
-                assert_eq!(
-                    e.document().value(object, field),
-                    &entry.value,
-                    "{object:?} {field:?}"
-                );
+            let now = after.value(object, field);
+            if !others.contains(&entry.stamp) || *now == entry.value {
+                continue;
             }
+            let has_only_moved = match (&entry.value, now) {
+                (Value::Placement(old), Value::Placement(new)) => {
+                    Placement { at: new.at, ..*old } == *new
+                }
+                // The end of its loop goes along with a region, but not if this person had put
+                // the region there and takes that back, too.
+                (Value::Loop(Loop::Until(old)), Value::Loop(Loop::Until(new))) => {
+                    let at = [&before, after].map(|it| place(it, object).unwrap().at);
+                    let placed = before.entry(object, Field::PLACEMENT);
+                    let is_mine = placed.is_some_and(|entry| !others.contains(&entry.stamp));
+                    is_mine || new - old == at[1] - at[0]
+                }
+                (_, Value::Integer(_)) => field == Field::START,
+                _ => false,
+            };
+            assert!(
+                has_come_back && has_only_moved,
+                "{object:?} {field:?}: {:?} is {now:?}",
+                entry.value
+            );
         }
     }
 }
 
-fn song(seed: u64, steps: usize) {
-    eprintln!("song seed {seed}");
+fn song(seed: u64, steps: usize, settles: bool) {
+    eprintln!("song seed {seed}, settles: {settles}");
     let mut s = Session::empty(SplitMix64(seed), 3);
     let root = std::env::temp_dir().join(format!("moss-song-{}-{seed}", std::process::id()));
     // An earlier process with the same number may have left one behind.
@@ -331,7 +396,7 @@ fn song(seed: u64, steps: usize) {
             .unwrap();
         e.add_send_to_new_bus(audio, "Room").unwrap();
     }
-    s.exchange();
+    s.exchange(settles);
     for step in 1..=steps {
         let who = s.below(3);
         let result = match s.below(64) {
@@ -353,12 +418,11 @@ fn song(seed: u64, steps: usize) {
         }
         check_lists(s.editors[who].project());
         if s.is_online[who] {
-            s.upload(who);
-            s.deliver(who, false);
+            s.meet(who, false, settles);
             check_lists(s.editors[who].project());
         }
         if step % 100 == 0 {
-            s.exchange();
+            s.exchange(settles);
         }
     }
     // Leave one independent, visible edit each, even if Go Back just
@@ -369,14 +433,14 @@ fn song(seed: u64, steps: usize) {
         .enumerate()
         .map(|(i, e)| e.group(NAMES[i], |e| e.add_marker(BAR, NAMES[i])).unwrap())
         .collect();
-    s.exchange();
+    s.exchange(settles);
     s.restart();
     for (i, e) in s.editors.iter().enumerate() {
         assert_eq!(e.undo_label(UndoScope::Everything), Some(NAMES[i]));
     }
     let who = s.below(3);
     undo_all(&mut s.editors[who]);
-    s.exchange();
+    s.exchange(settles);
     s.restart();
     for (i, id) in markers.iter().enumerate() {
         let present = s.editors[who]
@@ -392,9 +456,14 @@ fn song(seed: u64, steps: usize) {
 
 #[test]
 fn three_copies_of_a_song() {
-    song(42, 2_000);
+    song(42, 2_000, false);
 }
 
+/// Two seeds of the first 1,500 are known to fail:
+/// * 57 while the changes only meet: after a Go Back that crosses a move of sections, the undo
+///   of an older new section moves what is in the song, too. It stays in its section.
+/// * 884 as in a session, before any undo of this test: two have cut the same region, and what
+///   conflicts/split_regions.rs then does to the parts leaves one without a place.
 #[test]
 #[ignore = "long random sessions; set MOSS_SONG_SEED and MOSS_SEEDS to replay a range"]
 fn long_songs() {
@@ -407,6 +476,8 @@ fn long_songs() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(10);
     for seed in first..first + count {
-        song(seed, 3000);
+        for settles in [false, true] {
+            song(seed, 3000, settles);
+        }
     }
 }
