@@ -137,6 +137,11 @@ pub(in crate::effect_panel) fn names(
     taken: Vec<Rect>,
 ) -> impl IntoElement + Styled {
     let place = move |b: Rect, w: &mut gpui::Window, cx: &mut gpui::App| {
+        // A frame whose children are all placed in it has no size of its own.
+        debug_assert!(
+            !b.is_empty(),
+            "nobody sees names on a canvas without a size"
+        );
         let lines: Vec<_> = names.iter().map(|name| shaped(name, w)).collect();
         let grips = names.iter().zip(&lines).map(|(name, line)| Grip {
             at: name.at,

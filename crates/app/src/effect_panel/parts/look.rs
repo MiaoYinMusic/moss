@@ -133,6 +133,8 @@ pub(in crate::effect_panel) fn lit<E: Styled>(card: E) -> E {
 #[derive(Clone, Copy)]
 pub(in crate::effect_panel) enum Way {
     Across,
+    /// The same, smaller, where many stand in a row.
+    Fine,
     Up,
     Both,
     /// To all sides as well, with a round face.
@@ -152,7 +154,7 @@ fn grip_color(held: bool, other_hand: bool, quiet: bool) -> Hsla {
 impl Way {
     fn cursor(self) -> CursorStyle {
         match self {
-            Self::Across => CursorStyle::ResizeLeftRight,
+            Self::Across | Self::Fine => CursorStyle::ResizeLeftRight,
             Self::Up => CursorStyle::ResizeUpDown,
             Self::Both | Self::Round => CursorStyle::OpenHand,
         }
@@ -164,6 +166,7 @@ impl Way {
 fn grip_face(way: Way, color: Hsla, held: bool) -> Div {
     let bars: &[_] = match way {
         Way::Across => &[(5., 16.)],
+        Way::Fine => &[(4., 10.)],
         Way::Up => &[(16., 5.)],
         Way::Both => &[(5., 16.), (16., 5.)],
         Way::Round => &[(8., 8.)],
@@ -272,7 +275,7 @@ pub(in crate::effect_panel) fn line_grip(
 ) -> Div {
     let half = px(7.);
     let target = match way {
-        Way::Across => (start.x - half, start.y, 2. * half, px(length)),
+        Way::Across | Way::Fine => (start.x - half, start.y, 2. * half, px(length)),
         _ => (start.x, start.y - half, px(length), 2. * half),
     };
     grip(params, at, way, pull, target)
