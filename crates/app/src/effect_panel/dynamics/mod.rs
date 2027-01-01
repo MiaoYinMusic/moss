@@ -875,6 +875,35 @@ mod tests {
     }
 
     #[test]
+    fn a_detector_that_still_falls_after_a_live_sound_is_no_sound() {
+        // A VCA with a release of a second.
+        let mut bench = compressor(&[(4, 1_000.), (20, 2.)]);
+        let mut pass = Pass::default();
+        hear(&mut pass, &bench);
+        bench.stand(48_000, &tone(-6.));
+        hear(&mut pass, &bench);
+        assert!(pass.now.is_some());
+        bench.stand(9_600, &silence);
+        let level = bench.controls.meters().level;
+        assert!(level > SILENT, "the detector is already at rest");
+        hear(&mut pass, &bench);
+        assert_eq!(pass.now, None);
+    }
+
+    #[test]
+    fn what_one_played_before_the_song_is_not_in_its_first_number() {
+        let mut bench = compressor(&[]);
+        let mut pass = Pass::default();
+        hear(&mut pass, &bench);
+        bench.stand(9_600, &tone(0.));
+        bench.stand(96_000, &silence);
+        bench.play(4_800, &silence, None);
+        hear(&mut pass, &bench);
+        let most = pass.now.expect("the song plays").most;
+        assert!(most < 0.1, "{most} dB");
+    }
+
+    #[test]
     fn the_first_reading_shows_live_sound_only_while_it_is_recent() {
         for is_recent in [false, true] {
             let mut bench = compressor(&[]);
