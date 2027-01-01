@@ -172,15 +172,18 @@ fn aside(tips: [Option<Pos>; 2]) -> [f32; 2] {
     sides(tips).map(|side| side * by)
 }
 
+/// So far inside the widths of a pull, in %, a line that ends on the ground is on its own side.
+const INSIDE: f64 = 1e-3;
+
 /// Turns Stereo Width so that the line of this input ends at a place across the fan.
 struct WidthAt {
     /// The sum and the difference of both sides at no width and at the usual one. Between them
     /// and beyond both are straight lines.
     ends: [[f64; 2]; 2],
-    start: f64,
-    /// A closed fan opens to either side, because one input goes where the other one would go
-    /// with a width below 0.
-    is_closed: bool,
+    /// The widths that a pull reaches from where it begins, without a jump of the line to the
+    /// other end of the ground. A closed fan opens to either side, because one input goes where
+    /// the other one would go with a width below 0.
+    reach: [f64; 2],
 }
 
 impl WidthAt {
@@ -189,11 +192,24 @@ impl WidthAt {
             let [l, r] = columns(values, width)[side];
             [r + l, r - l]
         });
-        Self {
+        let (start, tips) = (values[&WIDTH], tips(values));
+        let least = if are_one(tips) { -200. } else { 0. };
+        let mut turn = Self {
             ends,
-            start: values[&WIDTH],
-            is_closed: are_one(tips(values)),
+            reach: [least, 200.],
+        };
+        let [[a, _], [c, _]] = ends;
+        let ground = 100. * a / (a - c);
+        if least < ground && ground < 200. {
+            // On the ground itself, it goes to the side on which one sees the tip.
+            let is_right = tips[side].is_some_and(|tip| tip.x > px(CENTER));
+            let is_wider = match (start - ground).abs() < 1e-6 {
+                true => (turn.place(ground + INSIDE) > 0.) == is_right,
+                false => start > ground,
+            };
+            turn.reach[usize::from(!is_wider)] = ground;
         }
+        turn
     }
 
     /// From -1 at the left end of the fan to 1 at the right.
@@ -208,17 +224,16 @@ impl WidthAt {
         let at = at.clamp(-1., 1.);
         let [[a, b], [c, d]] = self.ends;
         let up = (1. - at * at).sqrt();
-        let width = 100. * (at * a - up * b) / (up * (d - b) - at * (c - a));
-        if self.is_closed {
-            return width.abs().min(200.);
-        }
-        if (-1e-6..200. + 1e-6).contains(&width) {
-            return width.clamp(0., 200.);
-        }
-        // No width brings the line there, so it goes to the end that lies on that way.
-        let start = self.place(self.start);
-        let opens = self.place(self.start + 0.1) - start;
-        if (at - start) * opens > 0. { 200. } else { 0. }
+        let [least, most] = self.reach;
+        let (from, to) = (self.place(least + INSIDE), self.place(most - INSIDE));
+        let width = if (at - from) * (at - to) < 0. {
+            100. * (at * a - up * b) / (up * (d - b) - at * (c - a))
+        } else if (at - from).abs() < (at - to).abs() {
+            least
+        } else {
+            most
+        };
+        width.clamp(least, most).abs()
     }
 }
 
