@@ -446,6 +446,7 @@ mod tests {
                         names: (0..count).map(|n| n.to_string().into()).collect(),
                         chosen,
                         dots: &[],
+                        hands: &[],
                     };
                     let choose = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {
                         let page = page as u8;
