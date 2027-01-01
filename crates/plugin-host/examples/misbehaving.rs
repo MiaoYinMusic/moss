@@ -145,17 +145,22 @@ unsafe extern "C" {
     fn TransformProcessType(process: *const [u32; 2], kind: u32) -> i32;
 }
 
+/// macOS can refuse the first time while many programs start at once.
 fn take_a_dock_icon(in_the_older_way: bool) {
     let app = NSApplication::sharedApplication(MainThreadMarker::new().unwrap());
-    if in_the_older_way {
-        // `kCurrentProcess` and `kProcessTransformToForegroundApplication`.
-        // SAFETY: the call only reads the number of the process.
-        unsafe { TransformProcessType(&[0, 2], 1) };
-    } else {
-        app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
-    }
-    if app.activationPolicy() == NSApplicationActivationPolicy::Regular {
-        log("is an ordinary app");
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        if in_the_older_way {
+            // `kCurrentProcess` and `kProcessTransformToForegroundApplication`.
+            // SAFETY: the call only reads the number of the process.
+            unsafe { TransformProcessType(&[0, 2], 1) };
+        } else {
+            app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
+        }
+        if app.activationPolicy() == NSApplicationActivationPolicy::Regular {
+            return log("is an ordinary app");
+        }
+        thread::sleep(Duration::from_millis(5));
     }
 }
 
