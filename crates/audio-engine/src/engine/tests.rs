@@ -479,6 +479,25 @@ mod without_a_sink {
         Engine::start(song(&[1]), options)
     }
 
+    fn plays_frames(engine: &Engine, frames: u32) {
+        let Driver::Device { renderer, .. } = &engine.driver else {
+            panic!("no output stream");
+        };
+        let position = || {
+            let mut tick = f64::NAN;
+            renderer.borrow(|renderer| tick = renderer.position());
+            tick
+        };
+        let before = position();
+        test_host::play_a_buffer(crate::now_nanos(), 0);
+        let samples_per_tick = moss_project_model::Bpm::default().samples_per_tick(RATE);
+        let played = (position() - before) * samples_per_tick;
+        assert!(
+            (played - f64::from(frames)).abs() < 1e-6,
+            "played {played} frames, expected {frames}"
+        );
+    }
+
     fn no_output() -> String {
         EngineError::NoOutputDevice.to_string()
     }
@@ -606,9 +625,11 @@ mod without_a_sink {
         let _host = test_host::install(&[(mic, Input), SINK]);
         let mut engine = start(Some(SINK.0));
         drop(engine.open_input(Some(mic)).unwrap());
+        engine.play();
 
         engine.set_output(Some(SINK.0.to_owned()), 64).unwrap();
         assert_eq!(engine.output().buffer_frames, 64);
+        plays_frames(&engine, 64);
         let refused = engine.open_input(Some(mic));
         assert!(matches!(
             refused,
@@ -619,6 +640,7 @@ mod without_a_sink {
         assert_eq!(engine.output().id, SINK.0);
         assert_eq!(engine.output().buffer_frames, 256);
         assert_eq!(engine.problem(), None);
+        plays_frames(&engine, 256);
         let restored = engine.open_input(Some(mic)).unwrap();
         assert!(restored.is_connected());
 
@@ -627,6 +649,7 @@ mod without_a_sink {
         let replacement = engine.open_input(Some(mic)).unwrap();
         assert_eq!(replacement.info().id, mic);
         assert_eq!(engine.output().buffer_frames, 128);
+        plays_frames(&engine, 128);
     }
 
     #[test]
@@ -636,11 +659,13 @@ mod without_a_sink {
         let host = test_host::install(&devices);
         let mut engine = start(Some(INTERFACE.0));
         drop(engine.open_input(Some(mic)).unwrap());
+        engine.play();
         drop(host);
         let without_interface = test_host::install(&devices[..2]);
 
         engine.set_output(Some(SINK.0.to_owned()), 64).unwrap();
         assert_eq!(engine.output().buffer_frames, 64);
+        plays_frames(&engine, 64);
         let refused = engine.open_input(Some(mic));
         assert!(matches!(
             refused,
@@ -651,6 +676,7 @@ mod without_a_sink {
         assert_eq!(engine.output().id, "output_default");
         assert_eq!(engine.output().buffer_frames, 256);
         assert_eq!(engine.problem(), None);
+        plays_frames(&engine, 256);
         let input = engine.open_input(Some(mic)).unwrap();
         assert!(input.is_connected());
 
@@ -659,6 +685,7 @@ mod without_a_sink {
         engine.choose_output_again().unwrap();
         assert_eq!(engine.output().id, INTERFACE.0);
         assert_eq!(engine.output().buffer_frames, 256);
+        plays_frames(&engine, 256);
     }
 
     /// PipeWire says when a cycle begins, and how long the sound then takes to the device.

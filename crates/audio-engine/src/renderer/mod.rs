@@ -396,7 +396,7 @@ impl Renderer {
 
     /// Project time of the next frame, in ticks. Fractional, because frames do not
     /// fall on ticks.
-    fn position(&self) -> f64 {
+    pub(crate) fn position(&self) -> f64 {
         self.stretch.tick_at(self.frame)
     }
 
