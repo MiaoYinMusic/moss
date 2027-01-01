@@ -1070,6 +1070,42 @@ mod tests {
         assert_eq!(events.try_recv().unwrap(), StripEvent::Select(5));
     }
 
+    /// With both moving at once, the last send would leave the window above.
+    #[gpui::test]
+    fn a_wheel_over_the_rack_moves_the_short_mixer_only_at_its_end(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            let mut mixer = Mixer::default();
+            let mut data = strip(1);
+            data.slots = (0..6)
+                .map(|i| {
+                    let mut slot = data.slots[0].clone();
+                    slot.id = 40 + i;
+                    slot
+                })
+                .collect();
+            mixer.set_data(vec![data], cx);
+            mixer
+        });
+        let height = px(263.);
+        cx.simulate_resize(size(px(112.), height));
+        let pan = cx.debug_bounds("pan").unwrap();
+        let position = cx.debug_bounds("rack").unwrap().center();
+        let wheel = |cx: &mut gpui::VisualTestContext, y| {
+            cx.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Pixels(point(px(0.), px(y))),
+                ..Default::default()
+            });
+        };
+        wheel(cx, -400.);
+        let send = cx.debug_bounds("send-102").unwrap();
+        assert!(send.top() >= px(0.) && send.bottom() <= height);
+        assert_eq!(cx.debug_bounds("pan").unwrap(), pan);
+        wheel(cx, -400.);
+        let name = cx.debug_bounds("strip-name").unwrap();
+        assert!(name.top() >= px(0.) && name.bottom() <= height);
+    }
+
     #[gpui::test]
     fn unequal_racks_align_and_scroll_together_above_the_faders(cx: &mut TestAppContext) {
         let (_, cx) = cx.add_window_view(|_, cx| {

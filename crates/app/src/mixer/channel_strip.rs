@@ -1627,11 +1627,24 @@ impl Controls {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .on_scroll(move |event, window, _| {
+            .on_scroll(move |event, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                let end = scroll.max_offset().y;
+                if end <= px(0.) || delta.y == px(0.) {
+                    return;
+                }
                 // A wheel event invalidates just one strip. The other cached
                 // racks share its offset and need to be painted too.
-                if scroll.max_offset().y > px(0.) && event.delta.pixel_delta(px(12.)).y != px(0.) {
-                    window.refresh();
+                window.refresh();
+                // A short mixer scrolls as well. It waits until the rack is at its end.
+                let before = scroll.offset().y - delta.y;
+                let has_moved = if delta.y < px(0.) {
+                    before > -end
+                } else {
+                    before < px(0.)
+                };
+                if has_moved && delta.y.abs() >= delta.x.abs() {
+                    cx.stop_propagation();
                 }
             })
             .child(rack)
