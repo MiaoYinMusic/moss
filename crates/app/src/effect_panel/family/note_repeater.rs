@@ -359,7 +359,14 @@ impl Alive for Repeater {
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
         let row = self.row(self.state(shown.is_on));
-        vec![("beats", beats_for(row.span()))]
+        let span = if row.inside {
+            let set = echo_row(shown.values, row.strike.velocity);
+            row.span()
+                .max(last_offset(set.count.max(1), &set.at) + row.length())
+        } else {
+            row.span()
+        };
+        vec![("beats", beats_for(span))]
     }
 
     fn grounds(&self, layout: Layout) -> Vec<Frame> {

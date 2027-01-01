@@ -601,7 +601,11 @@ pub(super) fn grips(params: &Parameters, row: &Row, plot: Plot, shown: &Shown) -
                 1 + nearest(&ends, x)
             };
             // The row can end before the last echo. Then its end still stands for all of them.
-            let is_still = hand.x >= repeats_at.x && n <= usize::from(set.count);
+            let is_still = if set.count == 0 {
+                x <= ends[1]
+            } else {
+                hand.x >= repeats_at.x && n <= usize::from(set.count)
+            };
             vec![(REPEATS, if is_still { repeats } else { n as f64 })]
         });
         let room_at_rest = first - LEFT >= 88. && !plot.pitched() && shown.held != Some(SPACING);

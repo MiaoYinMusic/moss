@@ -609,6 +609,26 @@ fn each_repeat_can_be_pulled_to(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_silent_row_keeps_repeats_until_the_second_echo_end(cx: &mut TestAppContext) {
+    let mut hands = hands(
+        cx,
+        &[(INTERVAL, 7.), (REPEATS, 16.), (RATIO, 0.), (STEP, 0.)],
+    );
+    let second = hands.with_shown(|own, shown| {
+        let row = &own.example;
+        assert_eq!(row.last(), 0);
+        let plot = own.plot(row, shown.scale("beats"));
+        plot.x(row.at[1] + row.length()) - plot.x(row.length())
+    });
+    for dx in [-1., second - 1.] {
+        pull_to(&mut hands, "repeats", dx, 0.);
+        assert_eq!(in_song(&hands, REPEATS), 16.);
+    }
+    pull_to(&mut hands, "repeats", second + 1., 0.);
+    assert_eq!(in_song(&hands, REPEATS), 2.);
+}
+
+#[gpui::test]
 fn the_ratio_follows_the_head_of_the_first_echo(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &[(RATIO, 70.), (STEP, 0.)]);
     for (ratio, step, wanted) in [(70., 0., 90), (70., -15., 45), (0., -15., 55)] {
@@ -980,4 +1000,27 @@ fn the_grips_stand_at_what_is_set_while_a_curve_plays_something_else(cx: &mut Te
     });
     desk.rest();
     assert_eq!(places(&mut desk), wanted);
+}
+
+#[gpui::test]
+fn the_time_scale_fits_the_set_repeats_when_a_curve_shortens_the_row(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(REPEATS, 16.), (INTERVAL, 4.), (RATIO, 100.), (STEP, 0.)]);
+    let set = desk.bench.values.clone();
+    desk.set(&[(REPEATS, 1.), (INTERVAL, 11.)]);
+    desk.panels.update(desk.cx, |panels, cx| {
+        panels.set_values(7, &set, cx);
+        panels.hear(7, &desk.bench.news(), cx);
+    });
+    desk.rest();
+    desk.with_shown(|own, shown| {
+        let row = &own.example;
+        assert_eq!(row.last(), 1);
+        let plot = own.plot(row, shown.scale("beats"));
+        let [_, _, (grip, _)] = pictures::guides(row, plot, shown.values);
+        let set = echo_row(shown.values, row.strike.velocity);
+        assert_eq!(set.count, 16);
+        assert_eq!(grip, plot.x(set.at[15] + row.length()));
+        assert!(grip < pictures::RIGHT);
+    });
 }
