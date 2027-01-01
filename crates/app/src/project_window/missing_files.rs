@@ -20,7 +20,7 @@ enum Question {
 }
 
 /// How long to wait without a word.
-struct Patience {
+pub(crate) struct Patience {
     /// So many looks have found that nothing comes.
     looks: u32,
     most_looks: u32,
@@ -29,15 +29,27 @@ struct Patience {
 }
 
 impl Patience {
+    pub(crate) fn new() -> Self {
+        Self {
+            looks: 0,
+            most_looks: LOOKS,
+            coming: BTreeSet::new(),
+            received: BTreeMap::new(),
+        }
+    }
+
     /// Returns whether it is at an end. One more file that is missing does not begin the half
     /// minute again, nor does one that breaks off again and again: both could go on for ever.
-    fn ends(&mut self, missing: &MissingFiles) -> bool {
-        let has_arrived = !self.coming.is_subset(&missing.coming);
-        self.received
-            .retain(|file, _| missing.coming.contains(file));
+    pub(crate) fn ends(
+        &mut self,
+        coming: &BTreeSet<FileHash>,
+        received: impl IntoIterator<Item = (FileHash, u64)>,
+    ) -> bool {
+        let has_arrived = !self.coming.is_subset(coming);
+        self.received.retain(|file, _| coming.contains(file));
         let mut advanced = false;
-        for (&file, &bytes) in &missing.received {
-            if missing.coming.contains(&file) {
+        for (file, bytes) in received {
+            if coming.contains(&file) {
                 let most = self.received.entry(file).or_default();
                 advanced |= bytes > *most;
                 *most = (*most).max(bytes);
@@ -48,12 +60,16 @@ impl Patience {
         } else {
             self.looks += 1;
         }
-        self.coming.clone_from(&missing.coming);
+        self.coming.clone_from(coming);
         self.looks >= self.most_looks
     }
 
     fn begin_again(&mut self, most_looks: u32) {
         (self.looks, self.most_looks) = (0, most_looks);
+    }
+
+    pub(crate) fn wait_longer(&mut self) {
+        self.begin_again(self.most_looks * 2);
     }
 }
 
@@ -67,12 +83,7 @@ pub(super) async fn wait(
     // Until the person has chosen to wait, they take the copy for made after each answer. So
     // Moss asks at once about what has gone missing while the question was open.
     let mut waits = false;
-    let mut patience = Patience {
-        looks: 0,
-        most_looks: LOOKS,
-        coming: BTreeSet::new(),
-        received: BTreeMap::new(),
-    };
+    let mut patience = Patience::new();
     loop {
         let look = |this: &ProjectWindow, cx: &App| {
             let w = this.document.read(cx);
@@ -97,11 +108,15 @@ pub(super) async fn wait(
         awaited.extend(missing.coming.union(&missing.nobody).copied());
         missing.coming.retain(|file| !without.contains(file));
         missing.nobody.retain(|file| !without.contains(file));
-        let MissingFiles { coming, nobody, .. } = &missing;
+        let MissingFiles {
+            coming,
+            nobody,
+            received,
+        } = &missing;
         if coming.is_empty() && nobody.is_empty() {
             return Some(without);
         }
-        let ends = patience.ends(&missing);
+        let ends = patience.ends(coming, received.iter().map(|(&file, &bytes)| (file, bytes)));
         let question = match () {
             // Nobody answers now, and the recording must not stop for this.
             () if waits && is_recording => None,
@@ -125,7 +140,7 @@ pub(super) async fn wait(
                 waits = true;
                 patience.begin_again(LOOKS);
             }
-            (Question::NotComing, 0) => patience.begin_again(patience.most_looks * 2),
+            (Question::NotComing, 0) => patience.wait_longer(),
             (Question::OnTheirWay | Question::NotComing, 1) => {
                 without.extend(coming);
                 waits = false;
@@ -166,23 +181,41 @@ impl Question {
                 );
                 return ask_to_wait(coming, detail, window, cx);
             }
-            Self::NotComing => (
-                t!(
-                    coming,
-                    "1 file of this song has not come. Perhaps nobody who is here has it."
-                        | "{n} files of this song have not come. Perhaps nobody who is here has them."
-                ),
-                silent(coming),
-            ),
+            Self::NotComing => return ask_again(coming, &silent(coming), window, cx),
         };
-        let buttons: &'static [_] = match self {
-            Self::Nobody if nobody == 1 => &[n!("Save Without It"), n!("Cancel")],
-            Self::Nobody => &[n!("Save Without Them"), n!("Cancel")],
-            _ if coming == 1 => &[n!("Wait"), n!("Save Without It"), n!("Cancel")],
-            _ => &[n!("Wait"), n!("Save Without Them"), n!("Cancel")],
+        let buttons: &'static [_] = if nobody == 1 {
+            &[n!("Save Without It"), n!("Cancel")]
+        } else {
+            &[n!("Save Without Them"), n!("Cancel")]
         };
         file_dialogs::ask(&question, Some(&detail), buttons, window, cx)
     }
+}
+
+pub(crate) fn ask_again(
+    files: usize,
+    detail: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    let question = t!(
+        files,
+        "1 file of this song has not come. Perhaps nobody who is here has it."
+            | "{n} files of this song have not come. Perhaps nobody who is here has them."
+    );
+    let buttons: &'static [_] = if files == 1 {
+        &[n!("Wait"), n!("Save Without It"), n!("Cancel")]
+    } else {
+        &[n!("Wait"), n!("Save Without Them"), n!("Cancel")]
+    };
+    file_dialogs::ask(&question, Some(detail), buttons, window, cx)
+}
+
+pub(crate) fn template_detail() -> &'static str {
+    t!(
+        "Without them, their regions stay silent in the template for good. \
+         Moss can wait, and then save the template by itself."
+    )
 }
 
 #[cfg(test)]
@@ -192,48 +225,25 @@ mod tests {
     #[test]
     fn a_second_file_that_is_making_progress_keeps_save_as_waiting() {
         let [take, small] = [1, 2].map(|n| FileHash([n; 32]));
-        let mut patience = Patience {
-            looks: 0,
-            most_looks: 2,
-            coming: BTreeSet::new(),
-            received: BTreeMap::new(),
-        };
-        let mut missing = MissingFiles {
-            coming: [take, small].into(),
-            received: [(take, 80)].into(),
-            ..MissingFiles::default()
-        };
-        assert!(!patience.ends(&missing));
+        let mut patience = Patience::new();
+        patience.begin_again(2);
+        let coming = BTreeSet::from([take, small]);
+        assert!(!patience.ends(&coming, [(take, 80)]));
         for done in [10, 20, 30] {
-            missing.received.insert(small, done);
-            assert!(!patience.ends(&missing));
+            assert!(!patience.ends(&coming, [(take, 80), (small, done)]));
             assert_eq!(patience.looks, 0);
         }
-        missing.received.remove(&small);
-        assert!(!patience.ends(&missing));
-        missing.received.insert(small, 10);
-        assert!(patience.ends(&missing));
+        assert!(!patience.ends(&coming, [(take, 80)]));
+        assert!(patience.ends(&coming, [(take, 80), (small, 10)]));
     }
 
     #[test]
     fn only_what_comes_begins_the_half_minute_again() {
-        let mut patience = Patience {
-            looks: 0,
-            most_looks: LOOKS,
-            coming: BTreeSet::new(),
-            received: BTreeMap::new(),
-        };
+        let mut patience = Patience::new();
         let mut looks = |files: &[u8], received: Option<(u8, u64)>| {
             let coming = files.iter().map(|&file| FileHash([file; 32])).collect();
-            let missing = MissingFiles {
-                coming,
-                received: received
-                    .into_iter()
-                    .map(|(file, done)| (FileHash([file; 32]), done))
-                    .collect(),
-                ..Default::default()
-            };
-            patience.ends(&missing);
+            let received = received.map(|(file, bytes)| (FileHash([file; 32]), bytes));
+            patience.ends(&coming, received);
             patience.looks
         };
         assert_eq!(looks(&[1], None), 1);
@@ -250,5 +260,21 @@ mod tests {
         // It is here, and the next one begins.
         assert_eq!(looks(&[1, 2], Some((2, 1))), 0);
         assert_eq!(looks(&[1, 2], Some((2, 1))), 1);
+    }
+
+    #[test]
+    fn a_different_file_can_make_progress_after_a_failed_transfer() {
+        let mut patience = Patience::new();
+        let [first, second, unrelated] = [1, 2, 3].map(|file| FileHash([file; 32]));
+        let coming = BTreeSet::from([first, second]);
+        assert!(!patience.ends(&coming, [(first, 80)]));
+        for _ in 1..LOOKS {
+            assert!(!patience.ends(&coming, [(unrelated, 90)]));
+        }
+        assert!(!patience.ends(&coming, [(second, 10)]));
+        for _ in 1..LOOKS {
+            assert!(!patience.ends(&coming, [(first, 70)]));
+        }
+        assert!(patience.ends(&coming, [(second, 10)]));
     }
 }

@@ -280,15 +280,34 @@ impl TemplateCopy {
         &self.template.name
     }
 
+    /// How many files were missing when the snapshot was taken.
+    pub fn initially_missing(&self) -> usize {
+        self.awaited.len()
+    }
+
     /// How many files of the others have not arrived yet, and would be silent for good. Reads
     /// the folder: do not ask in every frame.
     pub fn missing(&self) -> usize {
-        if self.awaited.is_empty() {
-            return 0;
+        self.check_missing()()
+            .map_or(self.awaited.len(), |files| files.len())
+    }
+
+    /// Reads the source folder on a worker to find the files the template still waits for.
+    pub fn check_missing(
+        &self,
+    ) -> impl FnOnce() -> Result<BTreeSet<FileHash>, SessionError> + Send + use<> {
+        let (store, awaited) = (self.store.clone(), self.awaited.clone());
+        move || {
+            if awaited.is_empty() {
+                return Ok(BTreeSet::new());
+            }
+            let here = store.list()?;
+            Ok(awaited
+                .iter()
+                .copied()
+                .filter(|file| here.binary_search(&media_hash(*file)).is_err())
+                .collect())
         }
-        let here = self.store.list().unwrap_or_default();
-        let is_missing = |file: &&FileHash| here.binary_search(&media_hash(**file)).is_err();
-        self.awaited.iter().filter(is_missing).count()
     }
 
     /// Somebody wants this copy now. All older ones for the same template are outdated then:

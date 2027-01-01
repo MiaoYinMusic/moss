@@ -153,7 +153,7 @@ Try another arrangement or mix without a second project. Every project has **Mai
 - **It leaves out the past.** There are no steps to undo, deleted material, unused recordings, invitations or names of the people who worked on the song. Names that you see in the project stay, for example of tracks and regions.
 - **Organize.** Right-click a template in the start window to rename it, move it to the Trash, or find it with **Show in Finder** on a Mac, **Show in File Explorer** on Windows or **Show in Files** on Linux. To open the folder of all templates on a Mac, choose **File → New from Template → Show Templates in Finder**. On Windows and Linux, open **File** and choose **New from Template > Show Templates in File Explorer** or **Show Templates in Files**.
 - Templates are ordinary project folders. If you open one with **File → Open…** or in your file manager, you change the template itself.
-- If files of the others are still on their way, Moss can wait for them and save the template then. If they can no longer arrive, for example after **Stop Sharing**, Moss says so and saves nothing. Saving a template with the same name ends an earlier wait.
+- If files of the others are still on their way, Moss can wait for them. The template keeps the project as it was before the wait. After half a minute without progress, Moss asks whether to keep waiting, save without the missing files or cancel. If you choose **Stop Sharing** while Moss waits, it ends the save and tells you. Saving a template with the same name ends an earlier wait.
 - If you quit before a template is saved, Moss asks first. During a recording, stop first.
 
 ## Arrange regions

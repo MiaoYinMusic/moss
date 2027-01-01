@@ -25,7 +25,7 @@ pub mod workspace;
 
 mod cards;
 mod export_dialog;
-mod missing_files;
+pub(crate) mod missing_files;
 pub mod new_stack;
 pub mod new_track;
 mod template_dialog;

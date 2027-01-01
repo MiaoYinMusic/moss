@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use gpui::{
-    AnyWindowHandle, App, Bounds, Entity, Global, Menu, Pixels, Point, Size, Task, TitlebarOptions,
-    WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
+    AnyWindowHandle, App, AsyncApp, Bounds, Entity, Global, Menu, Pixels, Point, Size, Task,
+    TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use moss_project_model::{
     Alternative, ChangeId, Editor, ProjectFolder, demo, project_file::FileId,
@@ -32,6 +32,7 @@ use crate::presenters::library::Library;
 use crate::presenters::projects::{self, Outcome, ProjectStore};
 use crate::project_window::ProjectWindow;
 use crate::project_window::layout::{BELOW_TITLE_ROW, MENUS_HEIGHT, SavedWindow};
+use crate::project_window::missing_files::{self, Patience};
 use crate::project_window::workspace::Workspace;
 use crate::settings::Settings;
 use crate::start_window::{self, StartData, StartEvent, StartWindow};
@@ -79,7 +80,7 @@ pub struct Application {
     checking: Option<Task<()>>,
     /// The latest menu request made during an open.
     pending_open: Option<PendingOpen>,
-    /// The window with the question whether to leave, see [`is_asking`].
+    /// The window with a question that must be answered before leaving, see [`is_asking`].
     asking: Option<AnyWindowHandle>,
 }
 
@@ -1074,37 +1075,26 @@ pub fn save_template(
     let (name, lost_settings) = (copy.name().to_owned(), copy.lost_settings.clone());
     cx.global_mut::<Application>().saving.push(name.clone());
     cx.spawn(async move |cx| {
-        let is_complete = loop {
-            if !wait || copy.missing() == 0 {
-                break true;
-            }
-            let can_complete =
-                |w: &Workspace, _: &App| !w.is_closed() && w.session().can_complete(&copy);
-            if copy.is_outdated() || !document.read_with(cx, can_complete) {
-                break false;
-            }
-            cx.background_executor().timer(FILES_EVERY).await;
-        };
-        let saved = if copy.is_outdated() {
-            // The newer one has something to say.
-            None
-        } else if is_complete {
-            let written = cx.background_spawn(async move { copy.write(replace) });
-            written
-                .await
-                .transpose()
-                .map(|result| result.map_err(|error| words::say(&error.to_string())))
+        let ready = if wait {
+            wait_for_template(&copy, &document, cx).await
         } else {
-            let why = match document.read_with(cx, |w, _| w.is_closed()) {
-                true => t!("The project was closed before all files of the others were here."),
-                false => t!("Not all files of the others can arrive any more. \
-                     Save it again to go without them."),
-            };
-            Some(Err(t!(
+            Ok(true)
+        };
+        let saved = match ready {
+            _ if copy.is_outdated() => None,
+            Ok(false) => None,
+            Ok(true) => {
+                let written = cx.background_spawn(async move { copy.write(replace) });
+                written
+                    .await
+                    .transpose()
+                    .map(|result| result.map_err(|error| words::say(&error.to_string())))
+            }
+            Err(why) => Some(Err(t!(
                 "The template “{name}” was not saved. {why}",
                 name,
                 why
-            )))
+            ))),
         };
         cx.update(|cx| {
             let saving = &mut cx.global_mut::<Application>().saving;
@@ -1146,6 +1136,88 @@ pub fn with_lost_settings(told: String, lost: &str) -> String {
     match lost {
         "" => told,
         _ => format!("{told} {lost}"),
+    }
+}
+
+async fn wait_for_template(
+    copy: &TemplateCopy,
+    document: &Entity<Workspace>,
+    cx: &mut AsyncApp,
+) -> Result<bool, String> {
+    let mut patience = Patience::new();
+    loop {
+        cx.background_executor().timer(FILES_EVERY).await;
+        if copy.is_outdated() {
+            return Ok(false);
+        }
+        let check = copy.check_missing();
+        let missing = cx.background_spawn(async move { check() }).await;
+        if copy.is_outdated() {
+            return Ok(false);
+        }
+        let missing = missing.map_err(|error| words::say(&error.to_string()))?;
+        if missing.is_empty() {
+            return Ok(true);
+        }
+        let answer = cx.update(|cx| -> Result<_, String> {
+            let workspace = document.read(cx);
+            if workspace.is_closed() {
+                return Err(t!(
+                    "The project was closed before all files of the others were here."
+                )
+                .into());
+            }
+            let session = workspace.session();
+            if !session.can_complete(copy) {
+                return Err(t!(
+                    "Not all files of the others can arrive any more. \
+                     Save it again to go without them."
+                )
+                .into());
+            }
+            let stalled = patience.ends(&missing, session.received_files());
+            if !stalled || session.transport().recording || is_asking(cx) {
+                return Ok(None);
+            }
+            let program = cx.global::<Application>();
+            let Some((window, open)) = &program.project else {
+                return Ok(None);
+            };
+            if open != document || program.start.is_some() || program.is_opening() {
+                return Ok(None);
+            }
+            let window = *window;
+            let answer = window.update(cx, |_, window, cx| {
+                (!file_dialogs::is_asking(window, cx) && !window.has_active_prompt()).then(|| {
+                    missing_files::ask_again(
+                        missing.len(),
+                        missing_files::template_detail(),
+                        window,
+                        cx,
+                    )
+                })
+            });
+            let Ok(Some(answer)) = answer else {
+                return Ok(None);
+            };
+            let window = window.into();
+            cx.global_mut::<Application>().asking = Some(window);
+            Ok(Some((window, answer)))
+        })?;
+        if let Some((window, answer)) = answer {
+            let answer = answer.await;
+            cx.update(|cx| {
+                let asking = &mut cx.global_mut::<Application>().asking;
+                if *asking == Some(window) {
+                    *asking = None;
+                }
+            });
+            match answer {
+                Some(0) => patience.wait_longer(),
+                Some(1) => return Ok(true),
+                _ => return Ok(false),
+            }
+        }
     }
 }
 
@@ -4920,6 +4992,158 @@ mod tests {
     const NOBODY: &str = "Nobody who is here has 1 file of this song.";
     const NOT_COMING: &str = "1 file of this song has not come. Perhaps nobody who is here has it.";
     const BEN_STAYS: &str = "Ben is still working on this project.";
+
+    #[gpui::test]
+    fn a_template_asks_again_and_can_be_saved_without_the_file(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let _ben = ben(cx);
+        let mut window = in_project_window(cx);
+        window.dispatch_action(commands::SaveAsTemplate);
+        window.simulate_keystrokes("enter");
+        assert_eq!(cx.pending_prompt().expect("a question").0, ON_ITS_WAY);
+        cx.simulate_prompt_answer("Wait");
+        cx.run_until_parked();
+        assert!(window.debug_bounds("template").is_none());
+        let song = template(&rig, "Song");
+        add_track("Later", cx);
+        assert_eq!(look_for_files(29, cx), None);
+        wait_for_files(cx);
+        assert!(!cx.has_pending_prompt());
+        wait_for_files(cx);
+        assert_eq!(
+            cx.pending_prompt().expect("the second question").0,
+            NOT_COMING
+        );
+        cx.simulate_prompt_answer("Wait");
+        assert_eq!(look_for_files(56, cx), None);
+        let document = cx.update(|cx| project(cx).unwrap().clone());
+        let _input = document.update(cx, |w, _| {
+            let session = w.session_mut();
+            let input = session.use_offline_input(1);
+            session.arm_track(session.project().tracks_in_order()[0].id, true);
+            session.record().unwrap();
+            input
+        });
+        assert_eq!(look_for_files(8, cx), None);
+        document.update(cx, |w, _| {
+            w.session_mut().stop();
+            w.session_mut().cancel_recording();
+        });
+        assert_eq!(look_for_files(1, cx).as_deref(), Some(NOT_COMING));
+        assert!(!song.exists());
+        cx.simulate_prompt_answer("Save Without It");
+        cx.run_until_parked();
+        assert_eq!(newest_notice(cx), "Saved the template “Song”.");
+        assert_eq!(song.path.join("files").read_dir().unwrap().count(), 0);
+        let saved = ProjectFolder::glance(&song.path).unwrap();
+        assert!(!saved.is_damaged);
+        assert_eq!(saved.project.tracks_in_order().len(), 1);
+        assert_eq!(saved.project.clips().count(), 1);
+    }
+
+    #[gpui::test]
+    fn a_template_waits_longer_when_one_of_its_files_arrives(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        let files = song_that_waits(&rig, cx);
+        add_take(moss_media_files::Hash([1; 32]), cx);
+        let _ben = ben(cx);
+        save_as_template("Rock", &["Wait"], cx);
+        assert_eq!(look_for_files(28, cx), None);
+        let arrived = arrive(&files);
+        assert_eq!(look_for_files(28, cx), None);
+        assert_eq!(look_for_files(4, cx).as_deref(), Some(NOT_COMING));
+        cx.simulate_prompt_answer("Save Without It");
+        cx.run_until_parked();
+        let rock = template(&rig, "Rock");
+        let copied = moss_media_files::Store::existing(&rock.path.join("files")).unwrap();
+        assert_eq!(copied.list().unwrap(), [arrived]);
+    }
+
+    #[gpui::test]
+    fn cancelling_the_wait_leaves_the_previous_template(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        let _ben = ben(cx);
+        save_as_template("Rock", &["Save Anyway"], cx);
+        add_track("Later", cx);
+        add_take(moss_media_files::Hash([1; 32]), cx);
+        save_as_template("Rock", &["Replace", "Wait"], cx);
+        assert_eq!(look_for_files(28, cx), None);
+        cx.update(quit);
+        assert_eq!(
+            look_for_files(4, cx).as_deref(),
+            Some("The template “Rock” is not saved yet. Quit anyway?")
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(
+            look_for_files(1, cx).as_deref(),
+            Some("2 files of this song have not come. Perhaps nobody who is here has them.")
+        );
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(unsaved_templates(cx).is_empty());
+        let rock = template(&rig, "Rock");
+        let saved = ProjectFolder::glance(&rock.path).unwrap();
+        assert!(!saved.is_damaged);
+        assert_eq!(saved.project.tracks_in_order().len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_template_waits_for_the_open_question_before_asking_again(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        save_as_template("Rock", &["Wait"], cx);
+        let mut window = in_project_window(cx);
+        window.update(|window, cx| {
+            cx.set_prompt_builder(file_dialogs::question);
+            file_dialogs::ask(
+                "Another question?",
+                None,
+                &[n!("OK"), n!("Cancel")],
+                window,
+                cx,
+            )
+            .detach();
+            assert!(window.has_active_prompt());
+        });
+        let _ = look_for_files(32, cx);
+        assert!(window.debug_bounds("answer-1").is_some());
+        assert!(window.debug_bounds("answer-2").is_none());
+        window.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        wait_for_files(cx);
+        assert!(window.debug_bounds("answer-2").is_some());
+        window.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(unsaved_templates(cx).is_empty());
+        assert!(!template(&rig, "Rock").exists());
+    }
+
+    #[gpui::test]
+    fn an_unreadable_source_ends_a_waiting_template(cx: &mut TestAppContext) {
+        let rig = Rig::without_project("Ann");
+        begin(&rig, &[], cx);
+        song_that_waits(&rig, cx);
+        save_as_template("Rock", &["Wait"], cx);
+        let files = rig.folder().join("Song.moss/files");
+        std::fs::remove_dir(&files).unwrap();
+        std::fs::write(&files, b"Not a directory").unwrap();
+        wait_for_files(cx);
+        assert!(unsaved_templates(cx).is_empty());
+        assert!(!template(&rig, "Rock").exists());
+        assert!(cx.update(|cx| {
+            let workspace = project(cx).unwrap().read(cx);
+            workspace.notices.newest_first().any(|notice| {
+                notice.text.starts_with("The template “Rock” was not saved.")
+            })
+        }));
+    }
 
     #[gpui::test]
     fn save_as_says_that_nobody_has_a_file(cx: &mut TestAppContext) {

@@ -540,6 +540,11 @@ impl Session {
             && !self.sharing.files.is_absent(file)
     }
 
+    /// Bytes received so far for each active download, including files fetched for copies.
+    pub fn received_files(&self) -> impl Iterator<Item = (FileHash, u64)> + '_ {
+        self.sharing.files.received()
+    }
+
     /// Everybody who has ever worked on the project, me first, then those who are
     /// online.
     pub fn people(&self) -> Vec<PersonState> {
