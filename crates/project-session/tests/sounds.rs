@@ -17,9 +17,9 @@ use moss_project_model::{
     TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AudioConfig, BounceRange, ExportOptions, FileFormat, FileKind, FileRate, FileState, Format,
-    JobKind, KeyPress, LoadedPlugin, NamedRange, NamedRanges, PluginHost, RegionSound,
-    RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
+    AudioConfig, BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate,
+    FileState, FilesPerBounce, Format, InPlaceOptions, JobKind, KeyPress, LoadedPlugin, NamedRange,
+    NamedRanges, PluginHost, RegionSound, RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
 use support::{FakePlugin, FakePlugins, Rig, Saving, difference, effect, instrument, peak};
 
@@ -1876,6 +1876,144 @@ fn a_bounce_can_be_shorter_and_can_be_stopped() {
         rig.bounce(&nowhere, BounceRange::Song, Format::Pcm24)
             .is_err()
     );
+}
+
+#[test]
+fn a_bounce_refuses_a_range_that_exceeds_wav() {
+    let mut rig = Rig::new("Anna");
+    let range = BounceRange::Ticks(0, 6_000 * BAR);
+    let path = rig.folder().join("Long.wav");
+    let error = rig.bounce(&path, range, Format::Float32).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "This range exceeds the 4 GB WAV limit. Choose a shorter range."
+    );
+    assert!(!has_job(&rig));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_measurement_refuses_a_range_that_exceeds_wav() {
+    let mut rig = Rig::new("Anna");
+    let range = BounceRange::Ticks(0, 6_000 * BAR);
+    let result = rig.render_measurements(&[TrackId::OUTPUT], range, |_, _| {
+        Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+    });
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+}
+
+#[test]
+fn a_bounce_uses_the_bit_depth_and_sample_rate_to_check_wav_size() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Long.wav");
+    for (bars, depth, rate, fits) in [
+        // At 120 BPM the range fits, even though 30 seconds of tail would not.
+        (5_590, Format::Float32, FileRate::Hz48000, true),
+        (6_000, Format::Pcm24, FileRate::Hz48000, true),
+        (11_600, Format::Pcm16, FileRate::Hz44100, true),
+        (11_600, Format::Pcm16, FileRate::Hz48000, false),
+    ] {
+        let options = ExportOptions {
+            range: BounceRange::Ticks(0, bars * BAR),
+            format: FileFormat {
+                kind: FileKind::Wav(depth),
+                rate,
+            },
+            ..Default::default()
+        };
+        let result = rig.bounce_as(&path, options);
+        if fits {
+            assert!(rig.cancel(result.unwrap()));
+        } else {
+            assert!(result.unwrap_err().to_string().contains("4 GB"));
+        }
+        assert!(!has_job(&rig));
+    }
+}
+
+#[test]
+fn a_bounce_leaves_room_for_tempo_at_the_wav_limit() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Long.wav");
+    let mut options = ExportOptions {
+        range: BounceRange::Ticks(0, 343_597_379),
+        format: Format::Float32.into(),
+        ..Default::default()
+    };
+    let job = rig.bounce_as(&path, options).unwrap();
+    assert!(rig.cancel(job));
+    options.include_tempo = true;
+    let error = rig.bounce_as(&path, options).unwrap_err();
+    assert!(error.to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+}
+
+#[test]
+fn a_late_region_can_make_the_track_export_too_long() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_midi_clip(track, 8_000 * BAR, BAR, "")?;
+            Ok(track)
+        })
+        .unwrap();
+    let folder = rig.folder().to_owned();
+    let result = rig.export_tracks(&[track], &folder, ExportOptions::default());
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+    assert!(!folder.join("Keys.wav").exists());
+}
+
+#[test]
+fn one_region_that_exceeds_wav_refuses_the_whole_export() {
+    let mut rig = Rig::new("Anna");
+    let (first, long) = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let first = e.add_midi_clip(track, 0, BAR, "Short")?;
+            let long = e.add_midi_clip(track, BAR, 8_000 * BAR, "Long")?;
+            Ok((first, long))
+        })
+        .unwrap();
+    let folder = rig.folder().to_owned();
+    let result = rig.export_regions(&[first, long], &folder, ExportOptions::default());
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+    assert!(!folder.join("Short.wav").exists());
+
+    let job = rig
+        .export_regions(&[first], &folder, ExportOptions::default())
+        .unwrap();
+    assert!(rig.cancel(job));
+    assert!(!has_job(&rig));
+}
+
+#[test]
+fn distant_regions_can_only_be_bounced_in_place_separately() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_midi_clip(track, 0, BAR, "")?;
+            e.add_midi_clip(track, 6_000 * BAR, BAR, "")?;
+            Ok(track)
+        })
+        .unwrap();
+    let source = BounceSource::Tracks(vec![track]);
+    let result = rig.bounce_in_place(source.clone(), InPlaceOptions::default());
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+    assert!(rig.project().clips_on(track).all(|clip| !clip.muted));
+
+    let options = InPlaceOptions {
+        files: FilesPerBounce::Region,
+        ..Default::default()
+    };
+    let job = rig.bounce_in_place(source, options).unwrap();
+    assert!(rig.cancel(job));
+    assert!(!has_job(&rig));
 }
 
 /// The window says it before, so a wrong number would show only beside the file.

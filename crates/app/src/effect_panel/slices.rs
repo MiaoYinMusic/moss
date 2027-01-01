@@ -77,11 +77,15 @@ impl Settings {
         remap: bool,
     ) -> Cut {
         let mut cut = Cut::default();
-        if !remap && self.way == Way::Hits && view.analysis.is_none() {
-            cut.waits = !matches!(view.state, FileState::Unsupported(_));
-            cut.notice = match cut.waits {
-                true => t!("Waiting for hits…").into(),
-                false => t!("Can't be read yet").into(),
+        let is_damaged = view.state == FileState::Damaged;
+        if !remap && self.way == Way::Hits && (view.analysis.is_none() || is_damaged) {
+            cut.notice = match view.state {
+                FileState::Damaged => String::new(),
+                FileState::Unsupported(_) => t!("Can't be read yet").into(),
+                _ => {
+                    cut.waits = true;
+                    t!("Waiting for hits…").into()
+                }
             };
             return cut;
         }

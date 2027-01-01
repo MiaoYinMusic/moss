@@ -291,7 +291,7 @@ fn undo_all(e: &mut Editor) {
             Err(EditError::NothingToUndo) => break,
             Err(err @ EditError::UndoBlocked { .. }) => {
                 explained(err);
-                e.skip_undo(UndoScope::Everything);
+                e.skip_undo(UndoScope::Everything).unwrap();
             }
             Err(err) => panic!("{err}"),
         }

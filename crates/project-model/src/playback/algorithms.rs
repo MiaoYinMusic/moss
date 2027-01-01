@@ -1,10 +1,12 @@
 //! With which algorithm Moss plays a device or a recording now. It is a part of what a print
 //! and a frozen track are known by.
 
+use std::collections::BTreeSet;
+
 use crate::{Automated, Device, Project, Slot};
 
 /// For what a sound is hashed.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Hashed {
     /// For what is heard now. So it has the number of the algorithm.
     Now,
@@ -86,6 +88,35 @@ fn is_new_eq(knob: impl Fn(u16) -> Option<f64>, curved: impl Fn(u16) -> bool) ->
 }
 
 impl Project {
+    /// Built-in devices in use whose algorithms changed after Moss 0.2.14.
+    pub fn devices_with_new_sound(&self) -> impl Iterator<Item = &str> {
+        let changed = move |slot: &&Slot| !slot.bypassed && self.algorithm(slot).is_some();
+        let mut deleted = self
+            .strips
+            .keys()
+            .copied()
+            .filter(move |&track| self.track(track).is_none())
+            .flat_map(move |track| self.first_segment(track))
+            .filter(changed)
+            .peekable();
+        // A region pinned to a file keeps that sound when the old strip changes.
+        let borrowed: BTreeSet<_> = if deleted.peek().is_some() {
+            self.clips()
+                .filter(|clip| clip.pinned.and_then(|id| self.version(id)).is_none())
+                .map(|clip| clip.sound_from)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        self.strips
+            .iter()
+            .filter(move |(track, _)| self.track(**track).is_some())
+            .flat_map(|(_, slots)| slots)
+            .filter(changed)
+            .chain(deleted.filter(move |slot| borrowed.contains(&slot.track)))
+            .map(|slot| slot.device.name())
+    }
+
     /// `None` for what sounds as in 0.2.13, and for all that is not of Moss. A new sound of the
     /// Wave Synth has its number in `freeze_key.rs`.
     pub(crate) fn algorithm(&self, slot: &Slot) -> Option<u8> {

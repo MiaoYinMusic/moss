@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::file_sync::with_full_sync_error;
+#[cfg(target_os = "macos")]
+use crate::project_file;
 use crate::project_file::{REFUSED, links::symlink};
 use crate::project_folder::REFUSED_LOCAL_READ;
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
@@ -68,6 +72,26 @@ fn open(path: &Path) -> Editor {
     editor
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_safety_copy_is_synced_when_the_disk_needs_an_ordinary_flush() {
+    let scratch = Scratch::new("safety-copy");
+    let path = scratch.0.join("voice.caf");
+    fs::write(&path, b"voice").unwrap();
+    with_full_sync_error(ErrorKind::Unsupported, || project_file::sync(&path)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"voice");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_is_synced_when_the_disk_needs_an_ordinary_flush() {
+    let scratch = Scratch::new("sync-names");
+    with_full_sync_error(ErrorKind::Unsupported, || {
+        project_file::sync_folder(&scratch.0)
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_project_is_there_again_with_its_undo_history() {
     let scratch = Scratch::new("reopen");
@@ -100,6 +124,58 @@ fn a_project_is_there_again_with_its_undo_history() {
     assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Rename Region");
     assert_eq!(e.project().clip(clip).unwrap().name, "Chords");
     check(&e);
+}
+
+#[test]
+fn save_as_keeps_a_skip_and_a_later_redo_in_order() {
+    let scratch = Scratch::new("save-as-undo-skip");
+    let scope = UndoScope::Edits;
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+    e.skip_undo(scope).unwrap();
+
+    let path = scratch.project();
+    e.save_as(&path).unwrap();
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(e.next_undo(scope), Some(added));
+    e.undo_changes(&[renamed]).unwrap();
+    assert_eq!(e.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.rename_track(track, "Solo").unwrap();
+    e.skip_undo(scope).unwrap();
+
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    drop(e);
+    assert_eq!(open(&copy).next_undo(scope), Some(renamed));
+}
+
+#[test]
+fn a_skip_makes_a_pending_save_as_stale() {
+    let scratch = Scratch::new("save-as-stale-undo");
+    let original = scratch.project();
+    let mut e = Editor::create(&original, person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+
+    let path = scratch.0.join("Copy.moss");
+    let pending = e.prepare_copy(&path).unwrap();
+    e.skip_undo(scope).unwrap();
+    let mut copy = pending.write(false, |_| Ok::<_, FolderError>(())).unwrap();
+
+    assert!(e.keep_copy(&mut copy).is_err());
+    assert_eq!(e.folder().unwrap().path(), original);
+    assert_eq!(e.next_undo(scope), Some(added));
+    drop(copy);
+    e.save_as(&path).unwrap();
+    drop(e);
+    assert_eq!(open(&path).next_undo(scope), Some(added));
 }
 
 #[test]
@@ -166,6 +242,189 @@ fn one_folder_is_open_only_once() {
         Editor::open(&scratch.0, person(1)),
         Err(FolderError::NotAProject(_))
     ));
+}
+
+#[cfg(unix)]
+fn long_destination(scratch: &Scratch, room: usize) -> PathBuf {
+    let limit = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let mut parent = scratch.0.canonicalize().unwrap();
+    let length = limit - 1 - room;
+    while parent.as_os_str().len() + 220 < length {
+        parent.push("a".repeat(199));
+        fs::create_dir(&parent).unwrap();
+    }
+    let name = "b".repeat(length - parent.as_os_str().len() - "/.moss".len());
+    parent.join(format!("{name}.moss"))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_folder_setup_leaves_the_name_free() {
+    for (room, child) in [
+        (0, "lock"),
+        ("/files".len(), "changes.log"),
+        ("/changes.log".len(), ".moss-00000000000000000000000000.tmp"),
+    ] {
+        let scratch = Scratch::new("long-project");
+        let path = long_destination(&scratch, room);
+        fs::create_dir(&path).unwrap();
+        let too_long = fs::File::create(path.join(child)).unwrap_err();
+        fs::remove_dir(&path).unwrap();
+
+        let Err(FolderError::Io(_, error)) = Editor::create(&path, person(0)) else {
+            panic!("expected an I/O error creating {child}");
+        };
+        assert_eq!(error.raw_os_error(), too_long.raw_os_error());
+        assert_eq!(
+            path.symlink_metadata().unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn a_failed_creation_keeps_the_folder_that_was_there_before() {
+    let scratch = Scratch::new("occupied");
+    let path = scratch.project();
+    fs::create_dir(&path).unwrap();
+    let kept = path.join("Keep");
+    fs::write(&kept, b"before").unwrap();
+
+    assert!(matches!(
+        Editor::create(&path, person(0)),
+        Err(FolderError::AlreadyExists(there)) if there == path
+    ));
+    assert_eq!(fs::read(kept).unwrap(), b"before");
+}
+
+#[test]
+fn a_failed_introduction_leaves_the_name_free() {
+    use crate::project_folder::REFUSED;
+
+    let scratch = Scratch::new("failed-introduction");
+    let path = scratch.project();
+    REFUSED.set(Some(0));
+    let result = Editor::create(&path, person(0));
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    drop(Editor::create(&path, person(0)).unwrap());
+}
+
+#[test]
+fn a_failed_initial_rename_leaves_the_name_free() {
+    use crate::project_folder::REFUSED;
+
+    let scratch = Scratch::new("failed-project-name");
+    let path = scratch.project();
+    let editor = Editor::create(&path, person(0)).unwrap();
+    REFUSED.set(Some(0));
+    let result = editor.finish_creation(|mut editor| editor.rename_project("Named"));
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(EditError::Disk(error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    drop(Editor::create(&path, person(0)).unwrap());
+}
+
+#[test]
+fn a_failed_creation_keeps_its_lock_until_the_log_can_no_longer_be_opened() {
+    let scratch = Scratch::new("failed-creation-lock");
+    let path = scratch.project();
+    let editor = Editor::create(&path, person(0)).unwrap();
+
+    let result = editor.finish_creation(|editor| {
+        drop(editor);
+        assert!(matches!(
+            Editor::open(&path, person(1)),
+            Err(FolderError::InUse(_))
+        ));
+        Err::<(), _>(())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_failed_creation_leaves_the_name_free_when_its_log_is_missing() {
+    let scratch = Scratch::new("failed-creation-missing-log");
+    let path = scratch.project();
+    let editor = Editor::create(&path, person(0)).unwrap();
+
+    let result = editor.finish_creation(|editor| {
+        drop(editor);
+        fs::remove_file(path.join("changes.log")).unwrap();
+        Err::<(), _>(())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_creation_keeps_a_replacement_folder_with_the_same_log() {
+    let scratch = Scratch::new("failed-creation-replaced-folder");
+    let path = scratch.project();
+    let moved = scratch.0.join("Moved.moss");
+    let replacement = scratch.0.join("Replacement.moss");
+    fs::create_dir(&replacement).unwrap();
+    fs::write(replacement.join("Keep"), b"before").unwrap();
+    let editor = Editor::create(&path, person(0)).unwrap();
+
+    let result = editor.finish_creation(|editor| {
+        drop(editor);
+        fs::rename(&path, &moved).unwrap();
+        for name in ["changes.log", "lock"] {
+            fs::rename(moved.join(name), replacement.join(name)).unwrap();
+        }
+        fs::rename(&replacement, &path).unwrap();
+        Err::<(), _>(())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(path.join("Keep")).unwrap(), b"before");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_introduction_leaves_a_replaced_log_in_place() {
+    use crate::project_folder::{REFUSED, REPLACE_LOG_ON_REFUSAL};
+
+    let scratch = Scratch::new("introduction-replaced-log");
+    let path = scratch.project();
+    let replacement = scratch.0.join("Replacement.log");
+    fs::write(&replacement, b"before").unwrap();
+    let log = path.join("changes.log");
+    REPLACE_LOG_ON_REFUSAL.set(Some((replacement, log.clone())));
+    REFUSED.set(Some(0));
+
+    let result = Editor::create(&path, person(0));
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(fs::read(log).unwrap(), b"before");
 }
 
 #[test]
@@ -996,6 +1255,87 @@ fn a_song_whose_log_was_replaced_asks_for_save_as() {
     drop(e);
     assert_eq!(open(&copy).project().name(), "After");
     assert_eq!(open(&path).project().name(), "Older");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_as_setup_leaves_the_name_free() {
+    let scratch = Scratch::new("long-save-as");
+    let original = scratch.project();
+    let mut editor = Editor::create(&original, person(0)).unwrap();
+    let copy = long_destination(&scratch, 0);
+    fs::create_dir(&copy).unwrap();
+    let too_long = fs::File::create(copy.join("lock")).unwrap_err();
+    fs::remove_dir(&copy).unwrap();
+
+    let Err(FolderError::Io(there, error)) = editor.save_as(&copy) else {
+        panic!("expected an I/O error creating the copy's lock");
+    };
+    assert_eq!(there, copy);
+    assert_eq!(error.raw_os_error(), too_long.raw_os_error());
+    assert_eq!(
+        copy.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(editor.folder().unwrap().path(), original);
+}
+
+#[test]
+fn a_failed_first_save_leaves_the_name_free() {
+    use crate::project_folder::REFUSED;
+
+    let scratch = Scratch::new("failed-first-save");
+    let path = scratch.project();
+    let mut editor = Editor::in_memory(person(0));
+    let track = editor.audio_track();
+    REFUSED.set(Some(0));
+    let result = editor.save_as(&path);
+    REFUSED.set(None);
+
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert!(editor.folder().is_none());
+    editor.save_as(&path).unwrap();
+    drop(editor);
+    assert!(open(&path).project().track(track).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_as_leaves_a_replaced_log_in_place() {
+    use crate::project_folder::{REFUSED, REPLACE_LOG_ON_REFUSAL};
+
+    let scratch = Scratch::new("save-as-replaced-log");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.audio_track();
+    e.rename_track(track, "Before").unwrap();
+    e.save().unwrap();
+    let earlier = fs::read(path.join("changes.log")).unwrap();
+    e.rename_track(track, "Kept").unwrap();
+
+    let copy = scratch.0.join("Copy.moss");
+    let log = copy.join("changes.log");
+    let replacement = scratch.0.join("Replacement.log");
+    fs::write(&replacement, &earlier).unwrap();
+    REPLACE_LOG_ON_REFUSAL.set(Some((replacement, log.clone())));
+    REFUSED.set(Some(0));
+
+    let result = e.save_as(&copy);
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(fs::read(&log).unwrap(), earlier);
+    assert_eq!(e.folder().unwrap().path(), path);
+    assert_eq!(e.project().track(track).unwrap().name, "Kept");
 }
 
 #[cfg(unix)]

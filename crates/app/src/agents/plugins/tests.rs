@@ -99,26 +99,6 @@ fn quarantine_follows_the_bundle_and_its_executable() {
     }
 }
 
-fn record(origin: &Path, build: u64) -> Record {
-    Record {
-        origin: origin.into(),
-        agent: "A".into(),
-        allowed: ["A".into()].into(),
-        keys: vec![],
-        when: 1,
-        build,
-        sha256: "01".repeat(32),
-        classes: vec![Class {
-            id: PluginId::clap("org.gain").to_string(),
-            clap_id: "org.gain".into(),
-            name: "Gain".into(),
-            vendor: "Me".into(),
-            version: "1".into(),
-            categories: "Fx".into(),
-        }],
-    }
-}
-
 #[test]
 fn swapping_the_directory_keeps_the_record_and_bundle_together_after_interruption() {
     let (_dir, home, path) = folders();

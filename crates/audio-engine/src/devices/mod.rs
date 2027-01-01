@@ -11,8 +11,8 @@ pub(super) mod latency;
 pub(super) mod monitor;
 pub(super) mod output;
 pub(super) mod resample;
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod test_host;
+#[cfg(all(target_os = "linux", any(test, feature = "test-host")))]
+pub mod test_host;
 
 use std::fmt;
 
@@ -139,7 +139,7 @@ fn host() -> Result<cpal::Host, EngineError> {
 /// the host clock.
 #[cfg(target_os = "linux")]
 fn host() -> Result<cpal::Host, EngineError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-host"))]
     if let Some(host) = test_host::installed() {
         return Ok(host);
     }

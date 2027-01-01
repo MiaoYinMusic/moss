@@ -8,7 +8,7 @@ use family::own::Turned;
 use instrument::waveform::slices::{Cut, Piece, Settings, Way, cut_at};
 use moss_effects::{Kind, Unit};
 use moss_project_model::{FileHash, MIN_SLICE, SliceEdit, SliceMapping, slice_mapping, slice_set};
-use moss_project_session::{SAMPLE_RATE as FRAMES, SliceBy};
+use moss_project_session::{FileState, SAMPLE_RATE as FRAMES, SliceBy};
 use parts::notes::key_name;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -119,7 +119,7 @@ pub(super) struct Cutting {
     settings: Cell<Settings>,
     /// Why there are no slices, or not those that one could expect.
     notice: RefCell<Option<(FileHash, String)>>,
-    /// Cut this one as soon as its hits are known.
+    /// Cut this one as soon as the hits of this file are known.
     waiting: Cell<Option<(ZoneId, FileHash)>>,
     /// The border in the hand is beyond its neighbour, so letting go of it removes it.
     pub goes: Rc<Cell<bool>>,
@@ -131,8 +131,8 @@ impl Cutting {
         let notice = (view.zone.file, cut.notice.clone());
         self.notice
             .replace(Some(notice).filter(|(_, notice)| !notice.is_empty()));
-        self.waiting
-            .set(cut.waits.then_some((view.id, view.zone.file)));
+        let waits = cut.waits.then_some((view.id, view.zone.file));
+        self.waiting.set(waits);
     }
 
     /// Somebody has set or removed a border, so nothing else has made these slices.
@@ -564,7 +564,9 @@ impl Panel {
         let shown = live.read(cx).shown();
         let cutting = &shown.own::<Sounding>().cutting;
         let mut edit = None;
-        if cutting.waiting.get() != open.map(|view| (view.id, view.zone.file)) {
+        // The hits of a file that cannot be read never come.
+        let readable = open.filter(|view| view.state != FileState::Damaged);
+        if cutting.waiting.get() != readable.map(|view| (view.id, view.zone.file)) {
             cutting.stops_waiting();
         } else if let Some(view) = open.filter(|view| view.analysis.is_some() && !is_busy)
             && cutting.waiting.get().is_some()

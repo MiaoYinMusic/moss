@@ -3327,7 +3327,7 @@ fn a_recording_preview_can_extend_past_the_song_without_an_edit(cx: &mut TestApp
             first_frame: 0,
             frames: 48_000,
             pass: 0,
-            makes_takes: false,
+            midi_take: None,
             new_region: false,
             previous: None,
             passes: vec![(0, end + BAR)],
@@ -3375,6 +3375,94 @@ fn a_region_whose_file_is_not_here_says_so(cx: &mut TestAppContext) {
         assert_eq!(label, says.0);
         assert!(hint.contains(says.1), "{hint}");
         assert!(w.peaks(file).is_none());
+    });
+}
+
+#[cfg(target_os = "macos")]
+#[gpui::test]
+fn a_region_whose_file_is_damaged_says_so(cx: &mut TestAppContext) {
+    use moss_media_files::Store;
+    use moss_project_model::{Choice, FileHash, NewRecording, NewTake, NewTakes, Stroke};
+    use moss_project_session::FileState;
+
+    let mut parts = support::Rig::new("Anna");
+    let store = Store::open(parts.song().join("files")).unwrap();
+    let file = FileHash(store.put_bytes(b"RIFF", "wav").unwrap().0);
+    let (id, comp, missing_take) = parts
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let recording = NewRecording {
+                file,
+                frames: 192_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            let id = e.add_recording(track, recording, 0, 0, "Verse")?;
+            let track = e.add_track(TrackKind::Audio, "Choir", None)?;
+            let bpm = e.project().bpm();
+            let takes = |file| NewTakes {
+                file,
+                frames: 192_000,
+                bpm,
+                takes: vec![NewTake {
+                    start: 0,
+                    end: BAR,
+                    frame: 0.,
+                }],
+            };
+            let comp = e.record_takes(track, &takes(FileHash([42; 32])), "Choir")?[0];
+            e.record_takes(track, &takes(file), "Choir")?;
+            let project = e.project();
+            let folder = project.takes_of(project.clip(comp).unwrap()).unwrap();
+            let missing_take = folder.takes[0].id;
+            e.comp(
+                comp,
+                &[Stroke {
+                    start: 0,
+                    end: BAR / 2,
+                    take: Some(missing_take),
+                }],
+            )?;
+            Ok((id, comp, missing_take))
+        })
+        .unwrap();
+    parts.close();
+    let (session, _) = Session::open(&parts.song(), parts.setup()).unwrap();
+    let document = cx.new(|_| Workspace::new(session));
+    document.update(cx, |w, cx| {
+        let clip = w.project().clip(id).unwrap();
+        assert_eq!(w.sound_mark(clip).unwrap().label(), "Waiting for sound · ");
+        for () in support::attempts() {
+            w.tick(cx);
+            if w.file_state(file) == FileState::Damaged {
+                for region in [id, comp] {
+                    let clip = w.project().clip(region).unwrap();
+                    assert_eq!(w.sound_mark(clip).unwrap().label(), "Damaged sound · ");
+                    let hint = w.sound_hint(clip).unwrap();
+                    assert!(
+                        hint.contains("is damaged") && hint.contains("Restore"),
+                        "{hint}"
+                    );
+                }
+                w.edit(cx, |e| e.choose_take(comp, Choice::Take(missing_take)))
+                    .unwrap();
+                let label = |w: &Workspace| {
+                    w.sound_mark(w.project().clip(comp).unwrap())
+                        .unwrap()
+                        .label()
+                };
+                assert_eq!(label(w), "Waiting for sound · ");
+                w.undo(cx);
+                assert_eq!(label(w), "Damaged sound · ");
+                w.redo(cx);
+                assert_eq!(label(w), "Waiting for sound · ");
+                w.close().unwrap();
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("Moss did not report the damaged file");
     });
 }
 

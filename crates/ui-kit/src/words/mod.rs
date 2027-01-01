@@ -1807,6 +1807,13 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                  磁盘拒绝写入，以下内容无法保存：文件“Kit.wav”。",
             ),
             (
+                "The change could not be saved and was not made: No space left on device (os \
+                 error 28). Check that the disk is connected and has free space. The side chain \
+                 or output change will take effect after Moss saves the plug-in settings.",
+                "更改无法保存，因此没有执行：磁盘空间不足（错误 28）。请检查磁盘是否已连接、是否有可用空间。\
+                 侧链或输出的更改要等 Moss 保存插件设置后才会生效。",
+            ),
+            (
                 "The project could not be saved: No space left on device (os error 28). This could \
                  not be saved, because the disk refuses it: the recording on “Bass”.",
                 "项目无法保存：磁盘空间不足（错误 28）。磁盘拒绝写入，以下内容无法保存：“Bass”上的录音。",

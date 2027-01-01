@@ -449,7 +449,7 @@ impl Act for Remove {
     }
 }
 
-/// Map each sample to one consecutive key in read zones order, beginning at first. Round robins go with their zone.
+/// Map samples to consecutive keys in the order of their keys, beginning at first. Round robins go with their zone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Map {

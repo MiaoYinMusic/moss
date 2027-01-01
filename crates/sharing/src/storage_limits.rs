@@ -342,7 +342,7 @@ pub fn sync_folder(folder: &Path) -> io::Result<()> {
     if cfg!(windows) {
         return Ok(());
     }
-    fs::File::open(folder)?.sync_all()
+    crate::file_sync::sync(&fs::File::open(folder)?)
 }
 
 #[cfg(windows)]

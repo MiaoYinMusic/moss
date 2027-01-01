@@ -84,6 +84,7 @@ pub struct PeopleData {
     pub call: Option<CallData>,
     /// Nobody can leave this alternative now. A click on Go There says why.
     pub is_stuck: bool,
+    pub playback_differences: Option<(Vec<PersonId>, String)>,
     pub transfers: Vec<Transfer>,
 }
 
@@ -387,8 +388,14 @@ impl Render for PeoplePanel {
         let data = &self.data;
         let people: Vec<_> = (data.people.iter().enumerate())
             .map(|(row, person)| {
+                let id = PersonId::from_bytes(person.id);
+                let warning = data.playback_differences.as_ref().and_then(|(ids, text)| {
+                    ids.contains(&id)
+                        .then(|| dim(text.clone()).pl(px(30.)).text_color(theme::cycle()))
+                });
                 div()
                     .child(person.row(person.go_there(row, self, cx)))
+                    .children(warning)
                     .children(person.volume(window, cx))
             })
             .collect();

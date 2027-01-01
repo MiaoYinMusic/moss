@@ -1881,6 +1881,7 @@ pub(crate) mod preview {
                         view.set_data(
                             PeopleData {
                                 is_stuck: false,
+                                playback_differences: None,
                                 people,
                                 together: Some(Together::pretend(Me::Here, &["Jamie"], 1)),
                                 call: Some(CallData {

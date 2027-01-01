@@ -572,6 +572,31 @@ fn a_copy_that_has_its_turn_can_finish_after_a_newer_copy_is_chosen() {
 }
 
 #[test]
+fn a_prepared_template_keeps_its_source_locked_until_it_is_used_or_dropped() {
+    let mut rig = Rig::new("Anna");
+    let rock = save(&mut rig, "Rock");
+    let me = rig.profile.me().clone();
+    let prepared = rock.prepare_begin(me.clone(), None).unwrap();
+    let error = rock.keep_closed().map(drop).unwrap_err().to_string();
+    assert!(error.contains("open as a project"), "{error}");
+    drop(prepared);
+
+    assert!(rock.keep_closed().is_ok());
+
+    let (mut open, _) = Session::prepare_open(&rock.path, me.clone()).unwrap();
+    let lock = open.folder().unwrap().open_lock();
+    let prepared = rock.prepare_begin(me, Some(lock)).unwrap();
+    open.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    drop(open);
+    assert!(rock.keep_closed().is_err());
+
+    let editor = prepared.begin(&rig.folder().join("New.moss")).unwrap();
+    assert_eq!(editor.project().name(), "New");
+    assert_eq!(editor.project().tracks_in_order()[0].name, "Voice");
+    assert!(rock.keep_closed().is_ok());
+}
+
+#[test]
 fn templates_are_replaced_and_renamed_by_their_names() {
     let mut rig = Rig::new("Anna");
     let folder = rig.profile.folder().to_owned();
@@ -726,7 +751,8 @@ fn a_damaged_template_leaves_no_song() {
     let whole = fs::read(&log).unwrap();
     let is_refused = || {
         let begun = rock.begin(&song, me.clone()).map(drop);
-        for error in [rock.check(), begun].map(Result::unwrap_err) {
+        let checked = rock.prepare_begin(me.clone(), None).map(drop);
+        for error in [checked, begun].map(Result::unwrap_err) {
             let error = error.to_string();
             let bin = if cfg!(windows) {
                 "Recycle Bin"
@@ -745,7 +771,7 @@ fn a_damaged_template_leaves_no_song() {
         is_refused();
     }
     fs::write(&log, &whole).unwrap();
-    rock.check().unwrap();
+    drop(rock.prepare_begin(me.clone(), None).unwrap());
     // The name is taken, by a file of somebody.
     fs::write(&song, "mine").unwrap();
     assert!(rock.begin(&song, me.clone()).is_err());

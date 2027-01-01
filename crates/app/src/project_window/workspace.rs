@@ -87,6 +87,8 @@ pub struct Workspace {
     /// The first click of a double click has already collapsed the selection.
     before_name_click: Option<(TrackId, Vec<TrackId>)>,
     pub notices: Notices,
+    pub(crate) saving_as: bool,
+    pub(crate) templates_writing: usize,
     /// My step that undo has just refused, and the alternative.
     blocked_undo: Option<(ChangeId, ChangeId)>,
     /// Of closed stacks. Filled when somebody asks. `refresh`, `select` and `with_session`
@@ -120,6 +122,8 @@ pub enum SoundMark {
     Waiting,
     /// Nothing is heard, for this reason. Its file may be here.
     Unsupported(&'static str),
+    /// A file needed by this region must be restored.
+    Damaged,
     /// The sound from before the last changes plays.
     Older,
     /// Effects of somebody else are not in it yet.
@@ -138,6 +142,7 @@ impl SoundMark {
         match self {
             Self::Waiting => t!("Waiting for sound · "),
             Self::Unsupported(_) => t!("Can't be read yet · "),
+            Self::Damaged => t!("Damaged sound · "),
             Self::Older => t!("Older sound · "),
             Self::WithoutEffects => t!("Without effects · "),
         }
@@ -176,6 +181,8 @@ impl Workspace {
             selected: HashSet::new(),
             before_name_click: None,
             notices: Notices::default(),
+            saving_as: false,
+            templates_writing: 0,
             blocked_undo: None,
             overviews: RefCell::default(),
             locked: HashMap::new(),
@@ -268,7 +275,27 @@ impl Workspace {
             // The session reports normalization limits and failures as notices.
             drop(self.session_mut().take_levels());
             for (_, result) in self.session_mut().take_finished() {
-                let (Ok(result), Some(selected)) = (result, self.selection.track) else {
+                let Ok(result) = result else {
+                    continue;
+                };
+                if !result.joined_from.is_empty() {
+                    if self
+                        .selection
+                        .regions
+                        .iter()
+                        .any(|id| result.joined_from.contains_key(id))
+                    {
+                        let regions = self
+                            .selection
+                            .regions
+                            .iter()
+                            .map(|id| *result.joined_from.get(id).unwrap_or(id))
+                            .collect();
+                        self.select(self.selection.track, regions, cx);
+                    }
+                    continue;
+                }
+                let Some(selected) = self.selection.track else {
                     continue;
                 };
                 if self.project().track(selected).is_none()
@@ -935,10 +962,9 @@ impl Workspace {
                 |result: &Result<_, _>| matches!(result, Err(EditError::UndoBlocked { .. }));
             let mut result = session.undo(SCOPE);
             if is_blocked(&result) && refused.is_some() && refused == next(session) {
-                session.edit(|e| {
-                    e.skip_undo(SCOPE);
-                    Ok(())
-                })?;
+                session
+                    .edit(|e| e.skip_undo(SCOPE))
+                    .inspect_err(|_| blocked = refused)?;
                 result = session.undo(SCOPE);
             }
             if is_blocked(&result) {
@@ -1134,6 +1160,7 @@ impl Workspace {
         match sound? {
             RegionSound::UpToDate | RegionSound::Pinned => None,
             RegionSound::Older => Some(SoundMark::Older),
+            RegionSound::Damaged => Some(SoundMark::Damaged),
             RegionSound::Loading => Some(SoundMark::SILENT),
             // My own track without an instrument is silent, as in Logic.
             RegionSound::NoSound => self
@@ -1152,6 +1179,9 @@ impl Workspace {
                 computer = computer!()
             ),
             SoundMark::Unsupported(reason) => moss_ui_kit::words::text("", reason).to_owned(),
+            SoundMark::Damaged => {
+                t!("The audio file is damaged. Restore a complete copy.").to_owned()
+            }
             SoundMark::Older => {
                 t!("You hear it as it was before the last changes. The new sound follows.")
                     .to_owned()

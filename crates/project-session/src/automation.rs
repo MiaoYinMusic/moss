@@ -118,6 +118,13 @@ enum End {
     OfCycle(Ticks),
 }
 
+#[derive(PartialEq, Eq)]
+enum Release {
+    Normal,
+    Cancelled,
+    LeadRemoved,
+}
+
 impl Pass {
     pub(crate) fn new(began: AutomationPass, tick: Ticks, value: f64) -> Self {
         Self {
@@ -181,18 +188,10 @@ impl Automation {
     /// Goes on with what is being written. The edits are in the project
     /// afterwards.
     pub fn tick(&mut self, core: &mut Core) {
+        if let Err(error) = self.release_missing(core) {
+            core.notice(error);
+        }
         let has_jumped = std::mem::replace(&mut self.jumps, core.jumps) != core.jumps;
-        let project = core.editor.project();
-        self.gestures.retain(|lead, members| {
-            if is_there(project, *lead) {
-                return true;
-            }
-            for (of, _) in members {
-                self.rides.remove(of);
-            }
-            false
-        });
-        self.rides.retain(|of, _| is_there(project, *of));
         self.finish(core, |core, of| {
             has_jumped || !core.transport.playing || !core.mix.writes(core.editor.project(), of)
         });
@@ -212,6 +211,27 @@ impl Automation {
             core.mix.held = held;
             core.mix.is_new = true;
         }
+    }
+
+    fn release_missing(&mut self, core: &mut Core) -> Result<(), EditError> {
+        let project = core.editor.project();
+        self.rides.retain(|of, _| {
+            if is_there(project, *of) {
+                return true;
+            }
+            core.mix.is_new |= core.mix.held.remove(of).is_some();
+            false
+        });
+        let removed: Vec<_> = self
+            .gestures
+            .keys()
+            .copied()
+            .filter(|&lead| !is_there(project, lead))
+            .collect();
+        if removed.is_empty() {
+            return Ok(());
+        }
+        self.end_moves(core, &removed, Release::LeadRemoved, None)
     }
 
     /// Everything that has to be written from here on.
@@ -379,11 +399,70 @@ impl Automation {
         ride.before_hold = None;
         let mode = core.mix.mode_of(core.editor.project(), of);
         if !cancel && ride.pass.is_some() && mode != AutomationMode::Touch {
+            // The view may still cancel the old drag as it removes the lead.
+            if !is_there(core.editor.project(), ride.lead) {
+                ride.lead = of;
+            }
             return None;
         }
         let pass = self.rides.remove(&of)?.pass;
         core.mix.is_new = true;
         Some((core.mix.held.remove(&of)?, pass))
+    }
+
+    fn end_moves(
+        &mut self,
+        core: &mut Core,
+        leads: &[Automated],
+        release: Release,
+        knobs: Option<PlainKnobs<'_>>,
+    ) -> Result<(), EditError> {
+        for of in leads {
+            self.gestures.remove(of);
+        }
+        let targets: Vec<_> = self
+            .rides
+            .iter()
+            .filter_map(|(&target, ride)| {
+                (leads.contains(&ride.lead) || leads.contains(&target)).then_some(target)
+            })
+            .collect();
+        let cancel = release == Release::Cancelled;
+        let mut finished = Vec::new();
+        let mut fixed = Vec::new();
+        let mut returned_to_automation = false;
+        for target in targets {
+            let Some((value, pass)) = self.release(core, target, cancel) else {
+                continue;
+            };
+            if let Some(pass) = pass {
+                let here = if !cancel && self.jumps == core.jumps {
+                    core.engine.playhead() as Ticks
+                } else {
+                    pass.last()
+                };
+                let end = End::At(here.max(pass.last()));
+                finished.push((target, pass, end));
+            } else if !cancel {
+                let project = core.editor.project();
+                if release == Release::LeadRemoved
+                    && moving_curve(project, target).is_some()
+                    && (self.jumps != core.jumps
+                        || !core.mix.writes(project, target)
+                        || core.playing_from_rest())
+                {
+                    returned_to_automation = true;
+                } else {
+                    fixed.push((target, value));
+                }
+            }
+        }
+        if returned_to_automation {
+            core.notice(
+                "The dragged control was removed, so some linked controls returned to automation.",
+            );
+        }
+        commit(core, finished, fixed, knobs)
     }
 }
 
@@ -831,6 +910,7 @@ impl Session {
             self.hold_parameter(slot, id, value)?;
             return Ok(self.project().track_of(of).into_iter().collect());
         }
+        self.end_removed_move(of)?;
         let existing = self.automation.gestures.remove(&of);
         let click = finished && existing.is_none();
         let starts = existing.unwrap_or_else(|| self.starting_values(of, take_along));
@@ -892,7 +972,19 @@ impl Session {
             self.release_parameter(slot, id, cancel);
             return Ok(());
         }
+        if self.end_removed_move(of)? {
+            return Ok(());
+        }
         self.release_automation(&[of], cancel, None)
+    }
+
+    fn end_removed_move(&mut self, of: Automated) -> Result<bool, EditError> {
+        // The view can end a drag after an edit or Undo, before the next session tick.
+        if self.automation.gestures.contains_key(&of) && !is_there(self.project(), of) {
+            self.automation.release_missing(&mut self.core)?;
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub(crate) fn release_automation(
@@ -901,37 +993,14 @@ impl Session {
         cancel: bool,
         knobs: Option<PlainKnobs<'_>>,
     ) -> Result<(), SessionError> {
-        for of in leads {
-            self.automation.gestures.remove(of);
-        }
-        let targets: Vec<_> = self
+        let release = if cancel {
+            Release::Cancelled
+        } else {
+            Release::Normal
+        };
+        Ok(self
             .automation
-            .rides
-            .iter()
-            .filter_map(|(&target, ride)| {
-                (leads.contains(&ride.lead) || leads.contains(&target)).then_some(target)
-            })
-            .collect();
-        let mut finished = Vec::new();
-        let mut fixed = Vec::new();
-        for target in targets {
-            let Some((value, pass)) = self.automation.release(&mut self.core, target, cancel)
-            else {
-                continue;
-            };
-            if let Some(pass) = pass {
-                let here = if !cancel && self.automation.jumps == self.core.jumps {
-                    self.core.engine.playhead() as Ticks
-                } else {
-                    pass.last()
-                };
-                let end = End::At(here.max(pass.last()));
-                finished.push((target, pass, end));
-            } else if !cancel {
-                fixed.push((target, value));
-            }
-        }
-        Ok(commit(&mut self.core, finished, fixed, knobs)?)
+            .end_moves(&mut self.core, leads, release, knobs)?)
     }
 
     /// Loads a sound into a device. A knob that goes on there as a hand has left it, until playback

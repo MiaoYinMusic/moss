@@ -826,6 +826,20 @@ fn a_refused_microphone_leaves_new_tracks_that_can_be_taken_back() {
 }
 
 #[test]
+fn an_unknown_monitor_track_rolls_back_the_edits_before_it() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let mut actions = new_microphones();
+    actions[3]["tracks"] = json!(["Missing"]);
+    let before = s.editor().document().clone();
+    let error = perform(&mut d, &mut s, actions).unwrap_err();
+    assert!(
+        error.text.contains("action 4") && error.text.contains("Missing"),
+        "{error}"
+    );
+    assert_eq!(s.editor().document(), &before);
+}
+
+#[test]
 fn only_what_prepares_a_recording_can_follow_edits() {
     let (mut d, mut s) = inputs();
     let before = s.editor().document().clone();

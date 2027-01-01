@@ -1386,6 +1386,9 @@ msgstr "选取声音…"
 msgid "Choose Together. Others in Main join automatically unless they’re playing or recording."
 msgstr "选“一起”，主版本里的其他人会自动加入，正在播放或录音的人除外。"
 
+msgid "Choose Track > Render Track for Others on “{source}” before rendering “{name}”."
+msgstr "请先选择“{source}”，再选取“轨道 > 为其他人渲染轨道”，然后渲染“{name}”。"
+
 msgid "Choose a Compressor."
 msgstr "请选取一个 Compressor。"
 
@@ -1811,6 +1814,9 @@ msgstr[0] "将 {n} 个段落拷贝到  {position}"
 msgid "Copy {n} Sections"
 msgstr "拷贝 {n} 个段落"
 
+msgid "Copying project…"
+msgstr "正在拷贝项目…"
+
 msgid "Coral"
 msgstr "珊瑚色"
 
@@ -1993,6 +1999,9 @@ msgstr "直流滤波"
 
 msgid "Damaged"
 msgstr "已损坏"
+
+msgid "Damaged sound · "
+msgstr "声音已损坏 · "
 
 msgid "Damping"
 msgstr "阻尼"
@@ -3472,6 +3481,9 @@ msgstr "I/O 缓冲区大小"
 msgid "If it stays at 0%, ask somebody who has the file to come online."
 msgstr "如果一直是 0%，请让有这个文件的人上线。"
 
+msgid "If you disconnect now, others won’t hear regions that still need files from this copy."
+msgstr "如果现在断开连接，其他人将听不到仍需从这份副本获取文件的片段。"
+
 msgid "Import"
 msgstr "导入"
 
@@ -4882,6 +4894,9 @@ msgstr "Moss 无法使用 {path}。{why}"
 
 msgid "Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."
 msgstr "Moss 无法验证 {host} 的证书。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
+
+msgid "Moss couldn’t check or upload some files."
+msgstr "Moss 无法检查或上传部分文件。"
 
 msgid "Moss couldn’t check {path}. Choose another folder. {error}"
 msgstr "Moss 无法检查 {path}。请选取其他文件夹。{error}"
@@ -6427,6 +6442,9 @@ msgstr "“一起播放”帮助"
 msgid "Play Together is on"
 msgstr "已打开“一起播放”"
 
+msgid "Play Together is waiting to share the tempo change. Check that the disk is connected and has free space."
+msgstr "“一起播放”正在等待共享速度更改。请检查磁盘是否已连接、是否有可用空间。"
+
 msgid "Play Together works only in Main. You are in “{alternative}”."
 msgstr "“一起播放”只能在主版本中使用。你在“{alternative}”中。"
 
@@ -7024,6 +7042,9 @@ msgstr "重复片段"
 msgid "Repeated hits that vary"
 msgstr "每次都不同的单击"
 
+msgid "Repeated {n} times."
+msgstr "共发生 {n} 次。"
+
 msgid "Repeats"
 msgstr "重复"
 
@@ -7352,6 +7373,9 @@ msgstr "保存项目"
 
 msgid "Saved the template “{name}”."
 msgstr "已保存模板“{name}”。"
+
+msgid "Saving template…"
+msgstr "正在保存模板…"
 
 msgid "Saw"
 msgstr "锯齿波"
@@ -8091,8 +8115,8 @@ msgstr "聆听时有人改动了这个频段。请重新设定阈值。"
 msgid "Somebody else has edited the song at the same moment as you, and Moss could not put both together: {error}. Check that the music is where it belongs."
 msgstr "有人和你同时编辑了歌曲，Moss 无法把两者合在一起：{error}。请检查音乐是否在正确的位置。"
 
-msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Check that the disk is connected and has free space. The others get it after your next edit."
-msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能存储：{error}。请检查磁盘是否已连接、是否有可用空间。你下次编辑之后，其他人就会收到。"
+msgid "Somebody else has edited the song at the same moment as you. Moss has put both together, but could not save that yet: {error}. Moss will try again. Check that the disk is connected and has free space."
+msgstr "有人和你同时编辑了歌曲。Moss 已经把两者合在一起，但还没能保存：{error}。Moss 会重试。请检查磁盘是否已连接、是否有可用空间。"
 
 msgid "Somebody else is in there"
 msgstr "有其他人在里面"
@@ -8687,6 +8711,9 @@ msgstr "设备没有送来声音，或者声音太小，看不出来。请检查
 msgid "The disk did not confirm the last recording. Moss tries again. Check the disk."
 msgstr "磁盘没有确认上一次的录音。Moss 会再次尝试。请检查磁盘。"
 
+msgid "The disk did not confirm the latest edits. Check the disk, then save the project again."
+msgstr "磁盘没有确认最近的编辑。请检查磁盘，然后再次保存项目。"
+
 msgid "The disk did not confirm the new project. Check the disk, and then save the project again."
 msgstr "磁盘没有确认新保存的项目。请检查磁盘，然后再次保存项目。"
 
@@ -8695,6 +8722,9 @@ msgstr "磁盘已满，所以上一次的录音还不在项目中。请释放一
 
 msgid "The download of Moss {version} was damaged. Try again."
 msgstr "下载的 Moss {version} 已损坏。请再试一次。"
+
+msgid "The dragged control was removed, so some linked controls returned to automation."
+msgstr "正在拖动的控制项已移除，部分联动控制项已恢复跟随自动化。"
 
 msgid "The effects already in the instrument recording on “{name}” could not be bypassed."
 msgstr "“{name}”的乐器录音中已经包含效果，无法旁通。"
@@ -8876,8 +8906,8 @@ msgstr "其他人正在播放。下次播放时你会加入。"
 msgid "The others hear you. Click to switch your microphone off"
 msgstr "其他人能听到你。点按可关闭麦克风"
 
-msgid "The others keep their copies. Without yours, their changes no longer come together."
-msgstr "其他人的副本还在，但没有你这份副本，他们的更改就不能再合并到一起了。"
+msgid "The others keep their copies. Moss keeps its shared copy too."
+msgstr "其他人的副本会保留，Moss 也会保留共享的副本。"
 
 msgid "The peaks are cut off. Turn Stereo Out down by that much, and bounce again."
 msgstr "峰值被削掉了。请将 Stereo Out 调低这么多，然后重新并轨。"
@@ -8945,6 +8975,9 @@ msgstr "配置文件无法保存"
 msgid "The profile was damaged, and Moss has made a new one. In projects that you have shared, you are now another person. The old file is {path}."
 msgstr "配置文件已损坏，Moss 新建了一个。在你共享过的项目里，你现在是另一个人。旧文件是 {path}。"
 
+msgid "The project changed while Moss was copying it. Choose Save As again."
+msgstr "拷贝期间项目已更改。请重新选择“保存为…”。"
+
 msgid "The project changed. Export the MIDI file again."
 msgstr "项目已更改。请重新导出 MIDI 文件。"
 
@@ -8998,6 +9031,9 @@ msgstr "录音文件不见了。再次录音之前，请检查项目文件夹。
 
 msgid "The recording writer stopped unexpectedly. Open the project again and check the unfinished recordings."
 msgstr "写入录音的过程意外停止。请重新打开项目，检查未完成的录音。"
+
+msgid "The recordings in this project need more memory than this computer has. Split the project into smaller projects."
+msgstr "这台电脑的内存装不下此项目的录音。请将项目拆成几个较小的项目。"
 
 msgid "The region changed. Measure it again."
 msgstr "片段已更改。请重新测量。"
@@ -9065,11 +9101,11 @@ msgstr "“{plugin}”的设置无法保存。请确认它正常工作，并且�
 msgid "The settings of “{plugin}” on “{track}” cannot be saved: {why}. Moss tries again. Until then, a bounce sounds as before the last changes."
 msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会再次尝试。在此之前，并轨的声音和最近更改之前一样。"
 
-msgid "The settings of “{plugin}” on “{track}” cannot be saved: {why}. Moss tries again. Until then, the new side chain or output has no effect, and a bounce sounds as before the last changes."
-msgstr "“{track}”上“{plugin}”的设置无法保存：{why}。Moss 会再次尝试。在此之前，新的侧链或输出暂不生效，并轨的声音和最近更改之前一样。"
-
 msgid "The sharing server disconnected. You can go on working. Moss will try again automatically. {reason}"
 msgstr "与共享服务器的连接断开了。你可以继续工作，Moss 会自动重试。{reason}"
+
+msgid "The sharing server does not have permission to open this project. Ask the server's owner to check its permissions."
+msgstr "共享服务器没有权限打开这个项目。请让服务器的所有者检查项目的权限。"
 
 msgid "The sharing server is busy listing sessions. Try again in a moment."
 msgstr "共享服务器正忙于列出共享项目。请稍后再试。"
@@ -9079,6 +9115,9 @@ msgstr "共享服务器已满。请让服务器的所有者腾出空间。"
 
 msgid "The sharing server stopped answering. Check the connection."
 msgstr "共享服务器没有响应。请检查网络连接。"
+
+msgid "The side chain or output change will take effect after Moss saves the plug-in settings."
+msgstr "侧链或输出的更改要等 Moss 保存插件设置后才会生效。"
 
 msgid "The song has no regions."
 msgstr "歌曲里没有片段。"
@@ -9155,6 +9194,9 @@ msgstr "无法打开窗口。{error}"
 msgid "The window could not be remembered"
 msgstr "无法记住窗口的状态"
 
+msgid "Their version can play {devices} differently. Ask them to update Moss."
+msgstr "对方的版本播放 {devices} 时可能听起来不同。请对方更新 Moss。"
+
 msgid "There and Back"
 msgstr "往返"
 
@@ -9214,6 +9256,9 @@ msgstr "“{name}”中没有声音。"
 
 msgid "There is no such knob."
 msgstr "没有这个旋钮。"
+
+msgid "There is not enough memory to render this range. Choose a shorter range."
+msgstr "内存不足，无法渲染此范围。请选择更短的范围。"
 
 msgid "There is not enough memory. Join fewer regions."
 msgstr "内存不足。请减少接合的片段。"
@@ -9324,6 +9369,9 @@ msgstr "这一项已移除。"
 msgid "This has happened to {count} of its edits in all."
 msgstr "它一共有 {count} 个编辑遇到了这种情况。"
 
+msgid "This has happened to {n} of your edits in all. Look at Undo History."
+msgstr "你的编辑共有 {n} 项遇到了这种情况。请查看“撤销历史记录”。"
+
 msgid "This input has only one channel. Choose input 1 and a mono format."
 msgstr "这个输入只有一个通道。请选取输入 1 和单声道格式。"
 
@@ -9419,6 +9467,9 @@ msgstr "这个项目以前在这台 {computer} 上共享过。到了服务器上
 
 msgid "This project was shared through {address} before. It goes back there, with the same people and the same invitation."
 msgstr "这个项目以前通过 {address} 共享过。它会回到那里，成员和邀请都不变。"
+
+msgid "This range exceeds the 4 GB WAV limit. Choose a shorter range."
+msgstr "此范围超出 WAV 的 4 GB 上限。请选择更短的范围。"
 
 msgid "This recording has only knob movements, and their plug-in is gone from the track or belongs to someone else. Put the plug-in back or take it over, then open the project again to recover the recording."
 msgstr "这个录音只有旋钮的移动，而对应的插件已不在轨道上，或属于其他人。请放回或接手这个插件，然后重新打开项目以恢复录音。"

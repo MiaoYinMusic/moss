@@ -18,13 +18,14 @@ use crate::storage_limits::{self, Purpose, StorageLimits};
 use crate::voice_chat;
 use crate::wire::{self, BAD_INVITE, Hello, Reply, Request, invalid};
 use crate::{
-    Id, ListedSession, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, PlaybackCommand, files, hex,
-    valid_listing,
+    Id, ListedSession, MAX_CHANGE, MAX_NAME, MAX_STATUS, Person, PlaybackCommand, file_sync, files,
+    hex, valid_listing,
 };
 
 const QUEUE: usize = 128;
 // Two full download windows. Small control replies have their own count limit.
 const OUTBOX_BYTES: usize = 4 * 1024 * 1024;
+const PLAYING_FOR: Duration = Duration::from_secs(2);
 
 /// Changes that are written together. Their acknowledgements have to fit into the
 /// queue of the client.
@@ -373,11 +374,19 @@ impl Drop for ClosedProject {
 /// As [`ClosedProject::retire`], in the folder of a server that does not run.
 pub fn retire_project(root: &Path, project: Id) -> io::Result<()> {
     let folder = root.join(hex(&project));
+    let moved = folder.join("key.moved");
     // Without its key, nobody can join it or claim its files.
-    match fs::rename(folder.join("key"), folder.join("key.moved")) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result.and_then(|()| storage_limits::sync_folder(&folder)),
+    match fs::rename(folder.join("key"), &moved) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // A previous attempt may have renamed the key before directory sync failed.
+            if !moved.try_exists()? {
+                return Ok(());
+            }
+        }
+        Err(e) => return Err(e),
     }
+    storage_limits::sync_folder(&folder)
 }
 
 impl Drop for Server {
@@ -631,6 +640,7 @@ struct Registry {
 }
 
 const DAMAGED_KEY: &str = "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup.";
+const PROJECT_PERMISSIONS: &str = "The sharing server does not have permission to open this project. Ask the server's owner to check its permissions.";
 const NEED_KEY: &str =
     "This server needs its server key to share a new project. Enter it in Settings → Sharing.";
 const NO_KEY: &str = "This server has no server key, so it cannot list its sessions. Ask the owner to configure a server key or send a project invitation.";
@@ -693,7 +703,7 @@ impl ProjectSlot {
             let temp = folder.join("key.tmp");
             let mut file = File::create(&temp)?;
             space.grow(key.len() as u64, None, || file.write_all(&key))?;
-            file.sync_all()?;
+            file_sync::sync(&file)?;
             space.publish(&temp, &path)?;
             *cached = Some(key);
         }
@@ -971,7 +981,7 @@ fn write_listing(
     let mut file = options.open(&temp)?;
     let result = space
         .grow(bytes.len() as u64, None, || file.write_all(&bytes))
-        .and_then(|_| file.sync_all())
+        .and_then(|_| file_sync::sync(&file))
         .and_then(|_| space.replace_listing(&path, Some(&temp)));
     if result.is_err() {
         let _ = space.replace_listing(&temp, None);
@@ -1135,8 +1145,23 @@ impl Outbox {
 struct Peer {
     listing: bool,
     person: Person,
+    playing: Option<Instant>,
     socket: Arc<TcpStream>,
     tx: Outbox,
+}
+
+impl Peer {
+    fn playing_until(status: &[u8], now: Instant) -> Option<Instant> {
+        // The status starts with two optional TrackIds (session and number), then
+        // playing, Together, playhead and call time. Leave the rest to the client.
+        type TrackId = (u64, u64);
+        let ((_, _, playing, together, playhead, _), _) =
+            postcard::take_from_bytes::<(Option<TrackId>, Option<TrackId>, bool, bool, f64, i64)>(
+                status,
+            )
+            .ok()?;
+        (playing && together && playhead.is_finite()).then_some(now + PLAYING_FOR)
+    }
 }
 
 impl Live {
@@ -1166,7 +1191,25 @@ impl Live {
         people.into_values()
     }
 
-    fn presence(&self) {
+    fn expire_playback(&mut self, now: Instant) -> bool {
+        let mut changed = false;
+        for peer in &mut self.peers {
+            if peer.playing.is_some_and(|until| now >= until) {
+                // An empty status means unknown, so a seek cannot mistake this for Stop.
+                peer.person.status.clear();
+                peer.playing = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn presence(&mut self, now: Instant) {
+        self.expire_playback(now);
+        self.broadcast_presence();
+    }
+
+    fn broadcast_presence(&self) {
         self.broadcast(Reply::People(self.people().cloned().collect()));
     }
 }
@@ -1334,29 +1377,44 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
                 // All versions of Moss try again after exactly this text, and after no other.
                 io::ErrorKind::ConnectionRefused => wire::TOO_MANY_CONNECTIONS.into(),
                 io::ErrorKind::InvalidData => e.to_string(),
+                io::ErrorKind::PermissionDenied => PROJECT_PERMISSIONS.into(),
                 // The disk may work again in a moment.
                 _ => return Err(e),
             };
             return wire::write(socket.as_ref(), &Reply::Refused(reason));
         }
     };
-    if hello.seen == wire::CHECK_INVITE {
-        return wire::write(socket.as_ref(), &Reply::Checked);
-    }
     if hello.seen == wire::VOICE {
         return serve_voice(socket, &project, hello.person.id, &prefix);
     }
-    let (offset, is_empty) = {
-        let log = project.log.lock().expect("change log");
-        (log.offset(hello.seen), log.count() == 0)
+    let (offset, begins) = if hello.seen == wire::CHECK_INVITE {
+        (None, false)
+    } else {
+        let (offset, is_empty) = {
+            let log = project.log.lock().expect("change log");
+            (log.offset(hello.seen), log.count() == 0)
+        };
+        let Some(offset) = offset else {
+            return deny(wire::MISSING_CHANGES);
+        };
+        // Who shares a song brings all that is in it.
+        (Some(offset), hello.create && is_empty)
     };
-    let Some(offset) = offset else {
-        return deny(wire::MISSING_CHANGES);
+    let reader = File::open(project.folder.join("changes")).and_then(|mut file| {
+        if let Some(offset) = offset {
+            file.seek(SeekFrom::Start(offset))?;
+        }
+        Ok(file)
+    });
+    let file = match reader {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            failed(&e);
+            return wire::write(socket.as_ref(), &Reply::Refused(PROJECT_PERMISSIONS.into()));
+        }
+        // Let a valid invitation through so the connection can retry a temporary disk error.
+        _ if offset.is_none() => return wire::write(socket.as_ref(), &Reply::Checked),
+        result => result.inspect_err(&failed)?,
     };
-    // Who shares a song brings all that is in it.
-    let begins = hello.create && is_empty;
-    let mut file = File::open(project.folder.join("changes")).inspect_err(&failed)?;
-    file.seek(SeekFrom::Start(offset))?;
     let (wake, rx) = mpsc::sync_channel(1);
     let messages = Messages::default();
     let tx = Outbox {
@@ -1370,13 +1428,15 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         if let Some(room) = live.room {
             enqueue(&tx, Reply::Room(room))?;
         }
+        let now = Instant::now();
         live.peers.push(Peer {
             listing: false,
             person: hello.person.clone(),
+            playing: Peer::playing_until(&hello.person.status, now),
             socket: socket.clone(),
             tx: tx.clone(),
         });
-        live.presence();
+        live.presence(now);
     }
     let closed = AtomicBool::new(false);
     thread::scope(|scope| {
@@ -1414,7 +1474,7 @@ fn serve(socket: &Arc<TcpStream>, projects: &Projects, deadline: Instant) -> io:
         wire::hang_up(socket);
         let mut live = project.live.lock().expect("room");
         live.peers.retain(|p| !Arc::ptr_eq(&p.socket, socket));
-        live.presence();
+        live.presence(Instant::now());
         let person = hello.person.id;
         project.voice.trim(person, live.connections(person));
         drop(live);
@@ -1534,15 +1594,20 @@ fn read_loop(
         };
         match request {
             Request::Ping { t0 } => {
-                let restores = t0 == wire::RESTORE_ROOM_PING
-                    && project.live.lock().expect("room").room.is_none();
-                enqueue(
-                    tx,
-                    Reply::Pong {
-                        t0: if restores { -t0 } else { t0.saturating_abs() },
-                        time: wire::server_time(),
-                    },
-                )?;
+                {
+                    let mut live = project.live.lock().expect("room");
+                    let restores = t0 == wire::RESTORE_ROOM_PING && live.room.is_none();
+                    enqueue(
+                        tx,
+                        Reply::Pong {
+                            t0: if restores { -t0 } else { t0.saturating_abs() },
+                            time: wire::server_time(),
+                        },
+                    )?;
+                    if live.expire_playback(Instant::now()) {
+                        live.broadcast_presence();
+                    }
+                }
                 if first_ping {
                     wants_listing = t0 == wire::LIST_PING;
                     first_ping = false;
@@ -1625,9 +1690,11 @@ fn read_loop(
                     .position(|p| Arc::ptr_eq(&p.socket, socket))
                 {
                     let mut peer = live.peers.remove(index);
+                    let now = Instant::now();
+                    peer.playing = Peer::playing_until(&status, now);
                     peer.person.status = status;
                     live.peers.push(peer);
-                    live.presence();
+                    live.presence(now);
                 }
             }
             Request::Room(mut room) if room.valid() => {
@@ -1968,6 +2035,153 @@ mod tests {
             },
             seen: 0,
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_server_saves_and_retires_an_invitation_without_a_full_flush() {
+        use crate::file_sync::with_full_sync_error;
+        use io::ErrorKind::{StorageFull, Unsupported};
+
+        let temp = crate::tests::Temp::new();
+        let hello = hello();
+        let folder = temp.0.join(hex(&hello.project));
+        let slot = ProjectSlot::default();
+        let space = StorageLimits::default();
+        let authorize = || slot.authorize(&folder, &space, &hello, || Ok(()));
+        assert_eq!(
+            with_full_sync_error(StorageFull, authorize)
+                .unwrap_err()
+                .kind(),
+            StorageFull
+        );
+        assert!(!folder.join("key").exists());
+        assert!(with_full_sync_error(Unsupported, authorize).unwrap());
+
+        with_full_sync_error(Unsupported, || {
+            write_listing(&folder, &space, &hello.secret, Some("Song"))
+        })
+        .unwrap();
+        assert_eq!(read_listing(&folder).unwrap().unwrap().1, "Song");
+
+        let retire = || retire_project(&temp.0, hello.project);
+        for _ in 0..2 {
+            assert_eq!(
+                with_full_sync_error(StorageFull, retire)
+                    .unwrap_err()
+                    .kind(),
+                StorageFull
+            );
+            assert!(folder.join("key.moved").exists());
+        }
+        with_full_sync_error(Unsupported, retire).unwrap();
+        assert!(!folder.join("key").exists());
+    }
+
+    #[test]
+    fn a_late_listener_sees_only_fresh_playback() {
+        let temp = crate::tests::Temp::new();
+        let server = Server::start(&temp.0, 0).unwrap();
+        let deadline = Instant::now() + crate::tests::LIMIT;
+        let next = |socket: &TcpStream| loop {
+            let reply = wire::read::<Reply>(socket, wire::FRAME_LIMIT, deadline).unwrap();
+            if !matches!(reply, Reply::Alive) {
+                break reply;
+            }
+        };
+        let join = |hello: &Hello| {
+            let socket = TcpStream::connect(server.address()).unwrap();
+            assert!(matches!(
+                wire::greet(&socket, hello, deadline).unwrap(),
+                Reply::Welcome
+            ));
+            socket
+        };
+
+        let mut anna = hello();
+        anna.person.name = "Anna".into();
+        // The fields through formats, as in 0.2.10 to 0.2.14.
+        anna.person.status = postcard::to_stdvec(&(
+            Some((129_u64, 7_u64)),
+            Some((248_u64, 9_u64)),
+            true,
+            true,
+            84_480.0_f64, // 5.5 beats
+            1_i64,
+            None::<(u64, u64)>,
+            4_u8,
+        ))
+        .unwrap();
+        let line = join(&anna);
+        assert!(matches!(next(&line), Reply::People(people) if people == [anna.person.clone()]));
+        let play = PlaybackCommand {
+            controller: anna.person.id,
+            playing: true,
+            beat: 5.5,
+            server_time_us: wire::server_time() - 4_000_000,
+            bpm: 120.0,
+            cycle: Some((4.0, 8.0)),
+            number: 1,
+        };
+        wire::write(&line, &Request::Room(play)).unwrap();
+        assert!(matches!(next(&line), Reply::Room(room) if room == play));
+
+        let projects = server.projects.upgrade().unwrap();
+        let live = projects.registry.lock().unwrap().entries[&anna.project]
+            .live
+            .clone();
+        let silence = || {
+            let mut live = live.lock().unwrap();
+            let index = live
+                .peers
+                .iter()
+                .position(|peer| peer.person.id == anna.person.id)
+                .unwrap();
+            let until = live.peers[index].playing.unwrap();
+            assert!(!live.expire_playback(until - Duration::from_nanos(1)));
+            live.peers[index].playing = Some(Instant::now());
+        };
+        silence();
+        let mut cleo = Hello {
+            create: false,
+            ..hello()
+        };
+        cleo.person.id = [4; 16];
+        cleo.person.name = "Cleo".into();
+        let newcomer = join(&cleo);
+        assert!(matches!(next(&newcomer), Reply::Room(room) if room == play));
+        let mut quiet = anna.person.clone();
+        quiet.status.clear();
+        assert!(
+            matches!(next(&newcomer), Reply::People(people) if people == [quiet.clone(), cleo.person.clone()])
+        );
+
+        wire::write(&line, &Request::Status(anna.person.status.clone())).unwrap();
+        assert!(
+            matches!(next(&newcomer), Reply::People(people) if people == [anna.person.clone(), cleo.person.clone()])
+        );
+        silence();
+        wire::write(&newcomer, &Request::Ping { t0: 7 }).unwrap();
+        assert!(matches!(next(&newcomer), Reply::Pong { t0: 7, .. }));
+        assert!(matches!(next(&newcomer), Reply::People(people) if people == [quiet, cleo.person]));
+        assert_eq!(live.lock().unwrap().room, Some(play));
+    }
+
+    #[test]
+    fn only_playing_on_together_has_a_deadline() {
+        let now = Instant::now();
+        // Main with no selected or recording track, and no alternative.
+        let mut status = [0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 0];
+        assert_eq!(
+            Peer::playing_until(&status, now),
+            Some(now + Duration::from_secs(2))
+        );
+        assert_eq!(Peer::playing_until(&status[..4], now), None);
+        status[3] = 0;
+        assert_eq!(Peer::playing_until(&status, now), None);
+        status[3] = 1;
+        status[2] = 0;
+        assert_eq!(Peer::playing_until(&status, now), None);
     }
 
     #[test]

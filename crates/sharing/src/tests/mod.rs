@@ -1530,6 +1530,36 @@ fn every_change_is_synced_before_anybody_is_told() {
     assert_eq!(log.syncs, 2, "syncs before a new change is confirmed");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_server_keeps_its_history_without_a_full_flush() {
+    use crate::file_sync::with_full_sync_error;
+    use io::ErrorKind::{StorageFull, Unsupported};
+
+    let temp = Temp::new();
+    let path = temp.0.join("record");
+    let mut log = with_full_sync_error(Unsupported, || change_log::Log::open(&path)).unwrap();
+    let batch = [change(1)];
+    let failed = with_full_sync_error(StorageFull, || log.append(&batch));
+    assert_eq!(failed.unwrap_err().kind(), StorageFull);
+    assert_eq!(log.count(), 0);
+    assert_eq!(
+        with_full_sync_error(Unsupported, || log.append(&batch)).unwrap(),
+        [1]
+    );
+    drop(log);
+
+    let saved = fs::read(&path).unwrap();
+    let tail = [0; 3];
+    let mut damaged = saved.clone();
+    damaged.extend(tail);
+    fs::write(&path, damaged).unwrap();
+    let reopened = with_full_sync_error(Unsupported, || change_log::Log::open(&path)).unwrap();
+    assert_eq!(reopened.count(), 1);
+    assert_eq!(fs::read(&path).unwrap(), saved);
+    assert_eq!(fs::read(path.with_extension("damaged-1")).unwrap(), tail);
+}
+
 #[test]
 fn repeated_greetings_and_shutdown_with_an_incomplete_hello() {
     let temp = Temp::new();
@@ -1727,6 +1757,30 @@ fn cancelled_verification_leaves_the_partial_upload_for_restart() {
         store.put(hash, 5, 5, vec![], &OPEN).unwrap(),
         Reply::Uploaded(_)
     ));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_upload_is_published_when_the_disk_needs_an_ordinary_flush() {
+    use crate::file_sync::with_full_sync_error;
+    use io::ErrorKind::{StorageFull, Unsupported};
+
+    let temp = Temp::new();
+    let store = files::Store::new(temp.0.clone(), Arc::new(AtomicBool::new(false)));
+    let hash = Sha256::digest(b"audio").into();
+    let failed = with_full_sync_error(StorageFull, || {
+        store.put(hash, 5, 0, b"audio".to_vec(), &OPEN)
+    });
+    assert_eq!(failed.unwrap_err().kind(), StorageFull);
+    assert!(!store.exists(hash).unwrap());
+    let offered = store.offer(hash, 5, &OPEN).unwrap();
+    assert!(matches!(offered, Reply::Resume(saved, 5) if saved == hash));
+    let resumed = with_full_sync_error(Unsupported, || store.put(hash, 5, 5, Vec::new(), &OPEN));
+    assert!(matches!(
+        resumed.unwrap(),
+        Reply::Uploaded(saved) if saved == hash
+    ));
+    assert_eq!(fs::read(temp.0.join(hex(&hash))).unwrap(), b"audio");
 }
 
 #[test]
@@ -4169,6 +4223,10 @@ fn answer_after(damage: impl Fn(&std::path::Path)) -> io::Result<Reply> {
 
 /// Opens the project that is there.
 fn greet(socket: &TcpStream) -> io::Result<Reply> {
+    greet_at(socket, 0)
+}
+
+fn greet_at(socket: &TcpStream, seen: u64) -> io::Result<Reply> {
     let hello = Hello {
         project: [1; 16],
         secret: [2; 32],
@@ -4178,7 +4236,7 @@ fn greet(socket: &TcpStream) -> io::Result<Reply> {
             colour: 1,
             status: vec![],
         },
-        seen: 0,
+        seen,
         create: false,
         key: None,
     };
@@ -4199,6 +4257,120 @@ fn a_damaged_project_is_told() {
         matches!(&key, Ok(Reply::Refused(reason)) if reason.starts_with("The key of this project")),
         "{key:?}"
     );
+}
+
+#[cfg(unix)]
+const PERMISSION_REFUSAL: &str = "The sharing server does not have permission to open this project. Ask the server's owner to check its permissions.";
+
+#[cfg(unix)]
+#[test]
+fn a_history_without_read_permission_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+
+    for cached in [false, true] {
+        let temp = Temp::new();
+        let mut server = temp.server();
+        let mut guest = Guest::create(server.address(), 1);
+        guest.client.send(change(1)).unwrap();
+        guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+        drop(guest);
+        if !cached {
+            drop(server);
+            server = temp.server();
+        }
+
+        let history = temp.folder().join("changes");
+        let permissions = fs::metadata(&history).unwrap().permissions();
+        fs::set_permissions(&history, fs::Permissions::from_mode(0o000)).unwrap();
+        let Err(error) = fs::File::open(&history) else {
+            fs::set_permissions(&history, permissions).unwrap();
+            return;
+        };
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let mut guest = Guest::new(config(server.address(), 9));
+        let event = guest.wait(is_end);
+        fs::set_permissions(&history, permissions).unwrap();
+        assert_eq!(
+            event,
+            Event::Refused {
+                reason: PERMISSION_REFUSAL.into(),
+            },
+            "cached = {cached}"
+        );
+        drop(guest);
+        let mut guest = Guest::join(server.address(), 9);
+        guest.history(1);
+        assert_eq!(guest.changes, [(1, change(1))]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_invitation_check_tells_when_the_server_cannot_read_the_project() {
+    for cached in [false, true] {
+        let temp = Temp::new();
+        let mut server = temp.server();
+        drop(Guest::create(server.address(), 1));
+        if !cached {
+            drop(server);
+            server = temp.server();
+        }
+        let Some(closed) = closed_folder::Closed::new(temp.folder()) else {
+            return;
+        };
+        let invite = Invite {
+            address: server.address().into(),
+            project: [1; 16],
+            secret: [2; 32],
+        };
+        let tls = TlsOptions::default();
+        let error = invite.check(&tls).expect_err("the project cannot be read");
+        assert_eq!(error.to_string(), PERMISSION_REFUSAL, "cached = {cached}");
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        drop(closed);
+        invite.check(&tls).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_temporary_failure_to_open_the_history_retries() {
+    for cached in [false, true] {
+        let temp = Temp::new();
+        let mut server = temp.server();
+        let mut guest = Guest::create(server.address(), 1);
+        guest.client.send(change(1)).unwrap();
+        guest.wait(|e| matches!(e, Event::Acknowledged { number: 1, .. }));
+        drop(guest);
+
+        let history = temp.folder().join("changes");
+        let backup = history.with_extension("backup");
+        fs::rename(&history, &backup).unwrap();
+        if !cached {
+            drop(server);
+            // A fresh server would create an empty log if the path were simply missing.
+            std::os::unix::fs::symlink(".", &history).unwrap();
+            server = temp.server();
+        } else {
+            let answer = |seen| greet_at(&TcpStream::connect(server.address()).unwrap(), seen);
+            let check = answer(wire::CHECK_INVITE);
+            assert!(matches!(check, Ok(Reply::Checked)), "{check:?}");
+            let behind = answer(2);
+            assert!(
+                matches!(&behind, Ok(Reply::Refused(reason)) if reason.as_str() == wire::MISSING_CHANGES),
+                "{behind:?}"
+            );
+        }
+        let mut guest = Guest::new(config(server.address(), 9));
+        let event = guest.wait(is_end);
+        assert!(
+            matches!(event, Event::Disconnected { .. }),
+            "cached = {cached}: {event:?}"
+        );
+        fs::rename(&backup, &history).unwrap();
+        guest.history(1);
+        assert_eq!(guest.changes, [(1, change(1))]);
+    }
 }
 
 /// The guides promise that this helps, and that the server need not be started again. A wrong key

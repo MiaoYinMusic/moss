@@ -423,6 +423,52 @@ fn closing_the_list_gives_the_keys_back_to_the_editor(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn closing_the_list_after_new_track_gives_the_keys_back_to_the_editor(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("e", false);
+    r.frames();
+    let editor = r.shell(|s| s.audio.clone());
+    let has_focus = |r: &mut Rig| {
+        let focus = r.cx.read(|cx| editor.focus_handle(cx));
+        r.cx.update(|window, _| focus.is_focused(window))
+    };
+    assert!(has_focus(&mut r));
+    r.press("f", false);
+    r.frames();
+    r.press("alt-cmd-n", false);
+    r.frames();
+    assert!(r.timeline(|t| t.dialog.is_some()));
+    r.press("escape", false);
+    r.frames();
+    assert!(r.timeline(|t| t.dialog.is_none()));
+    r.press("f", false);
+    r.frames();
+    assert_eq!(r.shell(|s| s.layout.side), None);
+    assert!(has_focus(&mut r));
+}
+
+#[gpui::test]
+fn opening_the_list_remembers_the_current_focus_before_the_next_frame(cx: &mut TestAppContext) {
+    let (mut r, _) = drums(cx);
+    r.press("e", false);
+    r.frames();
+    let editor = r.shell(|s| s.audio.clone());
+    r.cx.update(|window, cx| {
+        r.shell.update(cx, |s, cx| s.focus_tracks(window, cx));
+    });
+    r.frames();
+    r.cx.update(|window, cx| {
+        let focus = editor.focus_handle(cx);
+        focus.focus(window, cx);
+        r.shell.update(cx, |shell, cx| {
+            shell.toggle_side(Side::Audio, window, cx);
+            shell.toggle_side(Side::Audio, window, cx);
+        });
+        assert!(focus.is_focused(window));
+    });
+}
+
+#[gpui::test]
 fn a_use_far_from_the_playhead_stays_in_view(cx: &mut TestAppContext) {
     let (mut r, _) = drums(cx);
     r.press("f", false);

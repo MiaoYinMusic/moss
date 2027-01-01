@@ -1049,18 +1049,23 @@ fn a_folder_that_the_server_may_not_read_closes_only_its_own_song() {
     );
 
     let carl = Client::join(guest(address, 3));
+    wait_for(
+        &carl,
+        |e| matches!(e, Event::Refused { reason } if reason.starts_with("The sharing server does not have permission")),
+    );
     let mut lines = Vec::new();
     let is_told = |line: &String| line.starts_with("03030303 refused: Permission denied");
     while !lines.iter().any(is_told) {
         lines.push(log.recv_timeout(WAIT).expect("no line in the log"));
     }
-    // No restart is needed.
+    // Try Again opens a new connection to the same server.
     drop(closed);
-    let deadline = Instant::now() + WAIT;
-    while !carl.poll().contains(&Event::Connected) {
-        assert!(Instant::now() < deadline, "the song stays closed");
-        thread::sleep(Duration::from_millis(2));
-    }
+    drop(carl);
+    let carl = Client::join(guest(address, 3));
+    wait_for(
+        &carl,
+        |e| matches!(e, Event::Changes(all) if all[0].1 == edit(3)),
+    );
     drop((ben, carl, server));
     lines.extend(log);
     let told: Vec<_> = lines.iter().filter(|it| it.contains("space")).collect();

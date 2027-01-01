@@ -5,13 +5,18 @@ use std::sync::Arc;
 
 use moss_project_model::{MidiInput, MidiLights, MidiPlayer, MidiScore, TICKS_PER_QUARTER, Ticks};
 
-// TrackState can inherit the player across note edits. Only a different
-// chain needs a fresh player and a replay of the keyboard.
-pub(crate) fn same_score(a: &PlanTrack, b: &PlanTrack) -> bool {
+pub(crate) enum ScoreChange {
+    Same,
+    Retime,
+    Replace,
+}
+
+pub(crate) fn score_change(a: &PlanTrack, b: &PlanTrack) -> ScoreChange {
     match (&a.midi_fx, &b.midi_fx) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.chain() == b.chain(),
-        _ => false,
+        (None, None) => ScoreChange::Same,
+        (Some(a), Some(b)) if Arc::ptr_eq(a, b) || a.chain() == b.chain() => ScoreChange::Same,
+        (Some(a), Some(b)) if a.chain().keeps_timing_of(b.chain()) => ScoreChange::Retime,
+        _ => ScoreChange::Replace,
     }
 }
 
@@ -214,6 +219,7 @@ pub(crate) struct Performance {
     free_tick: f64,
     restart: bool,
     follow_score: bool,
+    retime_score: bool,
     /// What each controller was last set to. `NaN` if it never was.
     controls: [f32; CONTROLS],
     /// Controllers that the live player has moved away from zero.
@@ -260,6 +266,7 @@ impl Performance {
             free_tick: 0.,
             restart: true,
             follow_score: false,
+            retime_score: false,
             controls: [f32::NAN; CONTROLS],
             live_controls: [false; CONTROLS],
             release_plan: false,
@@ -467,9 +474,16 @@ impl Performance {
         }
     }
 
-    pub fn change_score(&mut self) {
-        self.chase();
-        self.restart = true;
+    pub fn change_score(&mut self, change: ScoreChange) {
+        match change {
+            ScoreChange::Same => {}
+            ScoreChange::Retime => self.retime_score = true,
+            ScoreChange::Replace => {
+                self.chase();
+                self.restart = true;
+                self.retime_score = false;
+            }
+        }
     }
 
     /// The last insert was removed. The unprocessed keys are already
@@ -611,13 +625,19 @@ impl Performance {
         );
         self.by_plan |= keep;
         self.chase_take |= wait;
+        let retime = std::mem::take(&mut self.retime_score);
         if rebuild || moved_clock {
             if moved_clock || is_released {
                 player.begin_anew();
             }
             player.position(score, from, playing, previous, self.by_plan);
-        } else if self.follow_score && playing {
-            player.follow(score, from, self.by_plan);
+        } else {
+            if self.follow_score && playing {
+                player.follow(score, from, self.by_plan);
+            }
+            if retime {
+                player.retime(score, from);
+            }
         }
         self.follow_score = false;
         let send = |at: Ticks, key: u8, velocity: u8| {

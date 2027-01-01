@@ -250,6 +250,26 @@ fn every_message_is_found_again_with_its_values() {
 }
 
 #[test]
+fn crossed_edit_counts_are_translated_with_the_notice() {
+    let language = LANGUAGES.iter().find(|it| it.code == "zh-Hans").unwrap();
+    let table = Table::new(*language);
+    for (english, chinese) in [
+        (
+            "In the alternative “Slow”: They do not fit together, so yours was taken back. \
+             Look at the song as it is now, and repeat what is still missing. Repeated 2 times.",
+            "在备选“Slow”中：两者无法合在一起，所以你的编辑已收回。\
+             请看看现在的歌曲，把还缺少的部分重做一遍。共发生 2 次。",
+        ),
+        (
+            "This has happened to 14 of your edits in all. Look at Undo History.",
+            "你的编辑共有 14 项遇到了这种情况。请查看“撤销历史记录”。",
+        ),
+    ] {
+        assert_eq!(table.say("", english), chinese);
+    }
+}
+
+#[test]
 fn a_message_that_is_half_translated_is_seen() {
     const RIGHT: &str = r#"msgid "A file is on its way."
 msgid_plural "{n} files are on their way."
