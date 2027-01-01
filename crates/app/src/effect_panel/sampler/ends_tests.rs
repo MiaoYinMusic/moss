@@ -157,7 +157,7 @@ fn a_hand_that_lets_go_writes_what_was_heard(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn with_option_both_ends_go_as_far_as_there_is_room(cx: &mut TestAppContext) {
-    let (mut stand, cx) = stand(cx);
+    let (stand, cx) = stand(cx);
     let old = stand.data.zones[1].zone;
     for (id, by, way) in [
         (LOOP_START, 20., None),
@@ -191,7 +191,10 @@ fn with_option_both_ends_go_as_far_as_there_is_room(cx: &mut TestAppContext) {
         };
         assert_eq!(*now, wanted, "{id}");
         // The song has not changed, so the next one begins where this one did.
-        stand.change(cx, |_| {});
+        stand
+            .panel(cx)
+            .update(cx, |panel, cx| panel.sync_numbers(cx));
+        paint(cx);
     }
 }
 
@@ -337,7 +340,7 @@ fn whatever_takes_the_picture_away_ends_the_pull(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_ends_are_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext) {
-    let (stand, cx) = stand(cx);
+    let (mut stand, cx) = stand(cx);
     let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
     let focused = |cx: &mut VisualTestContext| cx.update(|w, cx| numbers.read(cx).focused(w));
     let panel = stand.panel(cx);
@@ -364,9 +367,13 @@ fn the_ends_are_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext)
         cx.simulate_keystrokes(key);
         paint(cx);
         let told = stand.told();
-        let [PanelEvent::Zone(_, zone)] = told[..] else {
+        let [PanelEvent::Zone(id, zone)] = told[..] else {
             panic!("{key}: {told:?}");
         };
+        stand.change(cx, |data| {
+            let view = data.zones.iter_mut().find(|view| view.id == id);
+            view.unwrap().zone = zone;
+        });
         let end = zone.sustain.unwrap().1;
         assert_eq!(end as i64 - last as i64, way, "{key}");
         last = end;

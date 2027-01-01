@@ -956,13 +956,16 @@ impl ProjectWindow {
                 w.change(cx, |session| Effects::event(session, event));
             }),
         }
-        if let PanelEvent::LoadPreset { slot, .. }
-        | PanelEvent::TryPreset { slot, .. }
-        | PanelEvent::SavePreset { slot, .. }
-        | PanelEvent::NamePreset { slot, .. } = *event
-        {
-            let session = self.document.read(cx).session();
-            let data = effects::panel(session, SlotId::from_raw(slot));
+        let session = self.document.read(cx).session();
+        let changed = match *event {
+            PanelEvent::LoadPreset { slot, .. }
+            | PanelEvent::TryPreset { slot, .. }
+            | PanelEvent::SavePreset { slot, .. }
+            | PanelEvent::NamePreset { slot, .. } => Some(SlotId::from_raw(slot)),
+            _ => (event.zone()).and_then(|id| Some(session.project().zone(id)?.0)),
+        };
+        if let Some(slot) = changed {
+            let data = effects::panel(session, slot);
             self.effects.answered(data, cx);
         }
     }

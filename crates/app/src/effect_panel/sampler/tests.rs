@@ -9,7 +9,7 @@ use crate::effect_panel::tests::{center, click, name_in_focus};
 use crate::ui_tests::automation::in_each_language;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_audio_engine::Transport;
-use moss_project_model::{FileHash, Sound as Recording, Zone};
+use moss_project_model::{FileHash, SliceEdit, Sound as Recording, Zone};
 use moss_project_session::{LoopWay, sampler::preview};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -446,30 +446,42 @@ fn an_end_typed_where_it_is_writes_nothing(cx: &mut TestAppContext) {
     assert!(!stand.told().iter().any(written));
 }
 
-/// The song tells of a step with its next tick.
+/// It would be cut with the key of before, and the key would be lost.
 #[gpui::test]
-fn a_quick_step_back_is_written_too(cx: &mut TestAppContext) {
-    use super::controls::START;
-    let (mut stand, cx) = Stand::new(cx, LARGE);
-    let before = stand.data.zones[1].zone;
-    let panel = stand.panel(cx);
-    cx.update(|w, cx| panel.update(cx, |panel, cx| super::ends::focus(panel, START, w, cx)));
-    paint(cx);
-    cx.simulate_keystrokes("up");
-    let told = stand.told();
-    let [PanelEvent::Zone(id, moved)] = told[..] else {
-        panic!("{told:?}");
+fn hits_wait_until_the_song_has_the_typed_key(cx: &mut TestAppContext) {
+    use super::{
+        controls::END,
+        cuts::{CUT_BY, SLICE_KEY},
     };
-    assert!(moved.start > before.start);
-    cx.simulate_keystrokes("down");
-    assert_eq!(stand.told(), [PanelEvent::Zone(id, before)]);
-    // The next pull has begun when the song tells of the first step.
-    cx.simulate_keystrokes("up");
-    let from = ends_tests::grip(cx, START);
-    pull(cx, from, (40., 0.));
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.take();
+    stand.change(cx, |_| {});
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| p.set(vec![(CUT_BY, 0.)], cx));
+    paint(cx);
+    cx.update(|w, cx| numbers.update(cx, |p, cx| p.type_value(END, w, cx)));
+    paint(cx);
+    stand.change(cx, |data| data.zones[0].analysis = hits);
     stand.told();
-    stand.change(cx, |data| data.zones[1].zone = moved);
-    assert!(!stand.told().contains(&PanelEvent::DropZones));
+    // The key is new, and the field that the hits have waited for is gone.
+    numbers.update(cx, |p, cx| {
+        p.set(vec![(SLICE_KEY, 90.)], cx);
+        p.escape(cx)
+    });
+    paint(cx);
+    let told = stand.told();
+    assert!(
+        matches!(told[..], [PanelEvent::Slice(_, SliceEdit::Key(90))]),
+        "{told:?}"
+    );
+    stand.change(cx, |data| data.zones[0].zone.root = 90);
+    let told = stand.told();
+    assert!(
+        matches!(told[..], [PanelEvent::Slice(_, SliceEdit::Cut(..))]),
+        "{told:?}"
+    );
 }
 
 #[gpui::test]

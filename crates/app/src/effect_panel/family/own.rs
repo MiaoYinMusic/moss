@@ -62,6 +62,7 @@ impl Panel {
                     live.update(cx, |live, cx| live.take_chord(*key, notes, cx));
                 }
                 panel.settle(event, cx);
+                panel.is_unanswered |= event.zone().is_some();
                 // What was typed can be more than the sample has.
                 let is_over = matches!(edit, Edit::Turn { finished: true, .. } | Edit::Reset(_));
                 if is_over && matches!(event, PanelEvent::DropZones) {
@@ -77,7 +78,10 @@ impl Panel {
         cx.observe(&numbers, |panel, set, cx| {
             panel.touch(&set, None, cx);
             panel.follow_family(cx);
-            panel.check_waiting(cx);
+            // The hits would cut the sample as it was before this step.
+            if !panel.is_unanswered {
+                panel.check_waiting(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -138,9 +142,8 @@ impl Panel {
     }
 
     /// The sample can have no room for what a number says now, such as an end behind its file. So
-    /// the numbers stand where the sample will be, and the next step begins there. The song tells of
-    /// it with its next tick, and a quick hand does not wait for that.
-    fn settle(&mut self, event: &PanelEvent, cx: &mut Context<Self>) {
+    /// the numbers stand where the sample will be, and the next step begins there.
+    fn settle(&self, event: &PanelEvent, cx: &mut Context<Self>) {
         let (family, live) = self.family.as_ref().expect("the window of these numbers");
         let own = family.own.as_ref().expect("its numbers are here");
         let mut data = self.data.clone();
@@ -166,19 +169,17 @@ impl Panel {
             _ => return,
         }
         let values = (own.values)(&live.read(cx).shown_of(&data));
-        self.data = data;
         let numbers = self.numbers.as_ref().expect("its numbers are here");
         numbers.update(cx, |numbers, cx| {
             if numbers.update_values(&values) {
                 cx.notify();
             }
         });
-        self.changed(cx);
     }
 
     /// Ends what a hand does there, before they stand for something else.
     pub(in crate::effect_panel) fn finish_numbers(
-        &mut self,
+        &self,
         cx: &mut Context<Self>,
     ) -> Option<PanelEvent> {
         let own = self.family.as_ref()?.0.own.as_ref()?;

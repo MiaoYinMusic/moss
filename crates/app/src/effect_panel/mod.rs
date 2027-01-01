@@ -296,6 +296,16 @@ pub enum PanelEvent {
     },
 }
 
+impl PanelEvent {
+    /// The sample whose ends, keys or loop it changes.
+    pub fn zone(&self) -> Option<moss_project_model::ZoneId> {
+        match *self {
+            Self::Zone(zone, _) | Self::Slice(zone, _) | Self::Loop { zone, .. } => Some(zone),
+            _ => None,
+        }
+    }
+}
+
 /// How a device does that listens to the song and then sets a knob, such as for Match Loudness.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Listening {
@@ -637,9 +647,10 @@ impl Panels {
         }
     }
 
-    /// What became of a preset that somebody chose, saved or renamed, also if the song has refused
-    /// it. The window does not wait for the next tick, because Save would write into the preset
-    /// before it.
+    /// What became of a preset that somebody chose, saved or renamed, or of a sample that was
+    /// changed, also if the song has refused it. The window does not wait for the next tick,
+    /// because Save would write into the preset before it, and a quick step would begin at the
+    /// sample before the last one.
     pub fn answered(&self, data: PanelData, cx: &mut App) {
         if let Some(f) = self.get(data.slot).filter(|f| f.effect == data.effect) {
             f.panel.update(cx, |p, cx| p.sync(data, cx));
@@ -952,6 +963,8 @@ struct Panel {
     parameters: Entity<Parameters>,
     /// Those of `Family::own`.
     numbers: Option<Entity<Parameters>>,
+    /// They have changed a sample, and the song has not said yet what became of it.
+    is_unanswered: bool,
     monitor: Option<Entity<Monitor>>,
     /// With the pictures below its controls.
     family: Option<(&'static Family, Entity<Live>)>,
@@ -1079,6 +1092,9 @@ impl Panel {
             p.touch(&set, None, cx);
             // Also when a hand takes a grip or lets go of it and turns nothing.
             p.follow_family(cx);
+            if !p.is_unanswered {
+                p.check_waiting(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -1180,6 +1196,7 @@ impl Panel {
             band: 2,
             parameters,
             numbers,
+            is_unanswered: false,
             selection: Selection::default(),
             wave,
             live,
@@ -1434,6 +1451,7 @@ impl Panel {
     }
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
+        self.is_unanswered = false;
         self.sync_amounts(&mut data, cx);
         // Whatever has ended the trial also ends the wait for the one chosen after it.
         let is_over = self.data.is_tried && !data.is_tried;

@@ -1,13 +1,13 @@
 use super::*;
 use crate::project_window::MidiFileGate;
 use crate::timeline::files::{Data, Preview};
-use gpui::{ExternalPaths, FileDropEvent};
+use gpui::{ExternalPaths, FileDropEvent, ScrollDelta, ScrollEvent};
 use moss_media_files::{
     Format,
     midi_file::{self, Note, Song, Track},
     write_wav,
 };
-use moss_project_model::{Bpm, Device, SAMPLE_RATE};
+use moss_project_model::{Bpm, Device, FileHash, SAMPLE_RATE, Zone};
 use moss_project_session::Instrument;
 use std::path::PathBuf;
 
@@ -720,4 +720,31 @@ fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContex
         r.tick();
         assert!(r.project(|p| *p == song), "{key}");
     }
+}
+
+/// The next step begins where the song is, and not where it was at the last tick.
+#[gpui::test]
+fn a_quick_step_back_is_written_too(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let zone = Zone::new(FileHash([7; 32]), 48_000);
+    r.document.update(r.cx, |w, cx| {
+        let added = w.with_session(cx, |s| s.edit(|e| e.add_zone(slot, zone)));
+        added.unwrap();
+    });
+    r.tick();
+    r.frames();
+    r.click_and_draw("Page-1");
+    let position = r.center("knob-60124");
+    let mut wheel = |by: f32| {
+        r.cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        r.project(|p| p.zones(slot).next().unwrap().1.gain_db)
+    };
+    let (once, twice) = (wheel(12.), wheel(12.));
+    assert!(once != 0. && once.abs() < twice.abs(), "{once} {twice}");
+    assert_eq!((wheel(-12.), wheel(-12.)), (once, 0.));
 }
