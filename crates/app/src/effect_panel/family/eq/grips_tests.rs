@@ -1,8 +1,8 @@
 //! Compare the EQ grips and caption with the hand and the engine.
 
 use super::caption::{self, Caption};
-use super::grips::{self, Node, RANGE, SHOULDERS, THRESHOLD};
-use super::plot::{BOTTOM, Curves, LEFT, Plot, Pos as XY, RIGHT, TOP, value};
+use super::grips::{self, Node, RANGE, THRESHOLD};
+use super::plot::{BOTTOM, Curves, LEFT, Plot, RIGHT, TOP, value};
 use super::plot_tests::presets;
 use super::tests::{BAND, POINTS, SLOT, open, paint, set, turn};
 use super::*;
@@ -339,6 +339,58 @@ fn pulling_a_band_that_is_off_turns_it_on_and_escape_turns_it_off_again(cx: &mut
         }
     );
     assert!(events.try_recv().is_err());
+}
+
+#[gpui::test]
+fn beyond_the_limits_of_the_engine_a_grip_still_follows_the_hand(cx: &mut TestAppContext) {
+    let params = cx.update(|cx| cx.new(|cx| Parameters::new(Effect::Eq.parameters(), cx)));
+    let plot = Plot { scale_db: 12. };
+    let tilt = f64::from(EqType::Tilt as u8);
+    for (own, is_range) in [
+        ([(AMOUNT, 200.), (BAND.gain, -12.), (BAND.range, 20.)], true),
+        ([(AMOUNT, 100.), (BAND.gain, 24.), (BAND.kind, tilt)], false),
+    ] {
+        let mut values = cx.read(|cx| params.read(cx).values().clone());
+        values.extend(own);
+        params.update(cx, |p, _| p.sync(&values, &Default::default()));
+        let place = |values: &BTreeMap<u16, f64>| {
+            let places = plot::places(&Curves::new(values, RATE), None, plot, index(BAND), None);
+            if is_range {
+                places.range.unwrap().at
+            } else {
+                places.points[index(BAND)]
+            }
+        };
+        let from = place(&values);
+        let mut drag = if is_range {
+            grips::range(&values, BAND, plot, from).drag()
+        } else {
+            Node::new(&values, BAND, plot).drag()
+        };
+        let travel = points(0., 22.);
+        values.extend(cx.read(|cx| drag(params.read(cx), travel, travel, &[])));
+        near(place(&values).1, from.1 + 22., &format!("{own:?}"));
+    }
+}
+
+#[gpui::test]
+fn a_pull_that_turns_nothing_leaves_a_cut_off(cx: &mut TestAppContext) {
+    let params = cx.update(|cx| cx.new(|cx| Parameters::new(Effect::Eq.parameters(), cx)));
+    let mut values = cx.read(|cx| params.read(cx).values().clone());
+    values.extend([
+        (BAND.on, 0.),
+        (BAND.kind, f64::from(EqType::LowCut as u8)),
+        (BAND.slope, parameter(BAND.slope).value_of(0)),
+    ]);
+    params.update(cx, |p, _| p.sync(&values, &Default::default()));
+    let mut drag = Node::new(&values, BAND, Plot { scale_db: 12. }).drag();
+    cx.read(|cx| {
+        let params = params.read(cx);
+        let (up, aside) = (points(0., -22.), points(10., -22.));
+        assert_eq!(drag(params, up, up, &[]), []);
+        let turns = drag(params, points(10., 0.), aside, &[]);
+        assert!(turns.contains(&(BAND.on, 1.)));
+    });
 }
 
 #[gpui::test]

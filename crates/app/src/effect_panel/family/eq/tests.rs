@@ -507,12 +507,12 @@ fn listening_progress_fits_in_the_button(cx: &mut TestAppContext) {
     };
     let width = cx.update(|w, _| {
         w.text_system()
-            .shape_line(progress.clone().into(), px(11.), &[run], None)
+            .shape_line(progress.into(), px(11.), &[run], None)
             .width
     });
     assert!(width <= action.size.width - px(10.));
     let said = homes::said(cx);
-    assert!(said.contains(&progress));
+    assert!(said.contains(progress));
     assert!(said.contains(t!("Set from Sound")));
 }
 

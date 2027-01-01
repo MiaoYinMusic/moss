@@ -131,6 +131,24 @@ fn a_band_that_follows_moves_its_curve_and_says_how_far(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_dot_stays_on_the_curve_that_automation_moves_aside(cx: &mut TestAppContext) {
+    let (panels, panel, cx) = open(cx);
+    set(&panels, &one_band(), cx);
+    let mut heard: BTreeMap<_, _> = one_band().into_iter().collect();
+    heard.insert(BAND.frequency, 4. * HZ);
+    tell(&panels, &playing(&heard, &sounded(-20., -6.)), cx);
+
+    let (frame, stems) = drawn(&panel, STEMS, cx);
+    let dot = drawing::places(stems.last().expect("a dot past the stems"));
+    let x = frame.left() + px(plot::x(4. * HZ) as f32);
+    let y = frame.top() + px(139. + 44.);
+    assert!(
+        dot.iter()
+            .any(|p| (p.x - x).abs() <= px(3.5) && (p.y - y).abs() <= px(3.5))
+    );
+}
+
+#[gpui::test]
 fn the_engine_and_the_picture_agree_while_a_band_moves(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     let mut values = one_band();

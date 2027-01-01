@@ -362,9 +362,12 @@ impl Alive for Eq {
             .filter(|range| range.at != range.end)
             .map(|range| (rgba(0xd7dad988).into(), range.at, range.end, 1.));
         let stems: Vec<_> = leads.chain(travel).chain(aside).collect();
-        let dot = heard
-            .now(n)
-            .map(|db| (places.owns[n].0, plot.y(db).clamp(plot::TOP, plot::BOTTOM)));
+        let dot = heard.now(n).map(|db| {
+            (
+                plot::x(heard.values[&BANDS[n].frequency]),
+                plot.y(db).clamp(plot::TOP, plot::BOTTOM),
+            )
+        });
 
         let surfaces = heard.clone();
         vec![

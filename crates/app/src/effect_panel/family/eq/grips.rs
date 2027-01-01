@@ -29,6 +29,12 @@ fn amount(values: &BTreeMap<u16, f64>) -> f64 {
     if amount == 0. { 1. } else { amount }
 }
 
+/// This number as far as the band can go with it. A pull begins where one sees it.
+fn heard(values: &BTreeMap<u16, f64>, id: u16, kind: EqType) -> f64 {
+    let amount = amount(values);
+    kind.limited(value(values, id) * amount) / amount
+}
+
 fn vertical(band: EqBand, kind: EqType, slope: f64) -> Option<u16> {
     if kind.has_gain() {
         Some(band.gain)
@@ -60,7 +66,16 @@ impl Node {
             ids,
             was_off: get(band.on) == 0.,
             frequency: get(band.frequency),
-            up: up.map(|id| (id, get(id))),
+            up: up.map(|id| {
+                (
+                    id,
+                    if id == band.gain {
+                        heard(values, id, kind)
+                    } else {
+                        get(id)
+                    },
+                )
+            }),
             amount: amount(values),
             plot,
         }
@@ -126,8 +141,8 @@ impl Handle for Node {
                 };
                 turn(id, value);
             }
-            if was_off && (delta.x != px(0.) || delta.y != px(0.)) {
-                turn(band.on, 1.);
+            if was_off && !turns.is_empty() {
+                turns.push((band.on, 1.));
             }
             turns
         })
@@ -151,7 +166,7 @@ pub(super) fn shoulder(values: &BTreeMap<u16, f64>, band: EqBand, side: usize, a
 }
 
 pub(super) fn range(values: &BTreeMap<u16, f64>, band: EqBand, plot: Plot, at: XY) -> Pull {
-    let start = value(values, band.range);
+    let start = heard(values, band.range, EqType::of(value(values, band.kind)));
     let amount = amount(values);
     let from = pos(at);
     Pull::to(RANGE.into(), vec![band.range], from, move |at| {
@@ -209,18 +224,7 @@ pub(super) fn points(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
         &caption::paths(&set, n),
         plot,
     );
-    let make_point = |i| {
-        point_control(
-            params,
-            &set,
-            plot,
-            places.points[i],
-            i,
-            i == n,
-            shown.is_on,
-            cx,
-        )
-    };
+    let make_point = |i| point_control(panel, &set, plot, places.points[i], i, i == n, cx);
     let shoulders = places
         .shoulders
         .into_iter()
@@ -243,6 +247,7 @@ pub(super) fn points(panel: &Panel, stage: Frame, cx: &Context<Panel>) -> Div {
         .role(gpui::Role::Group)
         .aria_label(band_name(params, band))
         .aria_value(caption.spoken())
+        .aria_description(description(params, band))
         .on_key_down(cx.listener(move |panel, event, w, cx| {
             key(
                 panel,
@@ -329,15 +334,15 @@ fn description(params: &Parameters, band: EqBand) -> String {
 }
 
 fn point_control(
-    params: &Parameters,
+    panel: &Panel,
     set: &Curves,
     plot: Plot,
     (x, y): XY,
     n: usize,
     is_chosen: bool,
-    on: bool,
     cx: &Context<Panel>,
 ) -> Stateful<Div> {
+    let params = panel.parameters.read(cx);
     let band = BANDS[n];
     let node = Node::new(&set.values, band, plot);
     let held = params.pulls() && params.in_hand() == Some(band.frequency);
@@ -347,7 +352,7 @@ fn point_control(
         band.ids().into_iter().any(|id| params.hand(id).is_some())
     };
     let state = plot::state(&set.values, &set.set, n);
-    let face = face(n, state, is_chosen, on, held, other);
+    let face = face(n, state, is_chosen, !panel.data.bypassed, held, other);
     let corner = if is_chosen {
         (3., 3.)
     } else {

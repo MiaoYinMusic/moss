@@ -443,23 +443,23 @@ impl Parameters {
     fn release(&mut self, up: Option<&MouseUpEvent>, cx: &mut Context<Self>) {
         let Some(drag) = &self.drag else { return };
         let id = drag.id;
-        if let Some(start) = drag.ring_start {
-            if let Some(up) = up {
-                if near(start, up.position) {
-                    let drag = self.drag.take().expect("ring in hand");
-                    self.cancel_pull(drag, cx);
-                    self.open_choices(id, cx);
-                    return;
-                }
-                self.moved(
-                    &MouseMoveEvent {
-                        position: up.position,
-                        modifiers: up.modifiers,
-                        pressed_button: Some(MouseButton::Left),
-                    },
-                    cx,
-                );
+        if let Some(start) = drag.ring_start
+            && let Some(up) = up
+        {
+            if near(start, up.position) {
+                let drag = self.drag.take().expect("ring in hand");
+                self.cancel_pull(drag, cx);
+                self.open_choices(id, cx);
+                return;
             }
+            self.moved(
+                &MouseMoveEvent {
+                    position: up.position,
+                    modifiers: up.modifiers,
+                    pressed_button: Some(MouseButton::Left),
+                },
+                cx,
+            );
         }
         if let Some(edit) = self.finish(true) {
             cx.emit(edit);
