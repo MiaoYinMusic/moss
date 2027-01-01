@@ -383,8 +383,6 @@ fn three_copies_of_a_song() {
 }
 
 /// These of the first 1,500 seeds are known to fail. As in a session:
-/// * 884: two have cut the same recording and one has trimmed its half, which then has no place
-///   any more, because `go_along` in conflicts/split_regions.rs copies an empty one.
 /// * 625: a split that has to number all sections again counts as a move of them, so what comes
 ///   back follows the wrong half.
 /// * 1360: a section has come back with the undo of its second removal, and automation that

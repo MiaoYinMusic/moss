@@ -4254,6 +4254,37 @@ fn a_recording_goes_where_somebody_drags_it_also_if_its_beginning_is_cut_off() {
     }
 }
 
+/// Ben and Carla cut a recording at the same place while Anna removes its section, and Carla also
+/// trims her half. Where Ben's cut is taken back, the half that both have made loses the place that
+/// Ben gave it. Carla's stays where she trimmed it, also if the section and the first half are gone.
+#[test]
+fn a_trimmed_half_stays_when_the_same_cut_of_somebody_else_is_taken_back() {
+    every_way(3, |band, way| {
+        let anna = &mut band.editors[0];
+        let sections = ["Intro", "Verse", "Chorus"];
+        let sections = sections.map(|name| anna.add_song_section(name, 2 * BAR).unwrap());
+        let (_, clip) = region(anna, 1);
+        way.part(band);
+        band.editors[0]
+            .remove_song_sections(&sections[..1])
+            .unwrap();
+        band.editors[1].split_clips(&[clip], BAR).unwrap();
+        let carla = &mut band.editors[2];
+        let half = carla.split_clips(&[clip], BAR).unwrap()[0];
+        carla.trim_left(&[(half, BAR + BEAT)]).unwrap();
+        way.settle(band);
+        // Only if Anna is the first does her removal stay.
+        let mut expected = vec![(0, BAR), (BAR + BEAT, 2 * BAR)];
+        if way.order[0] == 0 {
+            expected.remove(0);
+        }
+        for e in &band.editors {
+            assert_eq!(regions(e), expected, "{:?} {}", way.order, way.late);
+            assert_eq!(e.project().clip(half).unwrap().start, BAR + BEAT);
+        }
+    });
+}
+
 /// Without this one half goes with its section, and the other one stays in what is there
 /// now. The same for music behind the last section, which goes along with the end.
 #[test]

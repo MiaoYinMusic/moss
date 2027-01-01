@@ -294,7 +294,9 @@ impl Editor {
     /// If somebody else has moved a region while I have only cut off its beginning, it goes
     /// where they have put it. The same with the end of a loop.
     fn go_along(&mut self, change: &Change, todo: &mut Todo) {
-        let placed = change.writes.iter().filter(|w| w.field == Field::PLACEMENT);
+        // If a split is taken back, its half has no place any more. Nobody has put it there.
+        let has_place = |w: &&Write| matches!(w.value, Value::Placement(_));
+        let placed = change.writes.iter().filter(has_place);
         let placed = placed.filter(|w| self.gives_other(change, w, &[Field::PLACEMENT]));
         for write in placed.collect::<Vec<_>>() {
             let region = write.object;
