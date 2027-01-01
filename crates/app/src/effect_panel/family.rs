@@ -41,6 +41,8 @@ mod space;
 mod strike_tests;
 #[cfg(test)]
 pub(super) mod tests;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod transposer;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -123,7 +125,6 @@ impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
     pub(super) const PLAIN: Self = Self::new(820., [292., 124., 0.], BrowserAt::Below);
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const NARROW_PLAIN: Self = Self::new(560., [292., 124., 0.], BrowserAt::Below);
     pub(super) const LARGE: Self =
         Self::new(900., [388., 124., 88.], BrowserAt::Right).with_preset_width(306.);

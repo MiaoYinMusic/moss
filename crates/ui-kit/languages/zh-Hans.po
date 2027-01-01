@@ -1533,6 +1533,9 @@ msgstr "节拍器"
 msgid "Click a key below to add a note"
 msgstr "点击下方琴键添加音符"
 
+msgid "Click keys below to set Own Notes"
+msgstr "点击下方琴键自定音"
+
 msgid "Click keys to build the chord"
 msgstr "点击琴键构建和弦"
 
@@ -2473,6 +2476,9 @@ msgstr "编辑片段"
 
 msgid "Edit Sample"
 msgstr "编辑采样"
+
+msgid "Edit scale"
+msgstr "编辑音阶"
 
 msgid "Editor"
 msgstr "编辑器"
@@ -5325,6 +5331,12 @@ msgstr "没有声音"
 
 msgid "No Templates"
 msgstr "没有模板"
+
+msgid "No Tones · No Correction"
+msgstr "未选音符 · 不修正音高"
+
+msgid "No Tones · Unchanged"
+msgstr "未选音符 · 原音通过"
 
 msgid "No Tracks"
 msgstr "没有轨道"
@@ -9011,6 +9023,9 @@ msgstr "没有名为“{name}”的插件组。"
 msgid "There is no preset named “{name}”."
 msgstr "没有名为“{name}”的预置。"
 
+msgid "There is no scale"
+msgstr "没有可用的音阶"
+
 msgid "There is no sound in it."
 msgstr "其中没有声音。"
 
@@ -9447,6 +9462,9 @@ msgstr "移调 −1 个八度"
 
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
+
+msgid "Transposer"
+msgstr "移调"
 
 msgctxt "search"
 msgid "Transposer"

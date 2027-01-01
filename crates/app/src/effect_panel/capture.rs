@@ -43,7 +43,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 12] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 13] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
@@ -56,6 +56,7 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 12] = [
     family::chord::captures::ROWS,
     family::delay::captures::ROWS,
     family::reverb::captures::ROWS,
+    family::transposer::captures::ROWS,
 ];
 
 fn families() -> impl Iterator<Item = &'static (&'static str, FamilyCapture)> {
