@@ -67,8 +67,6 @@ impl PartialEq for ZoneView {
 mod drawing;
 mod drums;
 mod dynamics;
-// Card placement and the picture inputs first have a caller in the example.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
 mod hands;
 mod history;
@@ -225,9 +223,11 @@ pub enum PanelEvent {
         effect: &'static str,
         place: usize,
     },
-    /// Gives a pad of the Drums another sound, with one number or with all of them.
-    ChangePad {
+    /// Writes these knobs in one step that Cmd-Z takes back, unlike a turn: another sound for a
+    /// pad, another scale.
+    ChangeKnobs {
         slot: u128,
+        label: &'static str,
         knobs: Vec<(u16, f64)>,
     },
     /// A click on a key gives a voice of a Chord another interval, and Cmd-Z takes it back.
@@ -801,10 +801,13 @@ pub fn shows_settings(face: Face) -> bool {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Face::Midi(MidiEffect::Arpeggiator | MidiEffect::Chord) => {
-            unreachable!("its family has the size")
-        }
-        Face::Midi(_) => (492., 202.),
+        Face::Midi(
+            MidiEffect::Arpeggiator
+            | MidiEffect::Chord
+            | MidiEffect::Transposer
+            | MidiEffect::Velocity,
+        ) => unreachable!("its family has the size"),
+        Face::Midi(MidiEffect::NoteRepeater | MidiEffect::Randomizer) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
         Face::Instrument(Instrument::Sampler) => (900., 664.),

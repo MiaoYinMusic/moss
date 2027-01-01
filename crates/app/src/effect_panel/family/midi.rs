@@ -2,10 +2,15 @@
 //! the word with the keys that are played.
 
 use super::*;
+use crate::effect_panel::instrument::named;
+use crate::widgets::parameters::Press;
 use drawing::{Shape, on_edges, rounded, straight, whole};
-use gpui::{Background, FontWeight, rgb};
+use gpui::{Background, FocusHandle, FontWeight, KeyDownEvent, RenderOnce, rgb};
 use look::INK;
+use parts::notes::{Keys, Touch};
+use parts::placed;
 use parts::strikes::State;
+use std::rc::Rc;
 
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
@@ -91,6 +96,132 @@ impl Sheet {
         let points: Vec<_> = points.iter().map(|&(x, y)| self.at(x, y)).collect();
         straight(&points, width, color)
     }
+}
+
+/// The middle of a key in the window, also of one that has no room there.
+pub(super) fn far_middle(keys: Keys, at: Frame, key: i16) -> f32 {
+    let middle = |key| {
+        let place = keys.place(live::bounds(at), key);
+        place.map_or(0., |place| f32::from(place.center().x))
+    };
+    let octave = middle(keys.from + 12) - middle(keys.from);
+    let from = i16::from(keys.from);
+    let end = (from + i16::from(keys.count)).min(128);
+    let (mut near, mut away) = (key, 0.);
+    while near < from {
+        near += 12;
+        away -= octave;
+    }
+    while near >= end {
+        near -= 12;
+        away += octave;
+    }
+    middle(near as u8) + away
+}
+
+/// The same, but not beyond the edge of the keyboard.
+pub(super) fn middle(keys: Keys, at: Frame, key: u8) -> f32 {
+    far_middle(keys, at, i16::from(key)).clamp(at.0, at.0 + at.2)
+}
+
+/// A line from a key above to one of its notes below. It ends at the edge of the keyboards if one
+/// does not see that note.
+pub(super) fn bow(between: Frame, [from, to]: [f32; 2]) -> Vec<(f32, f32)> {
+    const STEPS: u8 = 12;
+    let (left, top, wide, high) = between;
+    if from == to {
+        return vec![(from, top), (to, top + high)];
+    }
+    let places = (0..=STEPS).map(|n| {
+        let t = f32::from(n) / f32::from(STEPS);
+        let bent = t * t * (3. - 2. * t);
+        (from + (to - from) * bent, top + high * t)
+    });
+    let edge = if to < from { left } else { left + wide };
+    let mut line = Vec::<(f32, f32)>::new();
+    for (x, y) in places {
+        if (x - edge) * (from - edge) >= 0. {
+            line.push((x, y));
+            continue;
+        }
+        if let Some(&(before, high)) = line.last() {
+            let part = (edge - before) / (x - before);
+            line.push((edge, high + part * (y - high)));
+        }
+        break;
+    }
+    line
+}
+
+/// A keyboard. One sees the key at which the arrows are only while they are there.
+#[derive(IntoElement)]
+struct Board {
+    focus: FocusHandle,
+    touch: Touch,
+}
+
+impl RenderOnce for Board {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { focus, mut touch } = self;
+        let is_seen = focus.is_focused(w) && w.last_input_was_keyboard();
+        touch.cursor = touch.cursor.filter(|_| is_seen);
+        touch
+    }
+}
+
+pub(super) fn board(
+    panel: &Panel,
+    at: Frame,
+    (stop, name): (&'static str, String),
+    ids: &[u16],
+    touch: Touch,
+    typed: fn(&mut Panel, &KeyDownEvent, &mut Context<Panel>),
+    cx: &Context<Panel>,
+) -> Div {
+    let params = panel.parameters.read(cx);
+    let focus = params.stop_focus(stop, cx);
+    let face = named(div(), stop.into(), name);
+    let face = params
+        .stop_for(face, stop, ids, cx)
+        // The edge of a key says it better than one around all of them.
+        .focus_visible(|s| s)
+        .on_key_down(cx.listener(move |panel, e, _, cx| typed(panel, e, cx)))
+        .capture_any_mouse_down(cx.listener({
+            let focus = focus.clone();
+            // Also from a number of `Family::own`, which has stops of its own.
+            move |panel, _, w, cx| {
+                if panel.sets().any(|set| set.read(cx).has_focus(w)) {
+                    focus.focus(w, cx);
+                }
+            }
+        }))
+        .child(Board { focus, touch });
+    placed(at).child(face)
+}
+
+/// Says the key that a hand presses, and nothing of when it lets go.
+pub(super) fn touched(
+    press: fn(&mut Panel, u8, &mut Context<Panel>),
+    cx: &Context<Panel>,
+) -> Rc<parts::notes::Play> {
+    let view = cx.weak_entity();
+    Rc::new(move |key, velocity, cx| {
+        if velocity.is_some() {
+            view.update(cx, |panel, cx| press(panel, key, cx)).ok();
+        }
+    })
+}
+
+/// Where a key of the computer brings one from here, an octave with Up and Down.
+pub(super) fn next_key(press: Press, from: u8) -> Option<u8> {
+    let by = match press {
+        Press::Step { across: 0, up, .. } => 12 * i32::from(up),
+        Press::Step { across, .. } => i32::from(across),
+        Press::Ten(by) => 12 * i32::from(by),
+        Press::End(to) => 127 * i32::from(to),
+        _ => return None,
+    };
+    Some((i32::from(from) + by).clamp(0, 127) as u8)
 }
 
 /// "Playing C3 E3 G3 +2": what the keys are, and as many of them as `width` and `most` let.

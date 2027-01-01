@@ -1,4 +1,4 @@
-//! A chord is struck on each beat, and a hand pulls Swing or Strum.
+//! A chord is struck on each beat, and a hand pulls Swing, Strum, Transpose or Curve.
 
 use super::bench::{Bench, held};
 use super::*;
@@ -22,6 +22,26 @@ pub(in crate::effect_panel::family) fn chord() -> Case {
         sound: Sound::default(),
         pulled: (chord::STRUM, 480., 400.),
         heard: |_| Box::new(song(MidiEffect::Chord, &[60])),
+    }
+}
+
+pub(in crate::effect_panel::family) fn transposer() -> Case {
+    Case {
+        face: Face::Midi(MidiEffect::Transposer),
+        open: Open::default(),
+        sound: Sound::default(),
+        pulled: (transposer::BY, 0., 12.),
+        heard: |_| Box::new(song(MidiEffect::Transposer, &[57, 60, 64])),
+    }
+}
+
+pub(in crate::effect_panel::family) fn velocity() -> Case {
+    Case {
+        face: Face::Midi(MidiEffect::Velocity),
+        open: Open::default(),
+        sound: Sound::default(),
+        pulled: (velocity::CURVE, 0., 60.),
+        heard: |_| Box::new(song(MidiEffect::Velocity, &[57, 60, 64])),
     }
 }
 

@@ -103,6 +103,8 @@ pub enum Lines {
     /// that of the chosen one. A new closure alone is no new picture: if it draws from more than
     /// the item, the window has to be drawn again for that.
     Signs(Rc<dyn Fn(usize) -> Div>),
+    /// One column with a rule above these items.
+    Groups(&'static [usize]),
     /// Columns of so many short names, each from the top down, such as the lengths of notes.
     Grid(usize),
 }

@@ -1198,6 +1198,9 @@ msgstr "更改片段颜色"
 msgid "Change Region Gain"
 msgstr "更改片段增益"
 
+msgid "Change Scale"
+msgstr "更改音阶"
+
 msgid "Change Section Color"
 msgstr "更改段落颜色"
 
@@ -1562,6 +1565,9 @@ msgstr "节拍器"
 
 msgid "Click a key below to add a note"
 msgstr "点击下方琴键添加音符"
+
+msgid "Click keys below to set Own Notes"
+msgstr "点击下方琴键自定音"
 
 msgid "Click keys to build the chord"
 msgstr "点击琴键构建和弦"
@@ -2484,6 +2490,9 @@ msgstr "旧唱片箱"
 msgid "Dynamics"
 msgstr "动态"
 
+msgid "Dynamics is 0 %"
+msgstr "动态为 0 %"
+
 msgid "Dynamics work with bells and shelves"
 msgstr "动态适用于钟形和搁架"
 
@@ -2523,6 +2532,9 @@ msgstr "编辑片段"
 
 msgid "Edit Sample"
 msgstr "编辑采样"
+
+msgid "Edit scale"
+msgstr "编辑音阶"
 
 msgid "Editor"
 msgstr "编辑器"
@@ -2925,8 +2937,8 @@ msgstr "固定"
 msgid "Fixed Pitch"
 msgstr "固定音高"
 
-msgid "Fixed at 0 uses Scale. Key Track pivots at C3."
-msgstr "“固定”为 0 时使用“缩放”。“按键跟踪”以 C3 为中心。"
+msgid "Fixed replaces it"
+msgstr "已由固定力度替代"
 
 msgid "Flamenco and metal lines. Set Root"
 msgstr "弗拉门戈和金属乐的旋律。请设定“根音”"
@@ -3572,6 +3584,9 @@ msgstr "输入监听"
 msgid "Input Monitoring ({key})"
 msgstr "输入监听（{key}）"
 
+msgid "Input and output velocities"
+msgstr "输入和输出力度"
+
 msgid "Input monitoring was muted after a second at full level. Turn down the gain, then switch I or R of the track off and on again."
 msgstr "输入信号满电平超过一秒，输入监听已静音。请调低增益，然后将轨道的 I 或 R 关闭再打开。"
 
@@ -4111,6 +4126,9 @@ msgstr "Limiter"
 msgctxt "search"
 msgid "Limiter"
 msgstr "限制器 限幅器 压限"
+
+msgid "Limits"
+msgstr "限制"
 
 msgid "Line after Point {n}"
 msgstr "第 {n} 个点之后的线"
@@ -5442,6 +5460,12 @@ msgstr "没有声音"
 
 msgid "No Templates"
 msgstr "没有模板"
+
+msgid "No Tones · No Correction"
+msgstr "未选音符 · 不修正音高"
+
+msgid "No Tones · Unchanged"
+msgstr "未选音符 · 原音通过"
 
 msgid "No Tracks"
 msgstr "没有轨道"
@@ -7355,6 +7379,9 @@ msgstr "音阶量化"
 msgid "Scale Steps"
 msgstr "音级"
 
+msgid "Scale is 0 %"
+msgstr "缩放为 0 %"
+
 msgid "Scan Again"
 msgstr "重新扫描"
 
@@ -7663,9 +7690,6 @@ msgstr "人声里刺耳的齿音"
 
 msgid "Sharp voice and loud S sounds"
 msgstr "刺耳的人声和过重的齿音"
-
-msgid "Shift first, then round to the nearest scale tone."
-msgstr "先移调，再对齐到音阶中最近的音。"
 
 msgid "Shimmer"
 msgstr "微光"
@@ -9182,6 +9206,9 @@ msgstr "没有名为“{name}”的插件组。"
 msgid "There is no preset named “{name}”."
 msgstr "没有名为“{name}”的预置。"
 
+msgid "There is no scale"
+msgstr "没有可用的音阶"
+
 msgid "There is no sound in it."
 msgstr "其中没有声音。"
 
@@ -9622,6 +9649,9 @@ msgstr "移调 −1 个八度"
 
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
+
+msgid "Transposer"
+msgstr "移调"
 
 msgctxt "search"
 msgid "Transposer"
@@ -10284,6 +10314,9 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
 
+msgid "Works when Dynamics is not 100 %"
+msgstr "动态不为 100 % 时生效"
+
 msgid "Works with Dual"
 msgstr "开启双时间时生效"
 
@@ -10933,6 +10966,9 @@ msgstr "Flex 标记不能互相越过"
 msgid "give each event once, with its original controller kind"
 msgstr "每个事件只能选择一次，并保持原来的控制器类型"
 
+msgid "in the scale"
+msgstr "音阶内"
+
 msgctxt "place"
 msgid "in “{section}”"
 msgstr "在“{section}”里"
@@ -11069,6 +11105,9 @@ msgstr "不是插件设置"
 
 msgid "not built for this Mac's processor"
 msgstr "不适合这台 Mac 的处理器"
+
+msgid "not in the scale"
+msgstr "音阶外"
 
 msgctxt "music"
 msgid "notes"

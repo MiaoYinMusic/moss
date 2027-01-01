@@ -1,4 +1,4 @@
-"""Two players edit one arpeggio and a chord, compare bounces, write the notes and undo."""
+"""Two players edit MIDI effects, compare bounces, write the notes and undo."""
 import math
 import re
 import struct
@@ -113,6 +113,22 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
         expect("    fields {3460: 60.0, 3461: 67.0, 3462: 71.0, 3463: 74.0, 3464: 79.0}")
         anna.do("key cmd-z", "wait-idle")
         assert agree() == stored
+    elif effect == "Transposer":
+        anna.do(*choose_preset("Minor Scale"))
+        minor = expect('knob "" "Scale" Minor\n')
+        # The first F sharp is 108 points left of center, in the upper part of the lower keyboard.
+        anna.do("click #transposer-keys+-108,-14", "wait-idle")
+        agree('knob "" "More Scales" Own Notes\n', 'knob "" "Own F♯" On\n')
+        anna.do("key cmd-z", "wait-idle")
+        assert expect('knob "" "Scale" Minor\n') == minor
+    elif effect == "Velocity":
+        anna.do(*choose_preset("Softer Touch"))
+        gentle = '    knob "" "Curve" −35 %'
+        expect(gentle + "\n")
+        anna.do("drag #curve #curve+0,-18", "wait-idle")
+        changed = agree()
+        curve = re.search(r'^    knob "" "Curve" (-?\d+) %$', changed.replace("−", "-"), re.MULTILINE)
+        assert curve and int(curve[1]) > -35, changed
     anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')
 anna.do('drag "Chord" "Arpeggiator" 420', "wait-idle", "shot moved.png")

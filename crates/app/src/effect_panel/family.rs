@@ -42,6 +42,8 @@ mod space;
 mod strike_tests;
 #[cfg(test)]
 pub(super) mod tests;
+pub(super) mod transposer;
+pub(super) mod velocity;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -91,6 +93,8 @@ impl Family {
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
             Face::Midi(MidiEffect::Arpeggiator) => Some(&arpeggiator::ARPEGGIATOR),
             Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
+            Face::Midi(MidiEffect::Transposer) => Some(&transposer::TRANSPOSER),
+            Face::Midi(MidiEffect::Velocity) => Some(&velocity::VELOCITY),
             #[cfg(feature = "drive")]
             Face::Instrument(Instrument::Sampler) if sampler::is_asked_for() => {
                 Some(&sampler::SAMPLER)
@@ -132,7 +136,6 @@ impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
     pub(super) const PLAIN: Self = Self::new(820., [292., 124., 0.], BrowserAt::Below);
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const NARROW_PLAIN: Self = Self::new(560., [292., 124., 0.], BrowserAt::Below);
     pub(super) const LARGE: Self =
         Self::new(900., [388., 124., 88.], BrowserAt::Right).with_preset_width(306.);

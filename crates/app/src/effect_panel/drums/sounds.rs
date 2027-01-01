@@ -247,13 +247,19 @@ fn try_out(panel: &mut Panel, item: usize, knobs: Numbers, cx: &mut Context<Pane
     }
 }
 
+const CHANGE_PAD: &str = n!("Change Pad").0;
+
 fn end(panel: &mut Panel, keep: bool, cx: &mut Context<Panel>) {
     let Some((_, knobs)) = panel.tell(cx, |own: &mut Beat| own.tried.take()) else {
         return;
     };
     let slot = panel.data.slot;
     match keep {
-        true => cx.emit(PanelEvent::ChangePad { slot, knobs }),
+        true => cx.emit(PanelEvent::ChangeKnobs {
+            slot,
+            label: CHANGE_PAD,
+            knobs,
+        }),
         false => cx.emit(PanelEvent::LetGo {
             slot,
             knobs: knobs.into_iter().map(|(id, _)| id).collect(),
@@ -290,7 +296,11 @@ fn reset(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) {
     // What somebody tries in the card is gone then.
     panel.tell(cx, |own: &mut Beat| own.tried = None);
     let slot = panel.data.slot;
-    cx.emit(PanelEvent::ChangePad { slot, knobs });
+    cx.emit(PanelEvent::ChangeKnobs {
+        slot,
+        label: CHANGE_PAD,
+        knobs,
+    });
 }
 
 /// Puts what is on one pad now onto another one, which keeps its key.
@@ -299,7 +309,11 @@ fn copy(panel: &mut Panel, from: usize, to: usize, cx: &mut Context<Panel>) {
     let ids = knobs_of_pad(to).into_iter();
     let knobs = ids.zip(knobs).map(|(id, (_, value))| (id, value)).collect();
     let slot = panel.data.slot;
-    cx.emit(PanelEvent::ChangePad { slot, knobs });
+    cx.emit(PanelEvent::ChangeKnobs {
+        slot,
+        label: CHANGE_PAD,
+        knobs,
+    });
 }
 
 pub(super) fn copy_pad(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) {

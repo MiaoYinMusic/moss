@@ -9,7 +9,7 @@ use gpui::{
     px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
-use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
+use moss_project_model::{Bars, KeySignature, MidiChain, MidiLights, Ticks, chord_start};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
@@ -107,6 +107,10 @@ pub trait Ask {
     }
     fn sampler(&self) -> Option<sampler::View> {
         None
+    }
+    /// The written key of the song at this place.
+    fn song_key(&self, _at: Ticks) -> KeySignature {
+        KeySignature::default()
     }
     /// A MIDI effect alone, with all that it is heard with: the knob and the steps in a hand, the
     /// curves, the bars, the tempo and the key of the song. It says what becomes of notes and
@@ -263,6 +267,8 @@ pub(in crate::effect_panel) trait Alive: Any {
     fn hear(&mut self, _: &News, _: Open) -> Wants {
         Wants::default()
     }
+    /// The grip the hand has, also before its first movement and when it lets go.
+    fn holding(&mut self, _grip: Option<u16>, _on: bool) {}
     /// How much its pictures should show, by name, such as decibels or milliseconds, never 0.
     /// While a hand is on a grip, what is seen stays. After that it glides there.
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
@@ -394,6 +400,7 @@ impl Live {
 
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
+        self.alive.holding(None, !self.data.bypassed);
         std::mem::replace(&mut self.alive, (self.family.live)())
     }
 
@@ -404,6 +411,8 @@ impl Live {
         card: Option<&'static Card>,
         cx: &mut Context<Self>,
     ) {
+        self.alive
+            .holding(held.filter(|_| self.before.is_some()), !self.data.bypassed);
         let is_other = |old: Option<&'static Card>| match (old, card) {
             (Some(old), Some(card)) => !std::ptr::eq(old, card),
             (old, card) => old.is_some() != card.is_some(),

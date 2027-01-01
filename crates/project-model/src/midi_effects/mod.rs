@@ -13,7 +13,8 @@ pub use playback::{MidiInput, MidiPlayer, MidiScore};
 pub use presets::MidiPreset;
 
 use crate::{
-    Automated, Bars, Curve, Device, Keys, Project, Slot, SlotId, TempoMap, Ticks, TrackId,
+    Automated, Bars, Curve, Device, KeySignature, Keys, Project, Slot, SlotId, TempoMap, Ticks,
+    TrackId,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::RangeInclusive};
@@ -696,6 +697,17 @@ impl MidiChain {
             keys: Keys::default(),
             tempo: TempoMap::default(),
         }
+    }
+
+    /// The same where the song changes to this key at this tick.
+    pub fn with_key_at(mut self, at: Ticks, key: KeySignature) -> Self {
+        self.keys.set(at, Some(Some(key)));
+        self
+    }
+
+    /// The written key that a strike at this tick meets.
+    pub fn song_key(&self, at: Ticks) -> KeySignature {
+        self.keys.at(at)
     }
 
     /// The same chain, but Chance leaves nothing out. So it strikes a key whenever the chain

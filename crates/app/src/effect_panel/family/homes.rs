@@ -373,8 +373,9 @@ impl Shown {
             if focus.is_none() || focus == first {
                 break;
             }
-            let focused = |set: &&Entity<Parameters>| cx.update(|w, cx| set.read(cx).focused(w));
-            tabbed.extend(sets.iter().find_map(focused));
+            let focused =
+                |set: &&Entity<Parameters>| cx.update(|w, cx| set.read(cx).focused_homes(w));
+            tabbed.extend(sets.iter().flat_map(focused));
             first = first.or(focus);
         }
         let own = cx.read(|cx| {
@@ -504,6 +505,38 @@ mod tests {
             "900 × 672: 2 Stereo Width has 2 homes",
         ];
         assert_eq!(found, expected);
+    }
+
+    #[gpui::test]
+    fn one_named_stop_has_two_homes_and_tab_reaches_both(cx: &mut TestAppContext) {
+        const NAMED: Family = Family {
+            sizes: |_| &[Layout::LARGE],
+            stage: |panel, _, cx| {
+                let params = panel.parameters.read(cx);
+                let ids = [1, 2];
+                let stop = || {
+                    let face = div()
+                        .id("pair")
+                        .size_full()
+                        .children(ids.into_iter().filter_map(|id| params.hand_tag(id)));
+                    params.stop_for(face, "pair", &ids, cx)
+                };
+                div().child(area(20., 180., 180., 40.).child(stop()))
+            },
+            cards: |panel, _, cx| fields(panel, all().filter(|id| ![1, 2].contains(id)), cx),
+            ..WHOLE
+        };
+        let found = faults(GAIN, &NAMED, &[Look::default()], cx);
+        assert!(found.is_empty(), "{found:?}");
+        let (panel, _, cx) = open(GAIN, &NAMED, Look::default(), Layout::LARGE, cx);
+        cx.update(|_, cx| {
+            let panel = panel.read(cx);
+            let params = panel.parameters.read(cx);
+            let drawn = params.drawn_by(|| {
+                params.stop_for(div().id("pair"), "pair", &[1, 2], cx);
+            });
+            assert_eq!(drawn, [1, 2].into());
+        });
     }
 
     /// A menu that stands for the balance and the width.

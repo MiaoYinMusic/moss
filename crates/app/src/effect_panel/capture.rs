@@ -43,7 +43,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 17] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 19] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     dynamics::gain::captures::ROWS,
@@ -60,6 +60,8 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 17] = [
     family::delay::captures::ROWS,
     family::eq::captures::ROWS,
     family::reverb::captures::ROWS,
+    family::transposer::captures::ROWS,
+    family::velocity::captures::ROWS,
     sampler::captures::ROWS,
 ];
 

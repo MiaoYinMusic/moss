@@ -21,7 +21,8 @@ pub(in crate::effect_panel) struct Own {
 }
 
 pub(in crate::effect_panel) enum Turned {
-    /// These knobs of the device, which one hears while the hand still turns.
+    /// These knobs of the device, which one hears while the hand still turns. The active one
+    /// comes first when the number stands for a choice between knobs.
     Knobs(Vec<(u16, f64)>),
     /// This key plays these notes, as soon as the hand lets go.
     Chord(u8, Vec<u8>),
@@ -96,15 +97,28 @@ impl Panel {
     ) -> Option<PanelEvent> {
         let (family, live) = self.family.as_ref()?;
         let own = family.own.as_ref()?;
+        let (numbers, live) = (self.numbers(cx).values(), live.read(cx));
+        let turned = (own.turn)(numbers, &live.shown());
+        let slot = self.data.slot;
         let finished = match edit {
             Edit::Turn { finished, .. } => *finished,
             Edit::Reset(_) => true,
             Edit::LetGo(_) => false,
-            Edit::Menu { .. } => return None,
+            Edit::Menu { id, at } => {
+                let Turned::Knobs(knobs) = turned else {
+                    return None;
+                };
+                let of_number = self.knobs_of(*id, cx);
+                let (knob, _) = knobs
+                    .into_iter()
+                    .find(|(knob, _)| of_number.contains(knob))?;
+                return Some(PanelEvent::OpenMenu {
+                    slot,
+                    knob,
+                    at: *at,
+                });
+            }
         };
-        let slot = self.data.slot;
-        let (numbers, live) = (self.numbers(cx).values(), live.read(cx));
-        let turned = (own.turn)(numbers, &live.shown());
         if finished || matches!(edit, Edit::LetGo(_)) {
             live.let_go(numbers, finished);
         }

@@ -6,7 +6,8 @@ use std::time::Instant;
 use gpui::{App, AppContext, Entity};
 use moss_effects::Loudness;
 use moss_project_model::{
-    Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+    Automated, Bars, KeySignature, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+    Ticks,
 };
 use moss_project_session::eq_bands::ThresholdFromSound;
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
@@ -84,6 +85,10 @@ impl Ask for Asked<'_> {
 
     fn sampler(&self) -> Option<sampler::View> {
         self.session.sampler_shown(self.slot)
+    }
+
+    fn song_key(&self, at: Ticks) -> KeySignature {
+        self.session.project().keys().at(at)
     }
 
     fn chain(&self) -> Option<MidiChain> {
@@ -321,7 +326,7 @@ impl Effects {
             | PanelEvent::NameMacro { .. }
             | PanelEvent::NamePreset { .. }
             | PanelEvent::SavePreset { .. }
-            | PanelEvent::ChangePad { .. }
+            | PanelEvent::ChangeKnobs { .. }
             | PanelEvent::ChangeVoice { .. }
             | PanelEvent::LoadPreset { .. }
             | PanelEvent::Preset(..)
@@ -472,8 +477,8 @@ impl Effects {
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
                 }
-                PanelEvent::ChangePad { slot, knobs } => {
-                    session.change_pad(SlotId::from_raw(*slot), knobs)
+                PanelEvent::ChangeKnobs { slot, label, knobs } => {
+                    session.change_knobs(label, SlotId::from_raw(*slot), knobs)
                 }
                 PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)

@@ -16,7 +16,6 @@ use gpui::{
     point, prelude::*, px, rgb, rgba, size,
 };
 use moss_effects::{Kind, Parameter};
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::SystemTime;
 
@@ -827,18 +826,62 @@ fn triangle(params: &Parameters, id: u16) -> Option<Svg> {
 }
 
 pub(in crate::effect_panel) fn choice(params: &Parameters, id: u16) -> Div {
-    let face = choice_face(params, id, 10.)
-        .children(automation(params, id, true))
+    let under = automation(params, id, true);
+    edited(params, id, chosen(params, id, 10., under))
+}
+
+/// The sign, the name and the triangle side by side.
+fn chosen(params: &Parameters, id: u16, inset: f32, under: impl IntoIterator<Item = Div>) -> Div {
+    choice_face(params, id, inset, under)
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true))
-        .children(triangle(params, id));
-    edited(params, id, face)
+        .children(triangle(params, id))
+}
+
+/// A stage choice whose contents set its width. Its automation can belong to another set.
+pub(in crate::effect_panel) fn compact_choice(
+    params: &Parameters,
+    id: u16,
+    dot: Option<Div>,
+) -> Div {
+    let dot = dot.map(|dot| dot.absolute().left(px(1.)).top(px(3.)));
+    let edge = other_edge(params.hand(id).is_some());
+    let face = chosen(params, id, 6., dot.into_iter().chain(edge))
+        .w_auto()
+        .flex_none()
+        .whitespace_nowrap();
+    edited(params, id, face).w_auto().flex_none()
+}
+
+/// The same face for a value supplied by the song.
+pub(in crate::effect_panel) fn choice_text(text: impl Into<SharedString>) -> Div {
+    field(FIELD, 6., false)
+        .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+        .w_auto()
+        .h(px(24.))
+        .flex_none()
+        .whitespace_nowrap()
+        .cursor_default()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(DIM))
+        .child(text.into())
+}
+
+fn other_edge(held: bool) -> Option<Div> {
+    held.then(|| {
+        div()
+            .absolute()
+            .inset_0()
+            .rounded(px(5.))
+            .border(px(1.))
+            .border_color(VIOLET)
+    })
 }
 
 /// The same with room to spare: the sign and the name begin at the left, and the triangle stands at
 /// the right.
 pub(in crate::effect_panel) fn wide_choice(params: &Parameters, id: u16) -> Div {
-    let face = choice_face(params, id, 7.)
+    let face = choice_face(params, id, 7., None)
         .children(params.sign(id).map(|sign| sign.flex_none()))
         .child(value(params, id, true).flex_1().min_w_0())
         .children(automation(params, id, true))
@@ -846,10 +889,17 @@ pub(in crate::effect_panel) fn wide_choice(params: &Parameters, id: u16) -> Div 
     edited(params, id, face)
 }
 
-fn choice_face(params: &Parameters, id: u16, inset: f32) -> Div {
+/// The name of somebody else stands over `under`.
+fn choice_face(
+    params: &Parameters,
+    id: u16,
+    inset: f32,
+    under: impl IntoIterator<Item = Div>,
+) -> Div {
     field(FIELD, inset, is_quiet(params, id))
         .children(params.place(id))
         .shadow(vec![shade(1., 0., UPPER_LIGHT).inset()])
+        .children(under)
         .children(hand_on_corner(params, id))
 }
 
@@ -922,7 +972,7 @@ fn field_color(color: u32, quiet: bool) -> Hsla {
     Hsla::from(rgb(color)).opacity(if quiet { 0.45 } else { 1. })
 }
 
-pub(super) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
+pub(in crate::effect_panel) fn automation(params: &Parameters, id: u16, on: bool) -> Option<Div> {
     params.dot(id).map(|d| d.flex_none().bg(signal(on, GOLD)))
 }
 
@@ -1046,14 +1096,17 @@ fn another(p: &Parameter, now: f64, clock: u128) -> f64 {
 
 /// The items of a choice as buttons side by side; the chosen one is green.
 pub(in crate::effect_panel) fn tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, 4., |_| None, |button| button.flex_1())
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        face.flex_1().child(tab.label)
+    })
 }
 
 /// The same, each as wide as its word. Nobody can choose those from `count` on, and one sees them
 /// only while they are chosen, such as Custom.
 pub(in crate::effect_panel) fn tabs_to_choose(params: &Parameters, id: u16, count: usize) -> Div {
-    let size = |button: Div| button.flex_none().px(px(9.));
-    some_tabs_of(params, id, count, 4., |_| None, size)
+    tabs_of(params, id, count, 4., |face, tab| {
+        face.flex_none().px(px(9.)).child(tab.label)
+    })
 }
 
 /// The same with a sign in the place of a name, such as the curve of a filter. The pointer and a
@@ -1063,48 +1116,62 @@ pub(in crate::effect_panel) fn sign_tabs(
     id: u16,
     signs: &[Option<Icon>],
 ) -> Div {
-    tabs_of(
-        params,
-        id,
-        4.,
-        |item| signs[item],
-        |button| button.flex_1().px_0(),
-    )
+    let quiet = is_quiet(params, id);
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        let face = face.flex_1().px_0();
+        let Some(sign) = signs[tab.item] else {
+            return face.child(tab.label);
+        };
+        let over = div().absolute().inset_0().id((tab.label, usize::from(id)));
+        face.child(icon(sign, 16., field_color(tab.ink, quiet)))
+            .child(over.tooltip(tip(tab.label)))
+    })
 }
 
 /// Tabs for short names in a small space.
 pub(in crate::effect_panel) fn compact_tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(
-        params,
-        id,
-        4.,
-        |_| None,
-        |button| button.flex_1().px(px(5.)),
-    )
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        face.flex_1().px(px(5.)).child(tab.label)
+    })
 }
 
 /// The same for many short items, such as numbers. Each is 24 wide, and they are two apart.
 pub(in crate::effect_panel) fn narrow_tabs(params: &Parameters, id: u16) -> Div {
-    tabs_of(params, id, 2., |_| None, |button| button.w(px(24.)).px_0())
+    tabs_of(params, id, usize::MAX, 2., |face, tab| {
+        face.w(px(24.)).px_0().child(tab.label)
+    })
+}
+
+/// A row of taller tabs, with a small picture over each word.
+pub(in crate::effect_panel) fn pictured_tabs(
+    params: &Parameters,
+    id: u16,
+    picture: impl Fn(usize, Hsla) -> gpui::Canvas<()>,
+) -> Div {
+    tabs_of(params, id, usize::MAX, 4., |face, tab| {
+        let picture = picture(tab.item, rgb(tab.ink).into());
+        face.w(px(90.))
+            .h(px(44.))
+            .px_0()
+            .flex_col()
+            .gap(px(3.))
+            .child(picture.w(px(34.)).h(px(15.)))
+            .child(tab.label)
+    })
+}
+
+struct Tab {
+    item: usize,
+    label: &'static str,
+    ink: u32,
 }
 
 fn tabs_of(
     params: &Parameters,
     id: u16,
-    gap: f32,
-    sign: impl Fn(usize) -> Option<Icon>,
-    size: impl Fn(Div) -> Div,
-) -> Div {
-    some_tabs_of(params, id, usize::MAX, gap, sign, size)
-}
-
-fn some_tabs_of(
-    params: &Parameters,
-    id: u16,
     count: usize,
     gap: f32,
-    sign: impl Fn(usize) -> Option<Icon>,
-    size: impl Fn(Div) -> Div,
+    face: impl Fn(Div, Tab) -> Div,
 ) -> Div {
     let quiet = is_quiet(params, id);
     let frame = div()
@@ -1112,21 +1179,11 @@ fn some_tabs_of(
         .flex()
         .gap(px(gap))
         .children(params.place(id));
-    let item = Cell::new(0);
     params
-        .each_item_of(frame, id, count, |label, is_lit| {
-            let dot = automation(params, id, true).filter(|_| is_lit);
-            let (face, ink) = button_of(params, is_lit, quiet);
-            let face = size(face);
-            let face = match sign(item.replace(item.get() + 1)) {
-                Some(sign) => {
-                    let face = face.child(icon(sign, 16., field_color(ink, quiet)));
-                    let over = div().absolute().inset_0().id((label, usize::from(id)));
-                    face.child(over.tooltip(tip(label)))
-                }
-                None => face.child(label),
-            };
-            face.children(dot)
+        .each_item_of(frame, id, count, |item, label, is_lit| {
+            let dot = automation(params, id, !params.is_off()).filter(|_| is_lit);
+            let (button, ink) = button_of(params, is_lit, quiet);
+            face(button, Tab { item, label, ink }).children(dot)
         })
         .children(hand_on_corner(params, id))
 }
