@@ -1,8 +1,8 @@
 //! The EQ picture against the effect, and the places its shapes and grips can take.
 
 use super::pictures;
-use super::plot::{Curves, HEIGHT, LEFT, Line, Plot, TOP, WIDTH, apart, hz, value, x};
-use super::{BANDS, Face, Rect, drawing, point, px, size};
+use super::plot::{Curves, HEIGHT, LEFT, Line, Plot, TOP, WIDTH, apart, hz, reach, value, x};
+use super::{AMOUNT, BANDS, Face, Rect, drawing, point, px, size};
 use crate::effect_panel::dynamics::bench::{Bench, RATE};
 use moss_effects::{Effect, EqChannels, EqType};
 use std::collections::BTreeMap;
@@ -207,6 +207,7 @@ fn no_shape_leaves_the_plot() {
     let top = stage.top() + px(TOP as f32);
     let bottom = top + px(HEIGHT as f32);
     let db: Vec<_> = (0..=450_u16).map(|i| -0.2 * f32::from(i)).collect();
+    let flat = Curves::new(&BTreeMap::new(), RATE);
     for (name, values) in presets() {
         let curves = Curves::new(&values, RATE);
         for scale_db in [6., 12., 24.] {
@@ -219,7 +220,7 @@ fn no_shape_leaves_the_plot() {
                     for chosen in 0..8 {
                         shapes.extend(pictures::bands(stage, &curves, plot, chosen, true));
                     }
-                    shapes.extend(pictures::setting(stage, &curves, plot));
+                    shapes.extend(pictures::setting(stage, &curves, &flat, plot));
                     shapes.extend(pictures::sums(stage, &curves, plot, true));
                     shapes.extend(pictures::letter_discs(
                         stage,
@@ -266,4 +267,33 @@ fn a_presets_picture_lies_inside_of_its_field() {
             assert!(bends, "{name} needs a visible curve");
         }
     }
+}
+
+#[test]
+fn the_sound_takes_a_bell_as_far_as_its_outline() {
+    for [gain, range, amount] in [[3., -6., 100.], [20., -20., 200.], [-4., 9., 50.]] {
+        let band = BANDS[4];
+        let own = [(band.gain, gain), (band.range, range), (AMOUNT, amount)];
+        let curves = Curves::new(&own.into(), 48_000.);
+        let outline = curves.bands[4].travel.as_ref().expect("an outline");
+        let centre = curves.bands[4].centre;
+        let at = outline
+            .iter()
+            .min_by(|a, b| (a.0 - centre).abs().total_cmp(&(b.0 - centre).abs()));
+        let reach = reach(&curves, 4).expect("it moves");
+        assert!(
+            (at.unwrap().1 - reach).abs() < 0.05,
+            "{gain} {range} {amount}: {reach}"
+        );
+    }
+}
+
+#[test]
+fn a_curve_on_a_side_band_leaves_the_line_of_its_knobs() {
+    let band = BANDS[4];
+    let side = |gain| Curves::new(&[(band.channels, 4.), (band.gain, gain)].into(), 48_000.);
+    let (set, heard, plot) = (side(6.), side(-6.), Plot { scale_db: 12. });
+    let stage = Rect::new(point(px(0.), px(0.)), size(px(796.), px(292.)));
+    assert!(pictures::setting(stage, &set, &set, plot).is_empty());
+    assert!(!pictures::setting(stage, &set, &heard, plot).is_empty());
 }

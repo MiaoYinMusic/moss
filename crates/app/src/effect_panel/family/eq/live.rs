@@ -90,6 +90,12 @@ impl Tap {
         let is_other = sounds && (self.spectrum).update(samples, news.song.rate, news.now);
         (sounds, is_other)
     }
+
+    fn forget(&mut self) {
+        if !self.samples.is_empty() {
+            *self = Self::default();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -121,18 +127,25 @@ impl Heard {
 
     /// Whether a picture is different.
     pub(super) fn hear(&mut self, news: &News, analyzer: Analyzer) -> bool {
-        let mut samples = [0.; SAMPLES];
-        let [mut sounds, mut is_other] = [false; 2];
+        let mut samples = [[0.; SAMPLES]; 2];
+        let [into_before, into_after] = &mut samples;
         // Right after each other, so that both are of the same moment.
-        if analyzer.after() {
-            let count = news.ask.output(&mut samples);
-            let (here, other) = self.after.hear(&samples[..count], news);
-            (sounds, is_other) = (sounds | here, is_other | other);
+        let after = analyzer.after().then(|| news.ask.output(into_after));
+        let before = analyzer.before().then(|| news.ask.input(into_before));
+        let taps = [&mut self.before, &mut self.after];
+        let [mut sounds, mut is_other] = [false; 2];
+        for ((tap, samples), count) in taps.into_iter().zip(&samples).zip([before, after]) {
+            if let Some(count) = count {
+                let (here, other) = tap.hear(&samples[..count], news);
+                (sounds, is_other) = (sounds | here, is_other | other);
+            }
         }
-        if analyzer.before() {
-            let count = news.ask.input(&mut samples);
-            let (here, other) = self.before.hear(&samples[..count], news);
-            (sounds, is_other) = (sounds | here, is_other | other);
+        // Nobody listens there, so what it has is of another sound now.
+        if (sounds || news.song.is_playing) && !analyzer.before() {
+            self.before.forget();
+        }
+        if (sounds || news.song.is_playing) && !analyzer.after() {
+            self.after.forget();
         }
         if sounds {
             self.sounded = Some(news.now);
@@ -248,10 +261,7 @@ impl Alive for Eq {
         // From the point of the chosen band as far as the sound can move it, and from each point
         // that has made room to where its numbers say.
         let own = plot::place(shown.values, &set.set, n, plot);
-        let end = set.bands[n].travel.is_some().then(|| {
-            let (gain, amount) = (shown.values[&band.gain], shown.values[&AMOUNT]);
-            (own.0, plot.y(gain * amount / 100. + set.set.range(n)))
-        });
+        let end = plot::reach(&set, n).map(|db| (own.0, plot.y(db)));
         let travel = end.map(|end| (n, own, end));
         let [centres, owns] = grips::centres(&set, plot, n);
         let leads = (0..8).map(|n| (n, centres[n], owns[n]));
@@ -264,7 +274,7 @@ impl Alive for Eq {
             })
             .collect();
 
-        let (surfaces, sums) = (heard.clone(), heard.clone());
+        let [surfaces, moved, sums] = [(); 3].map(|()| heard.clone());
         vec![
             Picture {
                 at: stage,
@@ -280,15 +290,11 @@ impl Alive for Eq {
             },
             Picture {
                 at: stage,
-                of: if is_moved {
-                    of(shown.values)
-                } else {
-                    Vec::new()
-                },
-                draw: Box::new(move |b| match is_moved {
-                    true => pictures::setting(b, &set, plot),
+                of: match is_moved {
+                    true => [of(shown.values), whole.clone()].concat(),
                     false => Vec::new(),
-                }),
+                },
+                draw: Box::new(move |b| pictures::setting(b, &set, &moved, plot)),
             },
             Picture {
                 at: stage,
@@ -349,7 +355,7 @@ impl Alive for Eq {
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .font_features(widgets::even_digits())
-            .child(level.map_or("—".into(), |level| decibels(f64::from(level).round())));
+            .child(level.map_or("—".into(), |level| decibels(f64::from(level.round()))));
         let value = ((x + w - 41., y, 41., h), value);
         labels.chain(letters).chain([value]).collect()
     }

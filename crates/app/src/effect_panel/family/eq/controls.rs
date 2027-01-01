@@ -297,7 +297,7 @@ fn slopes(params: &Parameters, id: u16) -> Div {
 
 pub(super) fn detector_frame(layout: Layout) -> Frame {
     let (x, y, ..) = layout.knobs();
-    (x + 452., y + 8., 93., 24.)
+    (x + 452., y + 8., 90., 24.)
 }
 
 pub(super) fn threshold_frame(layout: Layout) -> Frame {

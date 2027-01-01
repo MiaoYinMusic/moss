@@ -111,9 +111,10 @@ fn is_still(kind: f64) -> bool {
     !EqType::of(kind).can_move()
 }
 
-/// As the knobs of the EQ say it.
+/// To a tenth, and never "−0".
 fn decibels(value: f64) -> String {
-    value_of(parameter(OUTPUT_GAIN), value + 0.)
+    let tenths = (value * 10.).round() / 10. + 0.;
+    t!("{db} dB", db = tenths.to_string().replace('-', "−"))
 }
 
 /// As many digits as have room everywhere.
@@ -167,8 +168,7 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     }
     if set(AUTO_GAIN) != 0. {
         let gain = plot::curve(shown.heard, shown.song.rate).auto_gain();
-        let says = decibels((gain * 10.).round() / 10.);
-        notes.entry(AUTO_GAIN).or_default().also = Some(says);
+        notes.entry(AUTO_GAIN).or_default().also = Some(decibels(gain));
     }
     notes
 }

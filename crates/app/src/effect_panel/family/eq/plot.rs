@@ -160,6 +160,12 @@ impl Curves {
     }
 }
 
+/// Where the sound can take a band at most, in dB. `None` for a band that it does not move.
+pub(super) fn reach(curves: &Curves, band: usize) -> Option<f64> {
+    let (set, lines) = (&curves.set, &curves.bands[band]);
+    (lines.travel.is_some()).then(|| set.gain(band) + set.range(band))
+}
+
 fn sums_of(set: &EqCurve, values: &BTreeMap<u16, f64>) -> (Vec<EqChannels>, bool) {
     let mut used = [false; EqChannels::ALL.len()];
     let mut ranges = 0;
@@ -235,12 +241,10 @@ pub(super) fn place(
     let ids = BANDS[band];
     let frequency = value(values, ids.frequency);
     let kind = EqType::of(value(values, ids.kind));
-    let db = if value(values, ids.on) == 0. || kind == EqType::Notch {
-        0.
-    } else if kind.is_cut() {
-        curve.band(band, frequency)
-    } else {
-        value(values, ids.gain) * value(values, AMOUNT) / 100.
+    let db = match value(values, ids.on) != 0. {
+        true if kind.is_cut() => curve.band(band, frequency),
+        true => curve.gain(band),
+        false => 0.,
     };
     (
         x(frequency).clamp(LEFT, RIGHT),

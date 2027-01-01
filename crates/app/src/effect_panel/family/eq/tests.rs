@@ -306,8 +306,26 @@ fn a_source_without_a_range_says_what_is_missing(cx: &mut TestAppContext) {
     assert!(!has_hint(cx));
 }
 
+/// How loud a tone gets in an EQ with these numbers, in dB.
+fn loudness(numbers: &[(u16, f64)]) -> f64 {
+    let mut values: BTreeMap<_, _> = DEVICE
+        .parameters()
+        .iter()
+        .map(|p| (p.id, p.default))
+        .collect();
+    values.extend(numbers.iter().copied());
+    let mut bench = Bench::new(Effect::Eq, &values);
+    let tone = |frame: i64| [(TAU * (frame % 48) as f32 / 48.).sin() / 8.; 2];
+    let out = bench.play(48_000, &tone, None);
+    let power: f64 = out[24_000..]
+        .iter()
+        .map(|[l, _]| f64::from(*l).powi(2))
+        .sum();
+    10. * (power / 24_000. * 128.).log10()
+}
+
 #[gpui::test]
-fn auto_gain_says_what_the_heard_curve_gives(cx: &mut TestAppContext) {
+fn auto_gain_says_how_much_softer_the_engine_makes_it(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);
     assert!(cx.debug_bounds("also-1").is_none());
     set(&panels, &[(AUTO_GAIN, 1.)], cx);
@@ -315,23 +333,13 @@ fn auto_gain_says_what_the_heard_curve_gives(cx: &mut TestAppContext) {
     let heard = BTreeMap::from([(BAND.gain, 12.)]);
     panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
     paint(cx);
-    cx.read(|cx| {
-        let panel = panel.read(cx);
-        let live = panel.family.as_ref().unwrap().1.read(cx);
-        let shown = live.shown();
-        assert_eq!(shown.values[&BAND.gain], 0.);
-        let compensation = plot::curve(shown.heard, shown.song.rate).auto_gain();
-        assert!(compensation < -0.1);
-        let text = decibels((compensation * 10.).round() / 10.);
-        assert_eq!(
-            panel
-                .parameters
-                .read(cx)
-                .note(AUTO_GAIN)
-                .and_then(|note| note.also.as_deref()),
-            Some(text.as_str()),
-        );
+    let softer = loudness(&[(AUTO_GAIN, 1.), (BAND.gain, 12.)]) - loudness(&[(BAND.gain, 12.)]);
+    assert!(softer < -0.1);
+    let says = cx.read(|cx| {
+        let note = panel.read(cx).parameters.read(cx).note(AUTO_GAIN).cloned();
+        note.and_then(|note| note.also)
     });
+    assert_eq!(says, Some(decibels(softer)));
     set(&panels, &[(AUTO_GAIN, 0.)], cx);
     assert!(cx.debug_bounds("also-1").is_none());
 }
@@ -516,6 +524,35 @@ fn the_last_sound_stays_dim_until_new_sound_comes_in() {
 }
 
 #[test]
+fn a_spectrum_that_nobody_looked_at_does_not_come_back() {
+    let mut ask = SoundAt {
+        before: sine(375.),
+        after: sine(375.),
+        ..SoundAt::default()
+    };
+    let mut heard = Heard::default();
+    let values = BTreeMap::new();
+    let is_empty = |heard: &Heard, side: usize| {
+        let levels = heard.levels().unwrap()[side];
+        levels.iter().all(|db| *db <= -72.)
+    };
+    heard.hear(&news(&values, &ask), Analyzer::Both);
+    heard.hear(&news(&values, &ask), Analyzer::After);
+    assert!(!is_empty(&heard, 0), "nothing else has sounded");
+    ask.after = sine(1500.);
+    heard.hear(&news(&values, &ask), Analyzer::After);
+    assert!(is_empty(&heard, 0));
+    assert!(!is_empty(&heard, 1));
+}
+
+#[test]
+fn a_low_level_is_said_as_it_is() {
+    assert_eq!(decibels(-40.04), "−40 dB");
+    assert_eq!(decibels(-3.55), "−3.6 dB");
+    assert_eq!(decibels(-0.01), "0 dB");
+}
+
+#[test]
 fn a_playing_spectrum_falls_during_silence() {
     let mut ask = SoundAt {
         after: vec![0.; 4096],
@@ -633,15 +670,24 @@ fn at_rest_nothing_is_made_again(cx: &mut TestAppContext) {
     let tell = |bench: &Bench, cx: &mut VisualTestContext| {
         panels.update(cx, |p, cx| bench.tell(|news| p.hear(SLOT, news, cx)));
     };
+    // The device keeps its sound for a window only once somebody has asked for it.
+    tell(&bench, cx);
+    made(cx);
     bench.play(4_800, &sound, None);
     tell(&bench, cx);
-    assert!(made(cx).contains(&AFTER));
-    for _ in 0..3 {
-        bench.play(1_600, &sound, None);
+    assert_eq!(made(cx), [AFTER, BEFORE, THRESHOLD]);
+    let heard = cx.read(|cx| {
+        let levels = panel.read(cx).own::<Eq>(cx).heard.levels();
+        levels.is_some_and(|sides| sides.iter().all(|side| side.iter().any(|db| *db > -30.)))
+    });
+    assert!(heard, "both sides have sound");
+    for hertz in 1..4 {
+        let sound = move |frame: i64| sound(frame * (hertz + 1));
+        bench.play(1_920, &sound, None);
         tell(&bench, cx);
         let made = made(cx);
-        let sounding = [AFTER, BEFORE, THRESHOLD];
-        assert!(made.iter().all(|n| sounding.contains(n)), "{made:?}");
+        assert!(made.starts_with(&[AFTER, BEFORE]), "{made:?}");
+        assert!(made.iter().all(|n| [AFTER, BEFORE, THRESHOLD].contains(n)));
     }
     for _ in 0..8 {
         bench.stand(1_600, &|_| [0.; 2]);

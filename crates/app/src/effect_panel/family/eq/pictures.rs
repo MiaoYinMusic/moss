@@ -193,9 +193,10 @@ pub(super) fn sums(b: Rect, curves: &Curves, plot: Plot, on: bool) -> Vec<Shape>
     shapes
 }
 
-pub(super) fn setting(b: Rect, curves: &Curves, plot: Plot) -> Vec<Shape> {
+/// The sums of the knobs, where a curve makes others of them.
+pub(super) fn setting(b: Rect, set: &Curves, heard: &Curves, plot: Plot) -> Vec<Shape> {
     let mut shapes = Vec::new();
-    if let Some((_, line)) = curves.sums.last() {
+    for (_, line) in set.sums.iter().filter(|sum| !heard.sums.contains(sum)) {
         response(&mut shapes, b, line, plot, 1.4, gpui::white().opacity(0.55));
     }
     shapes
