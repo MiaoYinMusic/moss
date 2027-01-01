@@ -1439,7 +1439,7 @@ impl Panel {
         let (name, edited) = self.sound_name(&all);
         // It can come from the song of somebody else, and only a single line can be measured.
         let name = name.replace(['\n', '\r'], " ");
-        let run = gpui::TextRun {
+        let run = [gpui::TextRun {
             len: name.len(),
             font: gpui::Font {
                 weight: FontWeight::SEMIBOLD,
@@ -1449,10 +1449,10 @@ impl Panel {
             background_color: None,
             underline: None,
             strikethrough: None,
-        };
+        }];
         let size = name_size(px(layout.preset_row().2 - BESIDE_NAME), |size| {
             let line = name.clone().into();
-            (w.text_system().shape_line(line, size, &[run.clone()], None)).width
+            (w.text_system().shape_line(line, size, &run, None)).width
         });
         let on = !self.data.bypassed;
         let browsing = self.is_browsing();

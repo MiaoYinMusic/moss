@@ -86,14 +86,9 @@ fn the_lines_are_where_each_side_alone_comes_out() {
         let apex = place(CENTER, FOOT);
         let mut expected = Vec::new();
         for side in 0..2 {
-            if let Some(angle) = played_angle(one_side(&mut device, side)) {
-                if expected
-                    .iter()
-                    .all(|&old: &f64| (old - angle).abs() > 0.0001)
-                {
-                    expected.push(angle);
-                }
-            }
+            let angle = played_angle(one_side(&mut device, side));
+            let is_new = |angle: &f64| expected.iter().all(|old: &f64| (old - angle).abs() > 1e-4);
+            expected.extend(angle.filter(is_new));
         }
         assert_eq!(lines.len(), expected.len(), "{changes:?}");
         for (line, expected) in lines.into_iter().zip(expected) {
