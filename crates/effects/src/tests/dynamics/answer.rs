@@ -21,7 +21,7 @@ fn seconds(frame: usize) -> f64 {
 }
 
 #[test]
-fn every_compressor_and_gate_example_matches_its_played_preset() {
+fn every_dynamics_example_matches_its_played_preset() {
     let frames = [0, 479, 480, 486, 527, 800, 2500, 4320, 5503, 7686, 10577];
     let times = frames.map(seconds);
     let input = |t| {
@@ -33,7 +33,7 @@ fn every_compressor_and_gate_example_matches_its_played_preset() {
             -65.
         }
     };
-    for effect in [Compressor, Gate] {
+    for effect in [Compressor, Gate, Effect::Limiter] {
         for (index, preset) in effect.presets().iter().enumerate() {
             let mut knobs = effect.preset(index).unwrap();
             let shown = answer(effect, &values(effect, &knobs), RATE, &times, &input, None);
@@ -166,10 +166,10 @@ fn lookahead_reduces_before_the_hit_and_keeps_the_sound_aligned() {
 }
 
 #[test]
-fn only_a_compressor_and_a_gate_have_an_example() {
+fn only_a_compressor_gate_and_limiter_have_an_example() {
     for &effect in Effect::ALL {
         let shown = answer(effect, &values(effect, &[]), RATE, &[0.], &|_| 0., None);
-        let has_one = matches!(effect, Effect::Compressor | Effect::Gate);
+        let has_one = matches!(effect, Effect::Compressor | Effect::Gate | Effect::Limiter);
         assert_eq!(shown.len(), usize::from(has_one), "{effect:?}");
     }
 }
@@ -187,7 +187,13 @@ fn an_example_takes_odd_values_as_the_device_does() {
     for (odd, usual) in [(1.6, 2.), (3., 2.), (-1., 0.)] {
         assert_eq!(shown(Gate, odd), shown(Gate, usual), "{odd}");
     }
-    assert!(shown(Effect::Limiter, 9.).is_empty());
+    for (odd, usual) in [(0.6, 1.), (9., 1.), (-1., 0.)] {
+        assert_eq!(
+            shown(Effect::Limiter, odd),
+            shown(Effect::Limiter, usual),
+            "{odd}"
+        );
+    }
 }
 
 #[test]
