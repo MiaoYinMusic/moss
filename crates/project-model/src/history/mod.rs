@@ -480,38 +480,50 @@ impl History {
             return others;
         }
         let mut made = HashSet::new();
-        // Undo and redo are in what is undone.
-        let is_edit =
-            |kind: &ChangeKind| !matches!(kind, ChangeKind::Undo(_) | ChangeKind::Redo(_));
-        let edits = self.steps.iter().map(|step| &step.change);
-        for change in edits.filter(|change| is_edit(&change.kind)) {
-            for w in change.writes.iter().filter(|w| objects.contains(&w.object)) {
-                // What was only written again still belongs to the first edit.
-                let again = w.origin.filter(|_| change.kind == ChangeKind::Automatic);
-                let maker = again.unwrap_or(change.id);
-                if maker == id {
-                    continue;
+        // Undo and redo are in what is undone. But what a redo brings back counts from then on.
+        let counts = |change: &Change, w: &Write| match change.kind {
+            ChangeKind::Undo(_) => false,
+            ChangeKind::Redo(_) => {
+                // It can also have left there what somebody else has written.
+                let is_redone = |maker| self.edits_of(change).contains(&maker);
+                w.field == Field::DELETED && w.origin.is_some_and(is_redone)
+            }
+            _ => true,
+        };
+        let mut writes = Vec::new();
+        for Step { change, .. } in &self.steps {
+            let of_these = change.writes.iter().filter(|w| objects.contains(&w.object));
+            let of_these = of_these.filter(|w| counts(change, w));
+            writes.extend(of_these.map(|w| (change, w)));
+        }
+        // The later one counts in the song, also if it has come here before the older one.
+        writes.sort_by_key(|(change, _)| change.id);
+        for (change, w) in writes {
+            // What was only written again still belongs to the first edit.
+            let is_again = matches!(change.kind, ChangeKind::Automatic | ChangeKind::Redo(_));
+            let maker = w.origin.filter(|_| is_again).unwrap_or(change.id);
+            if maker == id {
+                continue;
+            }
+            let is_undone = undone.includes(maker, (w.object, w.field));
+            let is_other = matches!(
+                w.value,
+                Value::Birth(Birth::PitchNote { .. } | Birth::Membership { .. })
+            );
+            match w.field {
+                Field::BIRTH if is_undone && !is_other => {
+                    unmade.insert(w.object, maker);
                 }
-                let is_undone = undone.includes(maker, (w.object, w.field));
-                let is_other = matches!(
-                    w.value,
-                    Value::Birth(Birth::PitchNote { .. } | Birth::Membership { .. })
-                );
-                match w.field {
-                    Field::BIRTH if is_undone && !is_other => {
-                        unmade.insert(w.object, maker);
-                    }
-                    // Two people can have made the same.
-                    Field::BIRTH if !is_other => drop(made.insert(w.object)),
-                    Field::DELETED if w.deletes() && !is_undone => {
-                        others.insert(w.object, maker);
-                    }
-                    Field::DELETED if !is_undone => {
-                        others.remove(&w.object);
-                        unmade.remove(&w.object);
-                    }
-                    _ => {}
+                // Two people can have made the same.
+                Field::BIRTH if !is_other => drop(made.insert(w.object)),
+                Field::DELETED if w.deletes() && !is_undone => {
+                    others.insert(w.object, maker);
                 }
+                Field::DELETED if !is_undone => {
+                    others.remove(&w.object);
+                    unmade.remove(&w.object);
+                }
+                _ => {}
             }
         }
         unmade.retain(|object, _| !made.contains(object));
