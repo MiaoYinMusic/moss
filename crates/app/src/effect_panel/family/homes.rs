@@ -114,7 +114,10 @@ fn vanished(
                     // Anything else covers a pixel wherever it is.
                     let thin = (all.iter())
                         .filter(|it| it.at.size.width.min(it.at.size.height) * scale < px(1.));
-                    let lost = thin.filter(|it| !seen.iter().any(|at| it.is(at)));
+                    // A second line beside it does not stand for it.
+                    let count =
+                        |it: &Painted, of: &[Painted]| of.iter().filter(|at| it.is(at)).count();
+                    let lost = thin.filter(|it| count(it, &seen) < count(it, &all));
                     faults.extend(lost.map(|Painted { at, color, edge }| {
                         let (w, h) = (at.size.width, at.size.height);
                         let size = format!("{} × {}", layout.width, layout.height);
@@ -400,14 +403,15 @@ mod tests {
         every_number_has_one_home(TEST, GAIN, &WHOLE, &[Look::default()], cx);
     }
 
-    /// At 300.6 the thin one lies between the edges of two pixels, in both scales.
+    /// At 300.6 the thin one lies between the edges of two pixels, in both scales. The one below it
+    /// is there and does not stand for it.
     #[gpui::test]
     fn what_vanishes_without_retina_is_found(cx: &mut TestAppContext) {
         const THIN: Family = Family {
             sizes: |_| &[Layout::LARGE],
             stage: |_, _, _| {
-                let line = |x, high: f32| area(x, 300.6, 40., high).bg(gpui::rgb(0xff8040));
-                div().child(line(100., 0.3)).child(line(200., 1.))
+                let line = |y, high: f32| area(100., y, 40., high).bg(gpui::rgb(0xff8040));
+                div().child(line(300.6, 0.3)).child(line(302.6, 1.))
             },
             ..WHOLE
         };
