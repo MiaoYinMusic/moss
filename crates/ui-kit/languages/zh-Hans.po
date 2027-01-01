@@ -3400,6 +3400,9 @@ msgstr "I/O 缓冲区大小"
 msgid "If it stays at 0%, ask somebody who has the file to come online."
 msgstr "如果一直是 0%，请让有这个文件的人上线。"
 
+msgid "If you disconnect now, others won’t hear regions that still need files from this copy."
+msgstr "如果现在断开连接，其他人将听不到仍需从这份副本获取文件的片段。"
+
 msgid "Import"
 msgstr "导入"
 
@@ -4738,6 +4741,9 @@ msgstr "Moss 无法使用 {path}。{why}"
 
 msgid "Moss could not verify the certificate of {host}. The local network may be interfering. Check the network or ask the owner to check the server certificate."
 msgstr "Moss 无法验证 {host} 的证书。可能是本地网络在干扰连接。请检查网络，或者请所有者检查服务器的证书。"
+
+msgid "Moss couldn’t check or upload some files."
+msgstr "Moss 无法检查或上传部分文件。"
 
 msgid "Moss couldn’t check {path}. Choose another folder. {error}"
 msgstr "Moss 无法检查 {path}。请选取其他文件夹。{error}"

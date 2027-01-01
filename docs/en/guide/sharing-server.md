@@ -160,6 +160,8 @@ If you do this right after opening the project, or again right after a move that
 
 **When you share a project from your own Mac** without a server, only other windows and users on this Mac can join. **Stop Sharing…** disconnects your copy. While you share another project from this Mac, whoever has the old invitation can still open and edit the project here, as it was last shared. You get these edits when you share it again. Once you move a project from your Mac to a server, its old invitation no longer works.
 
+In **Stop Sharing?** and **Leave Shared Project?**, you can wait while Moss checks and uploads the remaining files. The count updates as files finish. When all files are ready, the warning goes away. If a check or upload fails, use **Cancel** to see the error in **Share**. If you disconnect before the files arrive, others won’t hear regions that still need files from your copy. To send the remaining files, share the project again or reopen it on the same server.
+
 Once you connect, the **Share** dialog says whether your Mac has a direct connection to the server. Moss tries to establish a direct connection automatically. If the networks do not allow it, all data goes through the public entry point. Large recordings can take longer to transfer.
 
 ## Good to know
