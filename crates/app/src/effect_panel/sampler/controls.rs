@@ -31,10 +31,11 @@ const WAYS: [LoopWay; 3] = [LoopWay::Off, LoopWay::Forward, LoopWay::Both];
 /// The place of Play to End in the menu After Release.
 const TO_END: f64 = 1.;
 
+const MOST_FADE: f64 = 60_000.;
 const FADE: Kind = Kind::Range {
     min: 0.,
     mid: 500.,
-    max: 60_000.,
+    max: MOST_FADE,
     unit: Unit::Milliseconds,
 };
 
@@ -89,15 +90,17 @@ pub(super) fn values(shown: &Shown, view: &ZoneView) -> BTreeMap<u16, f64> {
     let way = WAYS.iter().position(|way| *way == way_of(view));
     let set = cuts::set_of(shown, view);
     let others = [
-        (LOOP, way.expect("all ways") as f64),
-        (CROSSFADE, milliseconds(view.zone.crossfade)),
-        (AFTER, if stays(view) { 0. } else { TO_END }),
-        (REVERSE, f64::from(u8::from(view.zone.reverse))),
+        way.expect("all ways") as f64,
+        milliseconds(view.zone.crossfade),
+        if stays(view) { 0. } else { TO_END },
+        f64::from(u8::from(view.zone.reverse)),
     ];
-    let places = PLACES.into_iter().zip(places_of(&view.zone, &set));
-    let places = places.map(|(id, frame)| (id, frame as f64 / FRAMES));
-    let others = others.into_iter().chain(places);
-    others.chain(cuts::of_the_set(shown, view, &set)).collect()
+    let places = places_of(&view.zone, &set).map(|frame| frame as f64 / FRAMES);
+    let numbers = OF_THE_ZONE
+        .into_iter()
+        .zip(others.into_iter().chain(places));
+    let clamped = numbers.map(|(parameter, value)| (parameter.id, parameter.clamp(value)));
+    clamped.chain(cuts::of_the_set(shown, view, &set)).collect()
 }
 
 /// The frames of `PLACES`. Start and End are those of all slices together, and without a loop the
@@ -268,7 +271,7 @@ pub(super) fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let pulled = shown.values.get(&CROSSFADE).copied().unwrap_or_default();
     let heard = milliseconds(view.zone.crossfade);
     let fade = Note {
-        says: (pulled > heard).then(|| ms(heard)),
+        says: (pulled > heard || heard > MOST_FADE).then(|| ms(heard)),
         ..Note::default()
     };
     let part = shown.own::<live::Sounding>().zoom.of(view);

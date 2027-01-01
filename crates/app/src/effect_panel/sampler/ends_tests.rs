@@ -585,3 +585,35 @@ fn a_shifted_fade_counts_the_pull_from_its_grip(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn a_long_fade_leaves_start_free_to_move(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    let second = FRAMES as u64;
+    let fade = 90 * second;
+    stand.change(cx, |data| {
+        let mut view = example::long_take();
+        // The time scale needs the length of the file, and the picture can use these peaks.
+        view.peaks.clone_from(&data.zones[1].peaks);
+        view.zone.sustain = Some((180 * second, 540 * second));
+        view.zone.crossfade = fade;
+        data.zones[1] = view;
+    });
+    stand.told();
+    let from = grip(cx, START);
+    let to = pull(cx, from, (15., 0.));
+    let_go(cx, to);
+    let told = stand.told();
+    assert!(
+        matches!(told.last(), Some(PanelEvent::Zone(id, zone))
+            if id.raw() == ID && zone.start > 0 && zone.crossfade == fade),
+        "{told:?}"
+    );
+    let label = stand.read(cx, |panel, cx| {
+        let (_, live) = panel.family.as_ref().unwrap();
+        controls::notes(&live.read(cx).shown())[&CROSSFADE]
+            .says
+            .clone()
+    });
+    assert_eq!(label, Some(crate::widgets::parameters::ms(90_000.)));
+}
