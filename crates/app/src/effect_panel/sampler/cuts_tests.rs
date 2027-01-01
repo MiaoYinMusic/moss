@@ -247,7 +247,7 @@ fn each_way_cuts_the_sample(cx: &mut TestAppContext) {
             panic!("{values:?}: {told:?}");
         };
         assert_eq!(*id, slice(0));
-        let frames: Vec<u64> = frames.iter().copied().collect();
+        let frames: Vec<u64> = frames.to_vec();
         (frames, *first, *map)
     };
     let (hits, first, map) = cut(&[(CUT_BY, BY_HITS), (SENSITIVITY, 100.)], cx);
