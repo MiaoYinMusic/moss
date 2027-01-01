@@ -99,10 +99,7 @@ impl Family {
             Face::Midi(MidiEffect::Velocity) => Some(&velocity::VELOCITY),
             Face::Midi(MidiEffect::NoteRepeater) => Some(&note_repeater::REPEATER),
             Face::Midi(MidiEffect::Randomizer) => Some(&randomizer::RANDOMIZER),
-            #[cfg(feature = "drive")]
-            Face::Instrument(Instrument::Sampler) if sampler::is_asked_for() => {
-                Some(&sampler::SAMPLER)
-            }
+            Face::Instrument(Instrument::Sampler) => Some(&sampler::SAMPLER),
             _ => None,
         }
     }
@@ -146,6 +143,13 @@ impl Layout {
     pub(super) const LOW: Self = Self {
         preset_inset: 6.,
         ..Self::new(900., [248., 100., 60.], BrowserAt::Right).with_preset_width(306.)
+    };
+    /// As high as the two above, with one row of large cards below the stage.
+    pub(super) const LARGE_PLAIN: Self =
+        Self::new(900., [388., 220., 0.], BrowserAt::Right).with_preset_width(306.);
+    pub(super) const LOW_PLAIN: Self = Self {
+        preset_inset: 6.,
+        ..Self::new(900., [248., 168., 0.], BrowserAt::Right).with_preset_width(306.)
     };
 
     pub(super) const fn new(width: f32, rows: [f32; 3], browser: BrowserAt) -> Self {

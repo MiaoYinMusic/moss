@@ -14,7 +14,6 @@ pub(super) mod shapes;
 // Some helpers still belong to the examples.
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod look;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod notes;
 pub(super) mod over;
 pub(super) mod pages;
@@ -22,7 +21,6 @@ pub(super) mod reduction;
 pub(super) mod strikes;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tiles;
 
 /// Where something is in the window: x, y, width and height.

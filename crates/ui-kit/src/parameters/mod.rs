@@ -60,6 +60,7 @@ struct Drag {
     held: Vec<u16>,
     last: Pos,
     distance: Pos,
+    fine_with_shift: bool,
     ring_start: Option<Pos>,
     turns: Changes,
     song: Values,
@@ -278,8 +279,12 @@ impl Parameters {
         self.whole = true;
     }
 
+    fn is_whole(&self, id: u16) -> bool {
+        self.whole || self.note(id).is_some_and(|note| note.whole)
+    }
+
     fn rounded(&self, id: u16, value: f64) -> f64 {
-        if self.whole {
+        if self.is_whole(id) {
             let p = self.parameter(id);
             if matches!(p.kind, Kind::Range { .. }) {
                 return p.clamp(value.round());
@@ -320,6 +325,14 @@ impl Parameters {
         values.retain(|&(id, value)| !self.held(id) && self.value(id) != value);
         if !values.is_empty() {
             self.turn(values, true, cx);
+        }
+    }
+
+    /// Writes the value even if the control already shows it, so a curve can receive it.
+    pub fn write(&mut self, id: u16, value: f64, cx: &mut Context<Self>) {
+        if self.drag.is_none() && !self.held(id) {
+            let value = self.rounded(id, self.parameter(id).clamp(value));
+            self.turn(vec![(id, value)], true, cx);
         }
     }
 
@@ -377,7 +390,11 @@ impl Parameters {
         };
         let is_again = e.is_none();
         let e = e.unwrap_or(&again);
-        let scale = if e.modifiers.shift { 0.1 } else { 1. };
+        let scale = if d.fine_with_shift && e.modifiers.shift {
+            0.1
+        } else {
+            1.
+        };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
         d.distance += delta;
@@ -752,14 +769,18 @@ impl Parameters {
     }
 
     fn wheel(&mut self, id: u16, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if self.held(id) {
+        if crate::wheel_zooms(e.modifiers) {
             return;
         }
         let p = self.parameter(id);
         let dy = crate::vertical_wheel(e.delta.pixel_delta(px(12.)), e.modifiers)
             * self.direction(id) as f32;
-        if dy == px(0.) || p.kind == Kind::Switch {
+        // Sideways it is for what lies behind the knob.
+        if dy == px(0.) {
+            return;
+        }
+        cx.stop_propagation();
+        if self.drag.is_some() || self.held(id) || p.kind == Kind::Switch {
             return;
         }
         let value = self.value(id);
@@ -782,7 +803,7 @@ impl Parameters {
                 .unwrap_or_else(|| p.to_unit(value));
             let unit = (unit + f64::from(dy / travel)).clamp(0., 1.);
             self.turn_once(id, p.from_unit(unit), cx);
-            if self.whole {
+            if self.is_whole(id) {
                 self.wheel_units.insert(id, unit);
             }
         }
@@ -875,8 +896,6 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
-pub use envelope::EnvelopeKnobs;
-pub use moss_sound_kit::envelope_level;
 
 mod hands;
 

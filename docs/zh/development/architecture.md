@@ -164,6 +164,8 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 [Transposer](../../../crates/app/src/effect_panel/family/transposer.rs) 用共用的键盘画出从按下的键到发声的键的连线。[Velocity](../../../crates/app/src/effect_panel/family/velocity.rs) 用共用的键范围卡片，在曲线旁画出输入和输出的力度。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。拖动时就可以移动的刻度，例如 Delay 的左右两行，由 `Alive::waits` 说明。
 旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。`Alive::part_says` 在一块的图上写一个数值，别人正拿着里面的数值时，这一块会自动显示紫点。[Drums 的窗口](../../../crates/app/src/effect_panel/drums/mod.rs)是真正在用的一个，这些都用到了。
+
+[Sampler 的窗口](../../../crates/app/src/effect_panel/sampler/mod.rs)的“采样”“映射”和“调制”页共用同一尺寸。后两页在主显示区下各放一行卡片，切换页面时窗口大小不变。
 一帧之内画不完的图，用 `Alive::ahead` 交出一个 `Job`，结果送到 `Alive::arrive`。同一时间只跑一个，等着的只有最新的数值。预置或对象已经换了，结果就丢掉，所以在新结果到来之前一直画上一次的。
 `Panel::toggle_card` 在主显示区右半边上方打开一张可供选择的 `Card`，关闭之前按键都归它。它可以有一个放按钮的 `foot`。设备的某个选项用 `Alive::lists` 就会打开卡片，而不是列表。关闭时它的 `end` 会得知一次最后的选择是否保留，所以连续试听多项只算历史记录中的一步。按 Escape 会放弃这个选择，设备或歌曲消失时也一样。`Panel::with_menu` 给图里的一个对象加上菜单，用右键或 Control-Return 打开（在 Windows 和 Linux 上是菜单键或 Shift-F10），对象不在了菜单就关闭。
 打击垫（`parts::notes::pad`）和画出来的琴键（`Touch`）按敲击的位置决定力度。`Light` 是敲击后的亮光，0.28 秒熄灭。它没有定时器，亮度由消息里的时间算出。

@@ -39,6 +39,18 @@ fn loops(sound: Sound) -> (bool, Option<bool>) {
 }
 
 #[test]
+fn another_file_forgets_how_the_loop_of_the_old_one_was_played() {
+    let mut e = editor(0);
+    let (_, slot) = sampler(&mut e);
+    let old = old_zone(&mut e, slot, looped());
+    assert_eq!(e.project().sound(old).unwrap().release, None);
+    let other = Zone::new(hash(78), 24_000);
+    e.replace_sample(old, other, "Other.wav").unwrap();
+    let sound = e.project().sound(old).unwrap();
+    assert_eq!((sound.bounce, sound.release), (false, Some(true)));
+}
+
+#[test]
 fn only_a_new_zone_says_how_it_loops() {
     let mut band = Band::new(1);
     let e = &mut band.editors[0];

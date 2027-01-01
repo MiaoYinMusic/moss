@@ -403,7 +403,7 @@ impl Alive for Repeater {
         vec![("beats", beats_for(span, self.meter))]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         card_frames(layout).to_vec()
     }
 

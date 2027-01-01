@@ -26,7 +26,7 @@ pub(super) fn bands() -> BTreeMap<u16, f64> {
 pub(in crate::effect_panel) mod measure {
     use super::*;
     use crate::effect_panel::dynamics::bench::{Bench, RATE};
-    use family::cost::{Case, Heard, PACE};
+    use family::cost::{Case, Heard, PACE, Setup};
     use std::f64::consts::TAU;
 
     pub(in crate::effect_panel) fn case() -> Case {
@@ -37,8 +37,9 @@ pub(in crate::effect_panel) mod measure {
                 knobs: bands(),
                 ..Sound::default()
             },
-            pulled: (BANDS[4].gain, 2., 4.),
-            heard: |sound| Box::new(Playing(Bench::new(Effect::Eq, &sound.knobs))),
+            setup: Setup::Number((BANDS[4].gain, 2., 4.), |sound| {
+                Box::new(Playing(Bench::new(Effect::Eq, &sound.knobs)))
+            }),
         }
     }
 

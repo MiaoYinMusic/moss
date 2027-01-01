@@ -12,7 +12,7 @@ use family::homes;
 use family::live::News;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{FileHash, SlotId, Zone};
-use moss_project_session::sampler::View;
+use moss_project_session::sampler::{Swing, View};
 use moss_project_session::wave_synth::{Passing, Stage};
 use moss_project_session::{FileState, SAMPLE_RATE as FRAMES};
 use std::rc::Rc;
@@ -21,7 +21,7 @@ use std::rc::Rc;
 const SLICES: usize = 2;
 const LINES: usize = 4;
 
-fn hear(stand: &Stand, view: View, cx: &mut VisualTestContext) {
+pub(super) fn hear(stand: &Stand, view: View, cx: &mut VisualTestContext) {
     let heard = stand.read(cx, |panel, cx| panel.parameters.read(cx).values().clone());
     let news = News {
         ask: &Plays(view),
@@ -78,7 +78,10 @@ fn a_note_moves_its_line_and_then_rests(cx: &mut TestAppContext) {
     for _ in 0..10 {
         let mut silent = View::SILENT;
         // They go on without a note.
-        silent.lfos = [0.3, -0.2];
+        silent.lfos = [0.3, -0.2].map(|level| Swing {
+            level,
+            ..Swing::SILENT
+        });
         hear(&stand, silent, cx);
     }
     assert_eq!((count(&stand, cx), drawn.get()), (rests, 0));
@@ -267,10 +270,6 @@ fn what_one_drags_over_the_window_says_what_becomes_of_it(cx: &mut TestAppContex
     let stage = place(cx, "landing").unwrap();
     assert_eq!((stage.size.width, stage.size.height), (px(874.), px(386.)));
     assert!(homes::said(cx).contains("Add “Oak Snare 1” as a new sample"));
-    assert!(
-        place(cx, "sample-preview").is_none(),
-        "the one of the old window"
-    );
     drag(&stand, Some(("Notes.txt", true)), cx);
     assert!(homes::said(cx).contains("Cannot import Notes.txt"));
     drag(&stand, None, cx);

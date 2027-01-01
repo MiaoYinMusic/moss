@@ -376,7 +376,7 @@ impl Alive for Randomizer {
         vec![(TIME_SCALE, time), (VELOCITY_SCALE, velocity)]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         card_frames(layout).into()
     }
 

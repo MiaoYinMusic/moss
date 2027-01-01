@@ -356,6 +356,8 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. |
 | Sampler | Drag a file or audio region | Not on Windows and Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
+| Sampler, Mapping | Click a zone, then ← / → or ⌫ | Click a zone, then Left / Right or Del | Choose the previous or next zone, or remove the selected zone |
+| Sampler, Sample | Click the waveform, then Z | Same | Switch between the whole sample and a closer view |
 | Drums | Click a pad / ⌥-click / ⌥-drag / right-click | Click a pad / Alt-click / Alt-drag / right-click | Choose and hear it, louder near its top / only choose it / copy it to another pad / copy, paste or reset it |
 | Drums, when Tab has reached the pads | Arrow keys / Return / ⌘C and ⌘V | Arrow keys / Enter / Ctrl+C and Ctrl+V | Choose a pad / strike it / copy and paste it |
 | Arpeggiator, in the pattern | Drag / ⇧-drag / ⌥-drag / right-click the sign of a step | Drag / Shift-drag / Alt-drag / right-click the sign of a step | Draw the steps of this lane / give all of them the first value / set them back / choose what the step plays |
@@ -380,7 +382,7 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 
 ## Import, export and bounce
 
-Drag an audio or MIDI file over Tracks to see where each region will land and how long it is. Drag audio over a track header to see where Moss will create or fill a Sampler, or over the open Sampler to preview the waveform and duration before dropping.
+Drag an audio or MIDI file over Tracks to see where each region will land and how long it is. Drag audio over a track header to see where Moss will create or fill a Sampler, or over the open Sampler to see the file name and what dropping it will do.
 
 | Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |

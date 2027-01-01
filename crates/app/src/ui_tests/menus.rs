@@ -1,13 +1,15 @@
 //! An open menu takes the keys. No command reaches the song behind it.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 
 use moss_effects::EqBand;
 use moss_project_model::{
-    FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, SlotId, TimeSignature, UndoScope,
+    FileHash, FlexMode, MidiEffect, OverlappingAudio, OverlappingMidi, SlotId, TimeSignature,
+    UndoScope, Zone,
 };
 use moss_project_session::instrument_presets::load;
-use moss_project_session::{Effect, FactoryDevice, Instrument, built_in_parameters};
+use moss_project_session::{Effect, FactoryDevice, FileState, Instrument, built_in_parameters};
 
 use super::*;
 use crate::commands::{
@@ -312,6 +314,169 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_randomizer(cx: &mut TestAppContext
     undo_gives_up_each_grip(Face::Midi(MidiEffect::Randomizer), &knobs, &grips, cx);
 }
 
+/// Gives the real song zones and supplies the panel with their waveform in memory.
+fn undo_gives_up_a_sampler_pull(
+    cx: &mut TestAppContext,
+    grip: &'static str,
+    page: Option<&'static str>,
+    slicing: bool,
+    option: bool,
+) {
+    let mut r = file_drag::project(cx);
+    let slot = file_drag::open_panel(&mut r, Instrument::Sampler);
+    let track = r.project(|p| p.slot(slot).unwrap().track);
+    let original = r.project(|p| p.track(track).unwrap().name.clone());
+    let file = FileHash([7; 32]);
+    let mut zone = Zone::new(file, 56_000);
+    zone.start = 8_000;
+    zone.keys = (55, 65);
+    zone.velocities = (24, 107);
+    if !slicing {
+        zone.sustain = Some((20_000, 44_000));
+    }
+    r.edit(|e| {
+        e.add_zone(slot, zone).unwrap();
+        if slicing {
+            let second = Zone {
+                start: zone.end,
+                end: 104_000,
+                root: 61,
+                keys: (61, 61),
+                ..zone
+            };
+            e.add_zone(slot, second).unwrap();
+            e.turn_knobs(slot, &[(2040, Some(2.))]).unwrap();
+        }
+        e.rename_track(track, "Lead").unwrap();
+    });
+    let mut data = r.cx.read(|cx| {
+        let session = r.document.read(cx).session();
+        crate::presenters::effects::panel(session, slot).unwrap()
+    });
+    let samples: Arc<[f32]> = vec![0.125; 2 * 128_000].into();
+    for view in &mut data.zones {
+        view.samples = Some(samples.clone());
+        view.state = FileState::Ready;
+    }
+    let panels = r.shell(|shell| shell.effects.panels.clone());
+    panels.update(r.cx, |panels, cx| panels.open(data, cx));
+    r.frames();
+    if let Some(page) = page {
+        r.click_and_draw(page);
+    }
+    if grip == "grip-60117" {
+        let wave = r.cx.debug_bounds("wave").unwrap();
+        r.click(point(
+            wave.left() + wave.size.width * 0.65,
+            wave.bottom() - px(40.),
+        ));
+        r.frames();
+    }
+
+    let mapping = page == Some("Page-1");
+    let matrix = page == Some("Page-2");
+    let zone_selector: &'static str = format!(
+        "mapping-zone-{}",
+        r.project(|p| p.zones(slot).next().unwrap().0.raw())
+    )
+    .leak();
+    let grip = if grip == "zone" { zone_selector } else { grip };
+    let from = r.center(grip);
+    let picture = |r: &mut Rig| {
+        let geometry = if mapping { zone_selector } else { grip };
+        let bounds = r.cx.debug_bounds(geometry).unwrap();
+        let other_end = option.then(|| r.cx.debug_bounds("grip-60106").unwrap());
+        let route = matrix.then(|| {
+            let tree = super::wave_synth::said(r);
+            let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+            let label = t!(
+                "{source} to {target}",
+                source = t!("LFO 1"),
+                target = t!("Pitch")
+            );
+            let nodes = tree["nodes"].as_object().unwrap();
+            let node = nodes
+                .values()
+                .find(|node| node["aria"]["label"].as_str() == Some(label.as_str()));
+            node.expect("the route in the matrix")["aria"]["value"].clone()
+        });
+        (bounds, other_end, route)
+    };
+    let before = picture(&mut r);
+    let song = r.project(Project::clone);
+    let history = |r: &Rig| {
+        r.cx.read(|cx| r.document.read(cx).session().history().len())
+    };
+    let steps = history(&r);
+
+    let to = from + point(px(28.), px(0.));
+    let modifiers = if option {
+        Modifiers::alt()
+    } else {
+        Modifiers::none()
+    };
+    r.cx.simulate_mouse_down(from, MouseButton::Left, modifiers);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, modifiers);
+    r.frames();
+    let pulled = picture(&mut r);
+    assert_ne!(pulled, before, "{grip} moved nothing");
+    if option {
+        assert_ne!(pulled.0, before.0, "Start");
+        assert_ne!(pulled.1, before.1, "End");
+    }
+    assert!(r.project(|p| *p == song));
+    r.press("cmd-z", false);
+    r.frames();
+    assert_eq!(picture(&mut r), before);
+    assert!(r.project(|p| *p == song));
+
+    r.cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+    r.frames();
+    assert_eq!(picture(&mut r), before);
+    assert!(r.project(|p| *p == song));
+    assert_eq!(history(&r), steps);
+    r.press("cmd-z", false);
+    assert_eq!(
+        r.project(|p| p.track(track).unwrap().name.clone()),
+        original
+    );
+}
+
+#[gpui::test]
+fn undo_gives_up_a_sampler_start_grip(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "grip-60105", None, false, false);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_sampler_loop_end(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "grip-60108", None, false, false);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_sampler_slice_border(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "grip-60117", None, true, false);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_shift_of_the_whole_slice_set(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "grip-60105", None, true, true);
+}
+
+#[gpui::test]
+fn undo_gives_up_the_body_of_a_sampler_zone(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "zone", Some("Page-1"), false, false);
+}
+
+#[gpui::test]
+fn undo_gives_up_the_side_of_a_sampler_zone(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "mapping-grip-60120", Some("Page-1"), false, false);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_sampler_matrix_amount(cx: &mut TestAppContext) {
+    undo_gives_up_a_sampler_pull(cx, "route-7000", Some("Page-2"), false, false);
+}
+
 #[gpui::test]
 fn undo_gives_up_an_arpeggiator_stroke_and_keeps_the_older_edit(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
@@ -550,15 +715,18 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
 
 #[gpui::test]
 fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
-    let mut r = file_drag::project(cx);
-    file_drag::open_panel(&mut r, Instrument::Sampler);
+    let mut r = Rig::new(cx);
+    let (track, _) = r.clip(MIDI);
+    r.open_midi_effect(track, MidiEffect::NoteRepeater);
+    let good_for = Face::Midi(MidiEffect::NoteRepeater).presets()[0].good_for();
+    assert!(!good_for.is_empty());
     r.click_and_draw("instrument-presets");
     let row = r.center("preset-0");
     r.cx.simulate_mouse_move(row, None, Modifiers::default());
     r.cx.executor().advance_clock(Duration::from_secs(1));
     r.frames();
     assert!(r.is_shown("preset-list"));
-    assert!(!r.is_shown("Any sample on the keys"));
+    assert!(!r.is_shown(good_for));
 }
 
 #[gpui::test]

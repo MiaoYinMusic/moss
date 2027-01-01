@@ -2,7 +2,7 @@
 
 use super::bench::{Bench, held};
 use super::*;
-use family::cost::{Case, Heard, PACE};
+use family::cost::{Case, Heard, PACE, Setup};
 use live::News;
 
 pub(in crate::effect_panel::family) fn arpeggiator() -> Case {
@@ -10,8 +10,9 @@ pub(in crate::effect_panel::family) fn arpeggiator() -> Case {
         face: Face::Midi(MidiEffect::Arpeggiator),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (arpeggiator::SWING, 60., 10.),
-        heard: |_| Box::new(song(MidiEffect::Arpeggiator, &[57, 60, 64])),
+        setup: Setup::Number((arpeggiator::SWING, 60., 10.), |_| {
+            Box::new(song(MidiEffect::Arpeggiator, &[57, 60, 64]))
+        }),
     }
 }
 
@@ -20,8 +21,9 @@ pub(in crate::effect_panel::family) fn chord() -> Case {
         face: Face::Midi(MidiEffect::Chord),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (chord::STRUM, 480., 400.),
-        heard: |_| Box::new(song(MidiEffect::Chord, &[60])),
+        setup: Setup::Number((chord::STRUM, 480., 400.), |_| {
+            Box::new(song(MidiEffect::Chord, &[60]))
+        }),
     }
 }
 
@@ -30,8 +32,9 @@ pub(in crate::effect_panel::family) fn transposer() -> Case {
         face: Face::Midi(MidiEffect::Transposer),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (transposer::BY, 0., 12.),
-        heard: |_| Box::new(song(MidiEffect::Transposer, &[57, 60, 64])),
+        setup: Setup::Number((transposer::BY, 0., 12.), |_| {
+            Box::new(song(MidiEffect::Transposer, &[57, 60, 64]))
+        }),
     }
 }
 
@@ -40,8 +43,9 @@ pub(in crate::effect_panel::family) fn velocity() -> Case {
         face: Face::Midi(MidiEffect::Velocity),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (velocity::CURVE, 0., 60.),
-        heard: |_| Box::new(song(MidiEffect::Velocity, &[57, 60, 64])),
+        setup: Setup::Number((velocity::CURVE, 0., 60.), |_| {
+            Box::new(song(MidiEffect::Velocity, &[57, 60, 64]))
+        }),
     }
 }
 
@@ -51,8 +55,9 @@ pub(in crate::effect_panel::family) fn note_repeater() -> Case {
         face: Face::Midi(MidiEffect::NoteRepeater),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (VELOCITY_RATIO, 80., 20.),
-        heard: |_| Box::new(song(MidiEffect::NoteRepeater, &[60])),
+        setup: Setup::Number((VELOCITY_RATIO, 80., 20.), |_| {
+            Box::new(song(MidiEffect::NoteRepeater, &[60]))
+        }),
     }
 }
 
@@ -61,8 +66,9 @@ pub(in crate::effect_panel::family) fn randomizer() -> Case {
         face: Face::Midi(MidiEffect::Randomizer),
         open: Open::default(),
         sound: Sound::default(),
-        pulled: (randomizer::TIMING, 30., 30.),
-        heard: |_| Box::new(song(MidiEffect::Randomizer, &[57, 60, 64])),
+        setup: Setup::Number((randomizer::TIMING, 30., 30.), |_| {
+            Box::new(song(MidiEffect::Randomizer, &[57, 60, 64]))
+        }),
     }
 }
 

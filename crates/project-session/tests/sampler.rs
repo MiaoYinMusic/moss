@@ -132,6 +132,69 @@ fn samples_are_mapped_by_their_pitch() {
 }
 
 #[test]
+fn mapping_by_pitch_skips_a_damaged_sample() {
+    let mut rig = Rig::new("Anna");
+    let paths = [("C.wav", 48.), ("Damaged.wav", 51.), ("G.wav", 55.)]
+        .map(|(name, key)| tone(&rig, name, key, 1.));
+    load(&mut rig, SampleTarget::New, &paths);
+    let (track, slot) = sampler(&rig).unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    let [low, damaged, high] = [0, 1, 2].map(|i| zones(&rig, slot)[i].1.file);
+    // One more sample is fine, but not the other recording of it, which would get out of tune.
+    let odd = zones(&rig, slot)[1].1;
+    let pair = rig
+        .edit(|e| {
+            let good = Zone {
+                file: low,
+                root: 90,
+                keys: (90, 90),
+                ..odd
+            };
+            let id = e.add_named_zone(slot, good, "Pair")?;
+            e.add_round_robin(id, odd, "Damaged, too")?;
+            Ok(id)
+        })
+        .unwrap();
+    let before = zones(&rig, slot);
+    rig.close();
+    let stored = rig.song().join("files").join(format!("{damaged}.wav"));
+    std::fs::write(stored, b"RIFF").unwrap();
+    rig.open();
+    rig.until("the files have been checked", |s| {
+        s.file_state(damaged) == FileState::Damaged
+            && [low, high]
+                .into_iter()
+                .all(|file| s.file_state(file) == FileState::Ready)
+    });
+    search(&mut rig, |rig| rig.map_by_pitch(slot, None)).unwrap();
+    let after = zones(&rig, slot);
+    assert_eq!((after[0].1.root, after[0].1.keys), (48, (0, 51)));
+    assert_eq!(after[1], before[1]);
+    assert_eq!(after[3], before[3]);
+    assert_eq!(after[3].0, pair);
+    assert_eq!((after[2].1.root, after[2].1.keys), (55, (52, 127)));
+}
+
+#[test]
+fn mapping_by_pitch_names_the_sample_still_loading() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 1.);
+    load(&mut rig, SampleTarget::New, &[path]);
+    let (track, slot) = sampler(&rig).unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    let before = zones(&rig, slot);
+    let file = before[0].1.file;
+    let name = rig.editor().zone_name(before[0].0).unwrap().to_owned();
+    rig.open();
+    rig.play_file(file, 0).unwrap();
+    rig.tick();
+    assert!(matches!(rig.file_state(file), FileState::Loading(_)));
+    let why = search(&mut rig, |rig| rig.map_by_pitch(slot, None)).unwrap_err();
+    assert_eq!(why, format!("Wait until “{name}” has loaded."));
+    assert_eq!(zones(&rig, slot), before);
+}
+
+#[test]
 fn a_loop_is_found_and_set_in_one_step() {
     let mut rig = Rig::new("Anna");
     let path = tone(&rig, "Pad.wav", 57., 3.);
@@ -325,10 +388,15 @@ fn files_take_turns_or_replace_a_sample_in_one_step() {
     let set = Zone {
         keys: (50, 70),
         gain_db: -3.,
+        pan: 0.25,
+        reverse: true,
         sustain: Some((1_000, 20_000)),
         ..zones(&rig, slot)[0].1
     };
     rig.change_zone(first, set).unwrap();
+    rig.set_loop(first, LoopWay::Both, Some(false)).unwrap();
+    let before = rig.project().sound(first).unwrap();
+    assert_eq!((before.bounce, before.release), (true, Some(false)));
 
     let files = FileImport::start_samples(&rig, paths[1..].to_vec());
     finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap();
@@ -360,8 +428,9 @@ fn files_take_turns_or_replace_a_sample_in_one_step() {
         ..set
     };
     assert_eq!(now.zone, wanted);
+    assert_eq!((now.bounce, now.release), (false, Some(true)));
     rig.undo(UndoScope::Edits).unwrap();
-    assert_eq!(names(&rig)[0].1.zone, set);
+    assert_eq!(names(&rig)[0], all[0]);
 
     // Somebody has removed it meanwhile.
     let files = FileImport::start_samples(&rig, paths[1..].to_vec());

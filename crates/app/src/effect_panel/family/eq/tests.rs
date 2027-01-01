@@ -431,6 +431,29 @@ fn a_curve_says_whether_auto_gain_works_and_a_band_moves(cx: &mut TestAppContext
     }
 }
 
+/// The band has no Range, so nothing else in the window follows that curve.
+#[gpui::test]
+fn the_solo_button_follows_a_curve_that_makes_it_useless(cx: &mut TestAppContext) {
+    for (id, value) in [(BAND.on, 0.), (BAND.kind, f64::from(EqType::Tilt as u8))] {
+        let (panels, panel, cx) = open(cx);
+        let hear = |heard: BTreeMap<u16, f64>, cx: &mut VisualTestContext| {
+            panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+            cx.run_until_parked();
+        };
+        hear(BTreeMap::new(), cx);
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counts = count.clone();
+        let _watch =
+            cx.update(|_, cx| cx.observe(&panel, move |_, _| counts.set(counts.get() + 1)));
+        hear(BTreeMap::from([(id, value)]), cx);
+        assert!(cx.read(|cx| live::solo_refusal(panel.read(cx), cx).is_some()));
+        assert_eq!(count.get(), 1, "{id}: {value}");
+        // And it does not go on being drawn.
+        hear(BTreeMap::from([(id, value)]), cx);
+        assert_eq!(count.get(), 1, "{id}: {value}");
+    }
+}
+
 #[gpui::test]
 fn one_sees_whose_hand_is_on_a_number(cx: &mut TestAppContext) {
     let (panels, _, cx) = open(cx);

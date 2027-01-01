@@ -225,7 +225,10 @@ mod tests {
             };
             let wait = "Wait until the samples have loaded.";
             assert_eq!(order(&mut rig, PanelEvent::FindLoop(id)), wait);
-            assert_eq!(order(&mut rig, PanelEvent::MapByPitch(slot.raw())), wait);
+            assert_eq!(
+                order(&mut rig, PanelEvent::MapByPitch(slot.raw())),
+                "No sample could be read. Check “Sample” and try again."
+            );
             rig.remove_zone(id).unwrap();
             for event in [
                 PanelEvent::FindLoop(id),

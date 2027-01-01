@@ -21,7 +21,10 @@ pub(super) struct Sounding {
     /// edge, because the keys would go with it.
     pub stays: Cell<Option<u16>>,
     pub cutting: Cutting,
-    heard: Heard,
+    /// The route that Tab returns to on the Modulation page.
+    pub route: Cell<Option<u16>>,
+    pub mapping: mapping::State,
+    pub heard: Heard,
     outlines: Outlines,
 }
 
@@ -32,6 +35,8 @@ impl Default for Sounding {
             end: Cell::new(START),
             stays: Cell::default(),
             cutting: Cutting::default(),
+            route: Cell::default(),
+            mapping: mapping::State::default(),
             heard: Heard::default(),
             outlines: Outlines::default(),
         }
@@ -79,10 +84,25 @@ impl Alive for Sounding {
     }
 
     fn hear(&mut self, news: &News, open: Open) -> Wants {
-        Wants::pictures(self.heard.hear(news, open))
+        Wants::pictures(self.heard.hear(news, open, &self.mapping))
+    }
+
+    fn grounds(&self, shown: &Shown, layout: Layout) -> Vec<Frame> {
+        match shown.open.page {
+            SAMPLE => Vec::new(),
+            // Before the first sample there is one wide card with a button.
+            MAPPING if shown.data.zones.is_empty() => vec![layout.knobs()],
+            MAPPING => mapping::frames(layout).into(),
+            _ => modulation::frames(layout).into(),
+        }
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        match shown.open.page {
+            SAMPLE => {}
+            MAPPING => return mapping::pictures(shown, &self.heard.0, layout),
+            _ => return modulation::pictures(shown, &self.heard.0, &self.heard.1, layout),
+        }
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
@@ -91,6 +111,9 @@ impl Alive for Sounding {
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
+        if shown.open.page == MAPPING {
+            return mapping::words(shown, &self.heard.0, layout);
+        }
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
@@ -99,6 +122,14 @@ impl Alive for Sounding {
         let mut words = scene.words();
         words.extend(names.into_iter().flatten());
         words
+    }
+
+    fn arcs(&self, shown: &Shown) -> Vec<family::live::RingArc> {
+        if shown.open.page == SAMPLE {
+            matrix::arcs(shown)
+        } else {
+            Vec::new()
+        }
     }
 
     /// The other pages have cards of their own.

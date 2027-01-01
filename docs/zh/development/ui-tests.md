@@ -119,7 +119,6 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
-- `new-sampler` 让这个 Moss 从此用新窗口打开 Sampler。用户看到的仍是旧窗口，因为“映射”和“调制”两页还没有做好。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
 - `key cmd-t`、`keydown a`、`keyup a` 使用 GPUI 键名。脚本里写的总是 Mac 的键和修饰键，鼠标操作也一样。在 Windows 和 Linux 上，Moss 会换成那里对应的键。先点文本框，`type 一段文字` 通过输入法接口一次插入。只有隐藏运行时才能用 `paste-file 文件` 粘贴文件内容，脚本和回复里都不会出现这些内容。
 - `drag-file 700,200 loop.wav` 把文件拖到某个位置上方停住，和从访达拖过来一样。`drop-file` 在那里松手，`exit-file` 把它拖出窗口。
@@ -135,7 +134,8 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
 - 用 `--show effect-repeater` 或 `--show effect-randomizer` 查看这两个 MIDI 效果窗口。加上 `-playing`、`-pulled` 或 `-presets` 可查看对应状态。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`transposer`、`velocity`、`note-repeater`、`randomizer`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`--show sampler` 测量 Sampler 的新窗口：4 秒和 10 分钟的文件、16 个切片、128 个采样，分别在静止时、八个音发声时、拖动循环结束点或切片分界线时，以及波形在手下移动时。`behind` 是在窗口后面计算轮廓的时间。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`transposer`、`velocity`、`note-repeater`、`randomizer`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`behind` 是在窗口后面计算轮廓的时间。
+- `--show sampler`、`sampler-slices`、`sampler-many`、`sampler-long`、`sampler-close` 和 `sampler-closest` 测量一个采样器窗口，分别在静止时、八个音符发声时，以及拖动“循环结束”（切片模式下为切片分界线）时。六种情况依次为 4 秒、16 个切片、128 个区域、10 分钟，以及这段 10 分钟音频中的 15 秒和 20 毫秒。`sampler-moves` 在这六种情况下平移波形，整段音频都显示时会先放大。`sampler-mapping` 显示映射在琴键上的 128 个区域，每幅画面点亮其中十六个；`sampler-modulation` 显示两个 LFO 运行时的调制路由。这两项分别测量一个和十个窗口在静止时和音符发声时的开销。
 
 ## 两个人
 
@@ -181,9 +181,9 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开面板，`#instrument-presets` 弹出预置。带主显示区的窗口里用 `#preset-name`，六种 MIDI 效果都是如此。`#preset-0` 是第一项。放不下时 `#preset-list` 可以滚动，例如 Sampler 的预置。
+- `#instrument-slot` 打开乐器窗口。Wave Synth 和带大图的窗口（如 Drums、Sampler 和所有效果器，包括 MIDI 效果）用 `#preset-name` 打开预置浏览器。Synth 的窗口用 `#instrument-presets` 打开预置列表。`#preset-0` 是第一项。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
-- `#zone-0` 选第一个区域，`#sample-0` 到 `#sample-4` 依次为开头、结尾、循环开头、循环结尾和交叉渐变长度。后三项要先点 `#sampler-Loop`。上下拖 `#zone-field-0` 到 `#zone-field-8` 调整区域下方从左到右的各项。
+- Sampler 的 `#Page-0` 到 `#Page-2` 打开“采样”“映射”和“调制”页。在“采样”页，`#tab-2040-0` 到 `#tab-2040-2` 选择播放方式，`#tab-60101-1` 打开正向循环。`#grip-60105` 到 `#grip-60108` 依次为开始、结束、循环开始和循环结束。`#grip-60102` 是交叉渐变，渐变有长度后才出现。在此之前请在 `#knob-60102` 中输入。在“映射”页，`#mapping-zone-ID` 按 ID 选择区域，`#mapping-map` 打开“映射”菜单，`#add-turns` 为轮换采样添加录音。`#mapping-turn-ID` 打开其中一个录音，`#mapping-remove-ID` 移除它。
 
 ```sh
 scripts/ui-tests/run-two-windows.sh target/midifx scripts/ui-tests/midifx.py
@@ -287,7 +287,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `chain` | 导入合成底鼓和贝斯，在 Compressor 和 Gate 的窗口里接上底鼓，确认 Gate 有“阈值”手柄，比较“没有输出”、侧链压缩、独奏和 Gate 的并轨 | menu.png、compressor.png、solo.png、gate.png |
 | `chords` | 共同写和弦，移动段落后核对位置 | chords.png |
 | `delay` | 按音符拖动“时间”，拖动“反馈”，放弃一次拖动，再看“来回”的两行出现和消失。播放时墙会亮起来，“冻结”保持循环。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | time.png、pull.png、ping-1.png 到 ping-4.png、playing-1.png、held.png、low.png |
-| `dynamics` | 给正在播放的轨道加上 Limiter、Gate 和 Gain，拖动它们的手柄，放弃一次拖动，用提示结束“差值”，再把 Gain 的扇形一次拖到合上又拉开。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | limiter-playing.png、limiter-pull.png、limiter-delta.png、gate-playing.png、gain-playing.png、gain-pull.png、low.png |
+| `dynamics` | 给一条轨道加上 Limiter、Gate、Compressor 和 Gain。播放时拖动手柄（Compressor 除外），放弃一次拖动，用提示结束“差值”，再把 Gain 的扇形一次拖到合上又拉开。歌曲停着时，弹一个和弦，依次经过这四个效果器。最后是矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | limiter-playing.png、limiter-pull.png、limiter-delta.png、limiter-live.png、gate-playing.png、gate-live.png、compressor-live.png、gain-playing.png、gain-pull.png、gain-live.png、low.png |
 | `drag-preview` | 拖进来的文件在松手之前只改变预览，按住 ⌃⇧ 时也一样 | anna/preview.png、exited.png、dropped.png |
 | `drums` | 用鼠标敲鼓垫，拖衰减和一个层次，中途按 Esc，从鼓垫的菜单选声音再撤销，拷贝鼓垫，然后是“混音”、现场演奏和矮窗口。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 跑 | loud.png、soft.png、pull.png、shape.png、menu.png、sounds.png、mix.png、playing.png、low.png |
 | `eq` | 拖动频段 5 的点，再拖一次然后放弃，接着拖 Q 和“范围”。播放时频段跟着声音动，“独奏”只放这一段，“根据声音设定”找到它的阈值。最后按 Delete 关掉频段。也可以用 `MOSS_DRIVE_LANGUAGE=zh-Hans` 运行 | before.png、after.png、pulling.png、q.png、playing.png、solo.png、listening.png、threshold.png、off.png |
@@ -299,7 +299,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `freeze` | 从菜单冻结轨道，拖动被拒绝，在提示里解冻，移动片段，撤销后重新冻结 | frozen.png、menu.png、refused.png、plug-in.png、moved.png、changed.png、again.png |
 | `gain` | 拖片段的增益线：两个片段一起、微调、按 Esc、超过满刻度、循环里，以及矮的和高的轨道 | hover.png、holding.png、together.png、fine.png、pointer.png、loud.png、loop.png、low.png、tall.png |
 | `groups` | 甲连选、建组、改名，在乙拖推子时加成员。核对片段联选和 ⇧G，再逐采样比较合成测试音 | settings.png、membership.png、drag.png、suspended.png |
-| `instruments` | 甲导入 MIDI，打开三件乐器，拖长小军鼓的衰减、换它的声音，拖片段到轨道头。乙用中文界面看 Drums、改滤音器、加音符。shared.wav 非静音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Drums-sounds.png、ben/Drums.png、anna/Sampler.png、ben/notes.png |
+| `instruments` | 甲导入 MIDI，打开三件乐器，拖长小军鼓的衰减、换它的声音、拖片段到轨道头，并在 Sampler 中拖动循环。两人都打开 Sampler 的三页。乙在中文界面改滤音器、加音符。两份 shared.wav 有声音且逐采样相等 | anna/Synth.png、anna/Drums.png、anna/Drums-sounds.png、ben/Drums.png、两人的 Sampler-Sample.png、Sampler-Mapping.png 和 Sampler-Modulation.png、ben/notes.png |
 | `interface-size` | 开着一首歌，在设置里把界面改成 150%。在变大的窗口里打字、点击，再改回 100% | choices.png、settings.png、larger.png |
 | `join` | 录几遍，拼合成，展平后接合，再用展平并合并。每次都得到一个用新文件的片段 Vocals，撤销后各段恢复。项目音频里新文件显示为已使用，原来的录音归入“未使用”，撤销后两者互换。最后循环这个片段，再从右键菜单把每一遍接成一个 | menu.png、flat.png、joined.png、merged.png、files.png、unused.png、files-small.png、undone.png、looped.png、loops-joined.png |
 | `language-setting` | 甲在设置里选中文，重新打开，再用同样的办法换回英文。选好以后那一行提示下次启动时生效，由 Moss 写出的共享项目始终不变 | anna/chosen.png、chinese.png、song-chinese.png、chosen-back.png、ben/row.png |
@@ -321,7 +321,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `project-menu` | 在启动窗口右键点项目和它的画面，移到废纸篓前先问，移走一个，再把一个共享过的从列表中移除 | menu.png、picture.png、forgotten.png |
 | `regions` | 交叉渐变、曲线、倒转、伸展和正常化 | cross.png、curve.png、reverse.png、stretch.png、normalize.png |
 | `release-notes` | 新版本的更新说明。窗口小的时候，右边的滑块表示下面还有内容，拖它能看到最后几条 | offer.png、small.png、end.png |
-| `sampler` | Sampler 的新窗口，只有 `new-sampler` 能打开它。甲把采样拖进去，键入循环的两端，按住一个音时拖动循环结束点。故事在输出端读电平：听到的就是手里的循环，松手前乙什么也收不到。然后甲试遍循环的几种方式，让 Moss 查找一个循环，再按瞬态切片，拖动一条分界线，用 MIDI 键盘和电脑键盘各弹一个键把它给一个切片。乙的文件夹里有 1-received.png、4-ben.png 和 7-ben.png | 1-drop.png、3-in-the-hand.png、4-let-go.png、5-way-0.png、5-way-1.png、5-way-2.png、5-found.png、6-slices.png、7-learns.png、8-low.png、8-off.png、9-again.png |
+| `sampler` | Sampler 的窗口。甲把采样拖进去，键入循环的两端，按住一个音时拖动循环结束点。故事在输出端读电平：听到的就是手里的循环，松手前乙什么也收不到。然后甲试遍循环的几种方式，让 Moss 查找一个循环，再按瞬态切片，拖动一条分界线，用 MIDI 键盘和电脑键盘各弹一个键把它给一个切片。在“映射”页拖动一个区域，键入它的增益和根音，移除它再撤销，然后把全部采样从 C1 起映射。甲再添加一个轮换采样；甲拖动这个区域时，乙把它移除。在“调制”页，甲让 LFO 1 调制截频。乙的文件夹里有 1-received.png、4-ben.png、7-ben.png 和 10-ben.png | 1-drop.png、3-in-the-hand.png、4-let-go.png、5-way-0.png、5-way-1.png、5-way-2.png、5-found.png、6-slices.png、7-learns.png、8-low.png、8-off.png、9-again.png、10-before.png、10-in-the-hand.png、10-pulled.png、10-from-c1.png、11-round-robin.png、11-gone.png、12-modulation.png、12-arc.png |
 | `server` | 本机服务器验证密钥、加入、通话、静音、重连和迁移 | settings-sharing.png、join.png、call.png、silenced.png、rejoin.png、moved.png |
 | `song` | 只有甲有乐器，导入 MIDI，检查弯音、踏板和同时录乐器与人声 | imported.png、bend.png、playing.png、watching.png |
 | `stack-dialog` | “创建 Track Stack”的两张卡片，名字里的字母，名字和颜色一步撤销，音乐键入打开时选十一条轨道，以及选择里有 Stereo Out | summing.png、folder.png、named.png、created.png、many.png、refused.png |

@@ -27,6 +27,14 @@ pub trait Handle: 'static {
     fn is_knob(&self) -> bool {
         false
     }
+    /// Whether its owner reads the keys at this stop, such as arrows that go to the next place.
+    fn reads_keys(&self) -> bool {
+        false
+    }
+    /// A press takes the keys from the tracks, because Delete means a thing in this picture then.
+    fn brings_keys(&self) -> bool {
+        false
+    }
     /// Whether a press is for this handle. It leaves the others to its owner.
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
@@ -36,6 +44,10 @@ pub trait Handle: 'static {
         None
     }
     fn drag(&self) -> Box<Movement>;
+    /// A direct drag uses pointer distance and leaves modifiers at the press to its owner.
+    fn direct_drag(&self) -> bool {
+        false
+    }
     /// What the hand does instead if it has pressed with Option. Without that such a press sets the
     /// numbers back.
     fn other_drag(&self) -> Option<Box<Movement>> {
@@ -72,12 +84,13 @@ impl Parameters {
         }
         let id = target.id();
         let p = self.parameter(id);
+        let brings = matches!(&target, Target::Handle(h) if h.brings_keys());
         if let Target::Handle(h) = &target
             && let Some(key) = h.focus_stop()
         {
-            self.focus_named(key, w, cx);
+            self.focus_named(key, brings, w, cx);
         } else {
-            self.focus_knob(id, w, cx);
+            self.focus_knob(id, brings, w, cx);
         }
         if widgets::wants_menu(e) {
             cx.emit(Edit::Menu { id, at: e.position });
@@ -96,7 +109,8 @@ impl Parameters {
             Target::Handle(h) if e.modifiers.alt => h.other_drag(),
             _ => None,
         };
-        if e.modifiers.alt && other.is_none() {
+        let direct = matches!(&target, Target::Handle(h) if h.direct_drag());
+        if e.modifiers.alt && other.is_none() && !direct {
             let ids = match target {
                 Target::Handle(h) => h.ids().to_vec(),
                 _ => vec![id],
@@ -106,7 +120,7 @@ impl Parameters {
             self.turn(vec![(id, p.value_of(index))], true, cx);
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
-        } else if e.click_count == 2 && !ring_choice {
+        } else if e.click_count == 2 && !ring_choice && !direct {
             self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
         } else if p.items().is_some() && !is_pulled {
             self.open_choices(id, cx);
@@ -150,6 +164,7 @@ impl Parameters {
                 held,
                 last: e.position,
                 distance: Pos::default(),
+                fine_with_shift: !direct,
                 ring_start: ring_choice.then_some(e.position),
                 turns: vec![],
                 song,
@@ -173,7 +188,26 @@ impl Parameters {
 
     /// Opens the field for a value. Panics for an unknown parameter ID.
     pub fn type_value(&mut self, id: u16, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_field(id, self.says(id), w, cx, move |this, text, cx| {
+        self.type_with(id, self.says(id), w, cx);
+    }
+
+    /// Begins editing a number with the character that was pressed in its place.
+    pub fn type_from(&mut self, id: u16, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        self.type_with(id, text.clone(), w, cx);
+        // A character supplied by the user is already a change, and typing continues after it.
+        if let Some(edit) = &mut self.edit {
+            edit.initial = None;
+            edit.editor
+                .field
+                .update(cx, |field, cx| field.set_value(text, false, cx));
+        }
+    }
+
+    fn type_with(&mut self, id: u16, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_field(id, text, w, cx, move |this, text, cx| {
             let Some(value) = this.read_value(id, text) else {
                 return false;
             };
@@ -243,6 +277,13 @@ impl Parameters {
         // Of a choice that lies open, only the chosen item stands for it.
         let is_part = matches!(&target, Target::Tab(_, i) if p.item(value) != *i);
         let is_grip = matches!(&target, Target::Handle(h) if !h.is_knob());
+        if !is_grip && !self.is_asked() {
+            let mut own = self.stops.own_keys.borrow_mut();
+            match &target {
+                Target::Handle(h) if h.reads_keys() => own.insert(id),
+                _ => own.remove(&id),
+            };
+        }
         let element = element.id(key.clone());
         let element = match is_part {
             true => element,

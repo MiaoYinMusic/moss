@@ -13,9 +13,7 @@ use moss_project_session::instrument_presets::{InstrumentPreset, Sound, preset_t
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use {
-    family::cost::measure, sampler::measure as measure_sampler, wave::measure as measure_wave_synth,
-};
+pub(crate) use {family::cost::measure, wave::measure as measure_wave_synth};
 
 pub(crate) use moss_project_session::FactoryDevice as Face;
 
@@ -77,11 +75,7 @@ mod parts;
 mod presets;
 mod pull;
 mod reveal;
-// It stays hidden until its other two pages are there.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod sampler;
-#[cfg(feature = "drive")]
-pub use sampler::ask_for as open_the_new_sampler;
 mod sketch;
 mod spectrum;
 mod wave;
@@ -307,6 +301,16 @@ pub enum PanelEvent {
         knob: u16,
         at: Point<Pixels>,
     },
+}
+
+impl PanelEvent {
+    /// The sample whose ends, keys or loop it changes.
+    pub fn zone(&self) -> Option<moss_project_model::ZoneId> {
+        match *self {
+            Self::Zone(zone, _) | Self::Slice(zone, _) | Self::Loop { zone, .. } => Some(zone),
+            _ => None,
+        }
+    }
 }
 
 /// How a device does that listens to the song and then sets a knob, such as for Match Loudness.
@@ -663,9 +667,10 @@ impl Panels {
         }
     }
 
-    /// What became of a preset that somebody chose, saved or renamed, also if the song has refused
-    /// it. The window does not wait for the next tick, because Save would write into the preset
-    /// before it.
+    /// What became of a preset that somebody chose, saved or renamed, or of a sample that was
+    /// changed, also if the song has refused it. The window does not wait for the next tick,
+    /// because Save would write into the preset before it, and a quick step would begin at the
+    /// sample before the last one.
     pub fn answered(&self, data: PanelData, cx: &mut App) {
         if let Some(f) = self.get(data.slot).filter(|f| f.effect == data.effect) {
             f.panel.update(cx, |p, cx| p.sync(data, cx));
@@ -678,6 +683,7 @@ impl Panels {
             f.panel.update(cx, |p, cx| {
                 if p.parameters.update(cx, |p, _| p.update_values(values)) {
                     p.changed(cx);
+                    p.check_waiting(cx);
                     p.sync_numbers(cx);
                 }
             });
@@ -688,11 +694,17 @@ impl Panels {
     pub fn set_tempo(&mut self, slot: u128, bpm: f64, cx: &mut App) {
         if let Some(f) = self.get(slot) {
             f.panel.update(cx, |p, cx| {
-                for view in &mut p.data.zones {
+                let mut changed = false;
+                for view in p.data.zones.iter_mut().chain(&mut p.data.turns) {
                     if !view.tempo.1 && view.tempo.0 != bpm {
                         view.tempo.0 = bpm;
-                        cx.notify();
+                        changed = true;
                     }
+                }
+                if changed {
+                    p.follow_family(cx);
+                    p.sync_numbers(cx);
+                    cx.notify();
                 }
             });
         }
@@ -829,8 +841,7 @@ fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
-        Face::Instrument(Instrument::Sampler) => (900., 664.),
-        Face::Instrument(Instrument::Drums) | Face::Midi(_) | Face::Fx(_) => {
+        Face::Instrument(Instrument::Drums | Instrument::Sampler) | Face::Midi(_) | Face::Fx(_) => {
             unreachable!("its family has the size")
         }
     };
@@ -976,6 +987,8 @@ struct Panel {
     parameters: Entity<Parameters>,
     /// Those of `Family::own`.
     numbers: Option<Entity<Parameters>>,
+    /// They have changed a sample, and the song has not said yet what became of it.
+    is_unanswered: bool,
     /// With the pictures below its controls.
     family: Option<(&'static Family, Entity<Live>)>,
     open: family::Open,
@@ -1095,11 +1108,21 @@ impl Panel {
             p.touch(&set, None, cx);
             // Also when a hand takes a grip or lets go of it and turns nothing.
             p.follow_family(cx);
+            if !p.is_unanswered {
+                p.check_waiting(cx);
+            }
             cx.notify();
         })
         .detach();
         let is_whole = matches!(data.effect, Face::Midi(_));
         let numbers = family.and_then(|family| Self::new_numbers(family, is_whole, cx));
+        if data.effect == Face::Instrument(Instrument::Sampler) {
+            // A press in its pictures takes the keys from the tracks, and the page can change.
+            let home = parameters.read(cx).stop_focus(n!("Page").0, cx);
+            for set in [Some(&parameters), numbers.as_ref()].into_iter().flatten() {
+                set.update(cx, |p, _| p.set_home(home.clone()));
+            }
+        }
         let (draw, picture): (library::Draw, _) = match family {
             _ if data.effect == Face::Instrument(Instrument::WaveSynth) => {
                 (wave::preset_sketch, wave::PLACES.sizes.sketch)
@@ -1128,7 +1151,7 @@ impl Panel {
                 p.say_places()
             });
             let live = live.clone();
-            cx.new(|_| Dots { live, places })
+            cx.new(|_| Dots::new(live, places))
         });
         let motion = wave::Motion::default();
         let live = (data.effect == Face::Instrument(Instrument::WaveSynth)).then(|| {
@@ -1178,6 +1201,7 @@ impl Panel {
             title_width: px(0.),
             parameters,
             numbers,
+            is_unanswered: false,
             selection: Selection::default(),
             wave,
             live,
@@ -1258,7 +1282,6 @@ impl Panel {
     fn has_hand(&self, cx: &App) -> bool {
         self.gesture.is_some()
             || self.all_sets().any(|p| p.read(cx).in_hand().is_some())
-            || self.has_sample_drag()
             || self.moved.is_some()
             || self
                 .rings
@@ -1273,7 +1296,6 @@ impl Panel {
         if self.gesture.is_some() {
             self.let_go(false, cx);
         }
-        self.give_up_sample_drag(cx);
         if let Some(rings) = &self.rings {
             rings.update(cx, |rings, cx| rings.put_back(cx));
         }
@@ -1431,6 +1453,7 @@ impl Panel {
     }
 
     fn sync(&mut self, mut data: PanelData, cx: &mut Context<Self>) {
+        self.is_unanswered = false;
         self.sync_amounts(&mut data, cx);
         // Whatever has ended the trial also ends the wait for the one chosen after it.
         let is_over = self.data.is_tried && !data.is_tried;
@@ -1443,7 +1466,6 @@ impl Panel {
         if self.data != data || changed {
             self.sync_zones(&data, cx);
             self.data = data;
-            self.zones_changed(cx);
             self.changed(cx);
         }
         self.check_waiting(cx);
@@ -1451,16 +1473,6 @@ impl Panel {
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.data.effect == Face::Instrument(Instrument::Sampler) {
-            self.cancel_hidden_cut(cx);
-            if !self.has_release(cx)
-                && let Some(edit) = self
-                    .parameters
-                    .update(cx, |p, cx| p.finish_hidden(&[2009, 2013], cx))
-            {
-                cx.emit(PanelEvent::edit(self.data.slot, edit));
-            }
-        }
         self.check_gesture(cx);
         self.follow_power(cx);
         self.follow_family(cx);

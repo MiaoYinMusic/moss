@@ -355,7 +355,7 @@ msgid "After"
 msgstr "处理后"
 
 msgid "After Release"
-msgstr "释音后"
+msgstr "松键后"
 
 msgid "After installing a plug-in, scan for new plug-ins."
 msgstr "安装插件后，请扫描新插件。"
@@ -980,9 +980,6 @@ msgstr "太密的踏钹和琶音"
 msgid "By Hand"
 msgstr "手动"
 
-msgid "By hand"
-msgstr "手动"
-
 msgid "Bypass"
 msgstr "旁通"
 
@@ -1371,6 +1368,9 @@ msgstr "合唱团"
 msgid "Choke"
 msgstr "专用组"
 
+msgid "Choke {choke}"
+msgstr "专用组 {choke}"
+
 msgid "Choose"
 msgstr "选取"
 
@@ -1595,9 +1595,6 @@ msgstr "点按以结束"
 
 msgid "Click to measure from now on"
 msgstr "点按以从现在起重新测量"
-
-msgid "Click waveform to split"
-msgstr "点按波形来拆分"
 
 msgctxt "preset"
 msgid "Climbing Octaves"
@@ -1976,9 +1973,6 @@ msgstr "剪切音符"
 
 msgid "Cut Regions"
 msgstr "剪切片段"
-
-msgid "Cut into slices"
-msgstr "划分切片"
 
 msgid "Cut track automation with the region?"
 msgid_plural "Cut track automation with the regions?"
@@ -2814,9 +2808,6 @@ msgctxt "category"
 msgid "FX"
 msgstr "效果音"
 
-msgid "Fade"
-msgstr "渐变"
-
 msgid "Fade Curve"
 msgstr "渐变曲线"
 
@@ -2938,9 +2929,6 @@ msgstr "稳稳抓住拨片或拍弦贝斯"
 
 msgid "First Key"
 msgstr "起始键"
-
-msgid "Fit height"
-msgstr "适合高度"
 
 msgctxt "preset"
 msgid "Five Notes"
@@ -3957,8 +3945,44 @@ msgstr "左右偏移"
 msgid "LFO 1"
 msgstr "LFO 1"
 
+msgid "LFO 1 Fade In"
+msgstr "LFO 1 渐强"
+
+msgid "LFO 1 Mode"
+msgstr "LFO 1 模式"
+
+msgid "LFO 1 Note"
+msgstr "LFO 1 音符"
+
+msgid "LFO 1 Rate"
+msgstr "LFO 1 速率"
+
+msgid "LFO 1 Shape"
+msgstr "LFO 1 波形"
+
+msgid "LFO 1 Sync"
+msgstr "LFO 1 同步"
+
 msgid "LFO 2"
 msgstr "LFO 2"
+
+msgid "LFO 2 Fade In"
+msgstr "LFO 2 渐强"
+
+msgid "LFO 2 Mode"
+msgstr "LFO 2 模式"
+
+msgid "LFO 2 Note"
+msgstr "LFO 2 音符"
+
+msgid "LFO 2 Rate"
+msgstr "LFO 2 速率"
+
+msgid "LFO 2 Shape"
+msgstr "LFO 2 波形"
+
+msgid "LFO 2 Sync"
+msgstr "LFO 2 同步"
 
 msgid "LFO 3"
 msgstr "LFO 3"
@@ -4207,9 +4231,6 @@ msgstr "请重新载入片段。"
 msgid "Loaded into Sampler."
 msgstr "已载入 Sampler。"
 
-msgid "Loading sample   {percent}%"
-msgstr "正在载入采样   {percent}%"
-
 msgid "Loading sessions…"
 msgstr "正在载入共享项目…"
 
@@ -4251,14 +4272,8 @@ msgstr "循环"
 msgid "Loop End"
 msgstr "循环结束"
 
-msgid "Loop In"
-msgstr "循环开始"
-
 msgid "Loop Is Off"
 msgstr "循环已关闭"
-
-msgid "Loop Out"
-msgstr "循环结束"
 
 msgctxt "preset"
 msgid "Loop Pieces"
@@ -4481,6 +4496,9 @@ msgstr "生产企业"
 
 msgid "Many voices in a concert hall"
 msgstr "音乐厅里的合唱团"
+
+msgid "Map"
+msgstr "映射"
 
 msgid "Map Samples"
 msgstr "映射采样"
@@ -5441,6 +5459,9 @@ msgstr "最新的在前"
 msgid "New…"
 msgstr "新建…"
 
+msgid "Next Octave"
+msgstr "下一八度"
+
 msgid "Next Preset"
 msgstr "下一个预置"
 
@@ -5582,6 +5603,9 @@ msgstr "这个版本没有更新说明。"
 
 msgid "No route to host (os error {n})"
 msgstr "无法到达对方的电脑（错误 {n}）"
+
+msgid "No sample could be read. Check “{name}” and try again."
+msgstr "没有可读取的采样。请检查“{name}”后再试。"
 
 msgid "No sessions on this server yet. Projects that are shared through it appear here."
 msgstr "这台服务器上还没有共享项目。通过它共享的项目会显示在这里。"
@@ -6011,6 +6035,9 @@ msgstr "在音频编辑器中打开"
 
 msgid "Open in Piano Roll"
 msgstr "在钢琴卷帘中打开"
+
+msgid "Open on the Sample Page"
+msgstr "在采样页面打开"
 
 msgid "Open “{name}” again and check the sound."
 msgstr "请重新打开“{name}”，检查一下声音。"
@@ -6460,9 +6487,6 @@ msgstr "“一起播放”只能在主版本中使用。你在“{alternative}�
 msgid "Play a Key…"
 msgstr "请按一个键…"
 
-msgid "Play a key…"
-msgstr "弹一个键…"
-
 msgid "Play from Here to the End"
 msgstr "从这里播放到结尾"
 
@@ -6617,8 +6641,8 @@ msgstr "通道压力（{value}）"
 msgid "Pressure on {key} ({pressure})"
 msgstr "{key} 的压力（{pressure}）"
 
-msgid "Preview   ·   {file}    {duration}    ·    Drop to load"
-msgstr "预览   ·   {file}    {duration}    ·    松开以载入"
+msgid "Previous Octave"
+msgstr "上一八度"
 
 msgid "Previous Preset"
 msgstr "上一个预置"
@@ -6780,9 +6804,6 @@ msgstr "随机化"
 msgid "Range"
 msgstr "范围"
 
-msgid "Range / All"
-msgstr "范围 / 全部"
-
 msgid "Rate"
 msgstr "速率"
 
@@ -6797,9 +6818,6 @@ msgstr "就绪"
 
 msgid "Receiving"
 msgstr "正在接收"
-
-msgid "Receiving sample   {percent}%"
-msgstr "正在接收采样   {percent}%"
 
 msgid "Receiving {job}"
 msgstr "正在接收 {job}"
@@ -6938,6 +6956,9 @@ msgstr "移除发送"
 
 msgid "Remove a server first. Moss can remember up to 16 servers."
 msgstr "请先移除一台服务器。Moss 最多能记住 16 台服务器。"
+
+msgid "Remove all {count} recordings in this zone"
+msgstr "移除此区域的全部 {count} 个录音"
 
 msgid "Remove from Favorites"
 msgstr "从个人收藏中移除"
@@ -7303,6 +7324,9 @@ msgstr "根音"
 
 msgid "Round Pulse"
 msgstr "圆角脉冲"
+
+msgid "Round Robin"
+msgstr "轮换采样"
 
 msgctxt "preset"
 msgid "Round Sub Bass"
@@ -9559,6 +9583,9 @@ msgstr "这个轨道已删除。"
 msgid "This undo is too large to share. Undo fewer steps at a time."
 msgstr "这次撤销太大，无法共享。请每次少撤销几步。"
 
+msgid "This zone is silent"
+msgstr "此区域无声"
+
 msgid "This {computer} only"
 msgstr "仅这台 {computer}"
 
@@ -9909,9 +9936,6 @@ msgstr "将分段文件夹解开到新轨道"
 msgid "Unreadable"
 msgstr "无法读取"
 
-msgid "Unreadable sample · Load another file"
-msgstr "采样无法读取 · 请载入其他文件"
-
 msgid "Unsupported or damaged audio. Re-export it as WAV or CAF."
 msgstr "音频的格式不受支持，或者音频已损坏。请重新导出为 WAV 或 CAF。"
 
@@ -10214,6 +10238,9 @@ msgstr "请等插件之前的设置保存完，再试一次。"
 msgid "Wait until the samples have loaded."
 msgstr "请等采样载入完成。"
 
+msgid "Wait until “{name}” has loaded."
+msgstr "请等“{name}”加载完成。"
+
 msgid "Wait until “{name}” is imported."
 msgstr "请等待“{name}”导入完成。"
 
@@ -10226,8 +10253,8 @@ msgstr "正在等待音频文件，以便渲染带侧链的“{name}”。"
 msgid "Waiting for hits…"
 msgstr "正在检测瞬变…"
 
-msgid "Waiting for sample · This zone is silent"
-msgstr "正在等待采样 · 此区域无声"
+msgid "Waiting for sample"
+msgstr "正在等待采样"
 
 msgid "Waiting for sound · "
 msgstr "正在等待声音 · "
@@ -11416,7 +11443,7 @@ msgctxt "key"
 msgid "sounds"
 msgstr "发声"
 
-# In the narrow fields of the Chord, where 半音 has no room.
+# In narrow places such as the fields of the Chord, where 半音 has no room.
 msgctxt "short"
 msgid "st"
 msgstr "st"
@@ -12052,9 +12079,6 @@ msgctxt "apart"
 msgid "{b} plays a comp of several takes"
 msgstr "{b:quoted}播放的是由多个分段组成的合成"
 
-msgid "{cents} ct"
-msgstr "{cents} ct"
-
 msgid "{changes} than Main"
 msgstr "比主版本 {changes}"
 
@@ -12150,9 +12174,6 @@ msgstr "{items}和另外 {more} 个"
 msgid "{items}: No instrument. Add one to hear the notes."
 msgstr "{items}：没有乐器。要听到音符，请添加一个乐器。"
 
-msgid "{keys} · Shared keys"
-msgstr "{keys} · 共用按键"
-
 msgid "{key}    {position}    Length {length} ticks    Vel {velocity}"
 msgstr "{key}    {position}    长度 {length} 音位    力度 {velocity}"
 
@@ -12245,6 +12266,9 @@ msgstr "{name} 已移除"
 msgid "{name} · {n} region selected"
 msgid_plural "{name} · {n} regions selected"
 msgstr[0] "{name} · 已选择 {n} 个片段"
+
+msgid "{name}, keys {low} to {high}, velocity {soft} to {hard}"
+msgstr "{name}，琴键 {low} 到 {high}，力度 {soft} 到 {hard}"
 
 msgid "{n} Bar"
 msgid_plural "{n} Bars"
@@ -12395,6 +12419,9 @@ msgstr "因为 {computer} 太忙，录音中有 {seconds} 秒没有声音。请�
 msgid "{source} to {target}"
 msgstr "{source} 到 {target}"
 
+msgid "{source} {value}"
+msgstr "{source} {value}"
+
 msgctxt "why"
 msgid "{thing} at bar {bar} has changed with the sections"
 msgstr "第 {bar} 小节的 {thing} 随段落改变了"
@@ -12449,6 +12476,9 @@ msgstr "{tonic}小调"
 
 msgid "{track} selected"
 msgstr "已选择 {track}"
+
+msgid "{value} %"
+msgstr "{value} %"
 
 msgid "{value} st"
 msgstr "{value} 半音"

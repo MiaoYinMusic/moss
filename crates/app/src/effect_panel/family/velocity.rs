@@ -354,7 +354,7 @@ impl Alive for Velocity {
         }
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         card_frames(layout).to_vec()
     }
 

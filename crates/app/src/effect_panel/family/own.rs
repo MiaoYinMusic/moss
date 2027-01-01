@@ -63,6 +63,12 @@ impl Panel {
                     live.update(cx, |live, cx| live.take_chord(*key, notes, cx));
                 }
                 panel.settle(event, cx);
+                panel.is_unanswered |= event.zone().is_some();
+                // What was typed can be more than the sample has.
+                let is_over = matches!(edit, Edit::Turn { finished: true, .. } | Edit::Reset(_));
+                if is_over && matches!(event, PanelEvent::DropZones) {
+                    panel.sync_numbers(cx);
+                }
             } else if !matches!(edit, Edit::Menu { .. }) {
                 // The song does not change, and so neither do they.
                 panel.sync_numbers(cx);
@@ -73,6 +79,10 @@ impl Panel {
         cx.observe(&numbers, |panel, set, cx| {
             panel.touch(&set, None, cx);
             panel.follow_family(cx);
+            // The hits would cut the sample as it was before this step.
+            if !panel.is_unanswered {
+                panel.check_waiting(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -140,6 +150,7 @@ impl Panel {
             Turned::Slices { .. } if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::DropZones),
             Turned::Slices { id, then, .. } if finished => Some(PanelEvent::Slice(id, then)),
             Turned::Slices { id, held, .. } => Some(PanelEvent::HoldSlices(id, held)),
+            Turned::Once(PanelEvent::DropZones) => Some(PanelEvent::DropZones),
             Turned::Once(event) => finished.then_some(event),
         }
     }

@@ -47,16 +47,21 @@ impl Ask for Asked<'_> {
     }
 
     fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        let Some(number) = self.session.effect_number(self.slot) else {
+            return Vec::new();
+        };
+        // The number of the device stands above the count, which needs 265 days to get there. One
+        // that was made anew counts from 0 again, and can have done more than the one before.
+        let first = number << 32;
+        let known = if *seen >> 32 == number {
+            *seen - first
+        } else {
+            0
+        };
         let mut slices = vec![EffectSlice::default(); SLICES];
-        let mut ask = |seen| self.session.effect_history(self.slot, seen, &mut slices);
-        let mut count = ask(*seen);
-        // The device was made anew, and counts from 0 again.
-        if count < *seen {
-            *seen = 0;
-            count = ask(0);
-        }
-        slices.truncate((count - *seen) as usize);
-        *seen = count;
+        let count = self.session.effect_history(self.slot, known, &mut slices);
+        slices.truncate((count - known) as usize);
+        *seen = first + count;
         let tempo = self.session.project().tempo();
         let quarters = |at: i64| tempo.tick_at(at as f64) / TICKS_PER_QUARTER as f64;
         let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);

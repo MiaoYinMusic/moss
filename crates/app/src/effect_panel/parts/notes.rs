@@ -73,11 +73,23 @@ fn sharp(key: u8) -> bool {
 }
 
 impl Keys {
+    fn all(self) -> std::ops::Range<u8> {
+        let end = (u16::from(self.from) + u16::from(self.count)).min(128) as u8;
+        self.from..end
+    }
+
+    fn naturals(self) -> usize {
+        self.all().filter(|&key| !sharp(key)).count()
+    }
+
+    pub fn natural_width(self, width: f32) -> f32 {
+        width * self.naturals() as f32
+    }
+
     /// In note order. Paint the sharps after the naturals so they lie above them.
     pub(in crate::effect_panel) fn places(self, b: Rect) -> impl Iterator<Item = (u8, bool, Rect)> {
-        let end = (u16::from(self.from) + u16::from(self.count)).min(128) as u8;
-        let keys = self.from..end;
-        let naturals = keys.clone().filter(|&key| !sharp(key)).count().max(1);
+        let keys = self.all();
+        let naturals = self.naturals().max(1);
         let width = b.size.width / naturals as f32;
         let mut before = 0;
         keys.filter_map(move |key| {
@@ -305,6 +317,10 @@ impl Keys {
             .find_map(|(note, _, rect)| (note == key).then_some(rect))
     }
 
+    pub fn dot(self, b: Rect, key: u8) -> Option<Pos> {
+        Some(dot_place(key, false, self.place(b, key)?))
+    }
+
     pub fn strip(self, b: Rect, (lo, hi): (u8, u8), lit: &[u8], on: bool) -> Vec<Shape> {
         let b = Rect::new(
             b.origin,
@@ -400,8 +416,33 @@ struct Finger {
     down: Option<u8>,
 }
 
+#[derive(IntoElement)]
+struct Sliding(Touch, f32, gpui::WeakEntity<Panel>);
+
+impl RenderOnce for Sliding {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0.element(Some((self.1, self.2)), w, cx)
+    }
+}
+
 impl RenderOnce for Touch {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.element(None, w, cx)
+    }
+}
+
+impl Touch {
+    /// A piano that can be played by moving a finger from one key to the next.
+    pub fn sliding(self, wide: f32, cx: &Context<Panel>) -> impl IntoElement + use<> {
+        Sliding(self, wide, cx.weak_entity())
+    }
+
+    fn element(
+        self,
+        sliding: Option<(f32, gpui::WeakEntity<Panel>)>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
         let Self {
             id,
             keys,
@@ -423,9 +464,15 @@ impl RenderOnce for Touch {
         let edges = [(finger.read(cx).over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
         let seen = place.clone();
+        let wide = sliding.as_ref().map(|(wide, _)| *wide);
         // As the keyboard below is drawn for this display.
-        let key_at =
-            move |at: Pos, w: &Window| made_for(w.scale_factor(), || keys.at(seen.get(), at));
+        let key_at = move |at: Pos, w: &Window| {
+            let b = seen.get();
+            if wide.is_some_and(|wide| at.x >= b.left() + px(wide)) {
+                return None;
+            }
+            made_for(w.scale_factor(), || keys.at(b, at))
+        };
         let struck_at = key_at.clone();
         let lit = finger.clone();
         let light = move |to: Option<u8>, cx: &mut App| {
@@ -438,11 +485,28 @@ impl RenderOnce for Touch {
         };
         // It always listens, because a tap can end before the next picture.
         let (hand, ended) = (finger.clone(), play.clone());
-        let stop = widgets::pointer_tracker(move |at, _, cx| {
-            if at.is_none()
-                && let Some(key) = hand.update(cx, |finger, _| finger.down.take())
+        let next_at = key_at.clone();
+        let stop = widgets::pointer_tracker(move |at, w, cx| {
+            let Some(down) = hand.read(cx).down else {
+                return;
+            };
+            if let Some((_, owner)) = &sliding
+                && owner.upgrade().and_then(|panel| panel.read(cx).sounding) != Some(down)
             {
-                ended(key, None, cx);
+                hand.update(cx, |finger, _| finger.down = None);
+                return;
+            }
+            if let Some(at) = at {
+                if sliding.is_some()
+                    && let Some((key, depth)) = next_at(at, w)
+                    && key != down
+                {
+                    hand.update(cx, |finger, _| finger.down = Some(key));
+                    ended(key, Some(velocity(depth)), cx);
+                }
+            } else {
+                hand.update(cx, |finger, _| finger.down = None);
+                ended(down, None, cx);
             }
         });
         let left = light.clone();
