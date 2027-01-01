@@ -501,6 +501,31 @@ fn a_number_of_the_window_itself_stands_for_the_knobs_that_it_turns(cx: &mut Tes
     both.anna_sees("hand-900");
 }
 
+/// A key of a keyboard is no control for a number, but a click on it changes one.
+#[gpui::test]
+fn a_click_on_a_key_that_changes_a_number_says_whose_it_is(cx: &mut TestAppContext) {
+    use moss_project_model::MidiEffect;
+    let tones: Vec<u16> = (4291..=4302).collect();
+    let voices: Vec<u16> = (3011..=3016).collect();
+    for (effect, keyboard, ids) in [
+        (MidiEffect::Transposer, "transposer-keys", tones),
+        (MidiEffect::Chord, "keys-below", voices),
+    ] {
+        let mut a = Rig::new("Anna");
+        let track = a.edit(|e| e.add_track(TrackKind::Instrument, "Lead", None));
+        let slot = a.insert_midi_effect(track.unwrap(), effect, None).unwrap();
+        let mut both = Both::at(a, slot, Family::of(Face::Midi(effect)), cx);
+        let sees = |person: &mut Person| ids.iter().any(|id| person.sees(&format!("hand-{id}")));
+        assert!(!sees(&mut both.anna));
+        let keys = both.ben.cx.debug_bounds(keyboard).unwrap();
+        let at = point(keys.center().x, keys.bottom() - px(5.));
+        (both.ben.cx).simulate_mouse_down(at, MouseButton::Left, NONE);
+        both.ben.release(at);
+        both.hears("Anna sees the click", |both| sees(&mut both.anna));
+        assert!(!sees(&mut both.ben), "nobody sees one's own");
+    }
+}
+
 /// The amounts of the Wave Synth are numbers of a set of their own.
 #[gpui::test]
 fn an_amount_in_the_matrix_says_whose_hand_it_is_in(cx: &mut TestAppContext) {

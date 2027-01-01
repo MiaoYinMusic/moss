@@ -503,6 +503,7 @@ fn switch_tone(panel: &mut Panel, key: u8, cx: &mut Context<Panel>) {
         own.cursor = key.saturating_sub(from).min(COUNT - 1);
         own.expect(&knobs);
     });
+    panel.touch_number(id);
     cx.emit(PanelEvent::ChangeKnobs {
         slot: panel.data.slot,
         label: n!("Change Scale").0,

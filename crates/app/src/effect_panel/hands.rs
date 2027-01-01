@@ -105,6 +105,12 @@ impl Panel {
         }
     }
 
+    /// The same for a click on a picture that changes this number and is no control for it.
+    pub(super) fn touch_number(&mut self, id: u16) {
+        self.at_numbers.last = [Some(id), None];
+        self.at_numbers.is_new = true;
+    }
+
     fn take_held(&mut self, cx: &App) -> Option<Held> {
         let is_new = std::mem::take(&mut self.at_numbers.is_new);
         let now = (self.all_sets())
