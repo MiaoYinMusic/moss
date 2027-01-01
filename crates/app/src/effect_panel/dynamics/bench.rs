@@ -4,7 +4,7 @@
 use super::*;
 use moss_audio_engine::{AudioProcessor, Transport};
 use moss_effects::Controls;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub(in crate::effect_panel) const RATE: f64 = 48_000.;
 const BPM: f64 = 120.;
@@ -20,6 +20,8 @@ pub(in crate::effect_panel) struct Bench {
     /// The frame of the song that comes next.
     pub at: i64,
     is_playing: bool,
+    /// Its own clock, which goes as fast as it plays.
+    now: Instant,
 }
 
 impl Bench {
@@ -33,6 +35,7 @@ impl Bench {
             bars: Bars::default(),
             at: 0,
             is_playing: false,
+            now: Instant::now(),
         }
     }
 
@@ -76,6 +79,7 @@ impl Bench {
             if self.is_playing {
                 self.at += block as i64;
             }
+            self.now += Duration::from_secs_f64(block as f64 / RATE);
             out.extend(left.into_iter().zip(right).map(|(l, r)| [l, r]));
         }
         out
@@ -98,6 +102,12 @@ impl Bench {
         }
     }
 
+    /// Time goes on, and the device is not asked for a sound.
+    #[cfg(test)]
+    pub fn wait(&mut self, time: Duration) {
+        self.now += time;
+    }
+
     fn beat(&self) -> f64 {
         self.at as f64 / RATE * BPM / 60.
     }
@@ -114,6 +124,7 @@ impl Bench {
                 rate: RATE,
                 is_playing: self.is_playing,
             },
+            now: self.now,
             ask: self,
             ..News::quiet(&heard)
         })
@@ -129,6 +140,10 @@ impl Ask for Bench {
         let quarters = |at: i64| at as f64 / RATE * BPM / 60.;
         let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);
         slices.into_iter().map(placed).collect()
+    }
+
+    fn pair(&self, left: &mut [f32], right: &mut [f32]) -> usize {
+        self.controls.recent_pair(left, right)
     }
 
     fn latency(&self) -> u32 {
