@@ -391,7 +391,7 @@ impl Render for PeoplePanel {
                 let id = PersonId::from_bytes(person.id);
                 let warning = data.playback_differences.as_ref().and_then(|(ids, text)| {
                     ids.contains(&id)
-                        .then(|| dim(text.clone()).pl(px(26.)).text_color(theme::cycle()))
+                        .then(|| dim(text.clone()).pl(px(30.)).text_color(theme::cycle()))
                 });
                 div()
                     .child(person.row(person.go_there(row, self, cx)))
