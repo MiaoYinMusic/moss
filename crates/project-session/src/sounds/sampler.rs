@@ -4,12 +4,23 @@ use super::{
     controls::Import,
     export::{Piece, Purpose, Request},
 };
+use crate::sampler::room_for_fade;
 use crate::{Instrument, LiveEvent, Session, SessionError, state::Core};
 use moss_project_model::{
     ClipId, Device, EditError, Editor, NewNote, NewRecording, SliceEdit, SlotId, SourceId, TrackId,
     TrackKind, Zone, ZoneId,
 };
 use std::{path::Path, time::Instant};
+
+/// Where a loop goes at its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopWay {
+    /// There is none.
+    Off,
+    Forward,
+    /// Back and forth. It needs no fade.
+    Both,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleTarget {
@@ -100,6 +111,43 @@ impl Session {
             zone,
             slicing,
         )?)
+    }
+
+    /// How a zone loops, in one step. `release` says whether the loop goes on after the key is up,
+    /// and `None` leaves that as it is.
+    pub fn set_loop(
+        &mut self,
+        id: ZoneId,
+        way: LoopWay,
+        release: Option<bool>,
+    ) -> Result<(), SessionError> {
+        self.let_go_of_zones();
+        let project = self.project();
+        let (Some((_, &zone)), Some(sound)) = (project.zone(id), project.sound(id)) else {
+            return Err(SessionError::say(
+                "Choose a sample that is still in the project.",
+            ));
+        };
+        let bounds = zone.sustain.unwrap_or((zone.start, zone.end));
+        let mut next = Zone {
+            sustain: (way != LoopWay::Off).then_some(bounds),
+            ..zone
+        };
+        if way != LoopWay::Forward {
+            next.crossfade = 0;
+        } else if sound.release.is_none() && release.is_some() {
+            // Its fade lay inside the loop so far, where there is always room.
+            let frames = self.frames(zone.file).map(|data| data.len() as u64 / 2);
+            let room = room_for_fade(frames.unwrap_or(zone.end), bounds);
+            next.crossfade = zone.crossfade.min(room);
+        }
+        Ok(self.core.editor.group("Edit Loop", |e| {
+            e.change_zone(id, next)?;
+            if way != LoopWay::Off {
+                e.set_loop_bounce(id, way == LoopWay::Both)?;
+            }
+            release.map_or(Ok(()), |on| e.set_loop_release(id, on))
+        })?)
     }
 
     /// The same for the slices of a file.

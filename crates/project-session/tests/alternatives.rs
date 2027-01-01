@@ -884,7 +884,7 @@ fn nobody_leaves_a_song_in_which_something_still_has_to_land() {
     assert_refused(
         &mut rig,
         main,
-        "An agent is importing a file or listening to samples. Try again when that is done.",
+        "Moss is importing a file or listening to samples. Try again when that is done.",
     );
     drop(import);
 

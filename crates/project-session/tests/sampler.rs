@@ -15,8 +15,8 @@ use moss_project_model::{
     Automated, EditError, Editor, FileHash, SlotId, TrackId, TrackKind, UndoScope, Zone, ZoneId,
 };
 use moss_project_session::{
-    BounceRange, FileState, Instrument, JobKind, SAMPLE_RATE, SampleSearch, SampleTarget,
-    SessionError, SharingStatus, SlotStatus,
+    BounceRange, FileImport, FileState, Instrument, JobKind, LoopWay, SAMPLE_RATE, SampleSearch,
+    SampleTarget, SampleUse, SessionError, SharingStatus, SlotStatus,
 };
 use support::{Rig, difference, peak, until};
 
@@ -235,12 +235,140 @@ fn a_pending_sample_search_keeps_the_alternative_open() {
     let find = rig.find_loop(id, Some(agent)).unwrap();
     let agent = rig.agent_edit("Agent", "Map");
     let map = rig.map_by_pitch(slot, Some(agent)).unwrap();
-    let why = "An agent is importing a file or listening to samples. Try again when that is done.";
+    let why = "Moss is importing a file or listening to samples. Try again when that is done.";
     assert_eq!(rig.new_alternative("Other").unwrap_err().to_string(), why);
     drop(find);
     assert_eq!(rig.new_alternative("Other").unwrap_err().to_string(), why);
     drop(map);
     rig.new_alternative("Other").unwrap();
+}
+
+/// A file that is not here.
+fn silent(rig: &mut Rig) -> (SlotId, ZoneId, Zone) {
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Pad", None));
+    let slot = rig.insert_instrument(track.unwrap(), Instrument::Sampler);
+    let slot = slot.unwrap();
+    let zone = Zone {
+        start: 1_000,
+        ..Zone::new(FileHash([1; 32]), 48_000)
+    };
+    (slot, rig.add_zone(slot, zone).unwrap(), zone)
+}
+
+#[test]
+fn back_and_forth_is_one_step_to_undo() {
+    let mut rig = Rig::new("Anna");
+    let (_, id, zone) = silent(&mut rig);
+    let now = |rig: &Rig| {
+        let sound = rig.project().sound(id).unwrap();
+        let loops = (sound.zone.sustain, sound.zone.crossfade);
+        (loops, sound.bounce, sound.release)
+    };
+    let off = now(&rig);
+    assert_eq!(off, ((None, 0), false, Some(true)));
+
+    // All of the sample first, and then the loop that is there.
+    rig.set_loop(id, LoopWay::Forward, None).unwrap();
+    let all = Some((1_000, 48_000));
+    assert_eq!(now(&rig), ((all, 0), false, Some(true)));
+    let bounds = Some((10_000, 20_000));
+    let looped = Zone {
+        sustain: bounds,
+        crossfade: 2_000,
+        ..zone
+    };
+    rig.change_zone(id, looped).unwrap();
+    let forward = now(&rig);
+
+    rig.set_loop(id, LoopWay::Both, Some(false)).unwrap();
+    assert_eq!(now(&rig), ((bounds, 0), true, Some(false)));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(now(&rig), forward);
+    rig.set_loop(id, LoopWay::Off, None).unwrap();
+    assert_eq!(now(&rig), off);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(now(&rig), forward);
+    // Once more the same is no step.
+    rig.set_loop(id, LoopWay::Forward, Some(true)).unwrap();
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(now(&rig), ((all, 0), false, Some(true)));
+}
+
+#[test]
+fn a_loop_cannot_be_set_in_a_sample_that_is_gone() {
+    let mut rig = Rig::new("Anna");
+    let (_, id, _) = silent(&mut rig);
+    rig.remove_zone(id).unwrap();
+    let why = rig.set_loop(id, LoopWay::Both, None).unwrap_err();
+    let wanted = "Choose a sample that is still in the project.";
+    assert_eq!(why.to_string(), wanted);
+}
+
+/// Waits until the files have been read.
+fn finish_samples(rig: &mut Rig, files: FileImport, purpose: SampleUse) -> Result<(), String> {
+    let mut result = None;
+    until([rig], "the files have been read", |[rig]| {
+        result = files.poll_samples(rig, purpose);
+        result.is_some()
+    });
+    result.unwrap().map_err(|error| error.to_string())
+}
+
+#[test]
+fn files_take_turns_or_replace_a_sample_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let paths = [("One.wav", 57.), ("Two.wav", 58.), ("Three.wav", 60.)]
+        .map(|(name, key)| tone(&rig, name, key, 1.));
+    load(&mut rig, SampleTarget::New, &paths[..1]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (first, _) = zones(&rig, slot)[0];
+    let set = Zone {
+        keys: (50, 70),
+        gain_db: -3.,
+        sustain: Some((1_000, 20_000)),
+        ..zones(&rig, slot)[0].1
+    };
+    rig.change_zone(first, set).unwrap();
+
+    let files = FileImport::start_samples(&rig, paths[1..].to_vec());
+    finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap();
+    let names = |rig: &Rig| -> Vec<_> {
+        let sounds = rig.project().sounds(slot);
+        sounds
+            .map(|it| (rig.editor().zone_name(it.id).unwrap().to_owned(), it))
+            .collect()
+    };
+    let all = names(&rig);
+    assert_eq!(all.len(), 3);
+    for ((name, sound), wanted) in all.iter().zip(["One", "Two", "Three"]) {
+        assert!(name.starts_with(wanted), "{name}");
+        assert_eq!((sound.zone.root, sound.zone.keys), (57, (50, 70)));
+    }
+    assert_eq!(all[2].1.turn_of, Some(first));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(names(&rig).len(), 1);
+
+    // Another file with what was set for the keys. Its loop was in the old file.
+    let files = FileImport::start_samples(&rig, vec![paths[2].clone()]);
+    finish_samples(&mut rig, files, SampleUse::Instead(first)).unwrap();
+    let (name, now) = names(&rig).remove(0);
+    assert!(name.starts_with("Three"), "{name}");
+    assert_ne!(now.zone.file, set.file);
+    let wanted = Zone {
+        file: now.zone.file,
+        sustain: None,
+        ..set
+    };
+    assert_eq!(now.zone, wanted);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(names(&rig)[0].1.zone, set);
+
+    // Somebody has removed it meanwhile.
+    let files = FileImport::start_samples(&rig, paths[1..].to_vec());
+    rig.remove_zone(first).unwrap();
+    let why = finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap_err();
+    assert_eq!(why, "Choose a sample that is still in the project.");
+    assert_eq!(names(&rig).len(), 0);
 }
 
 // ---- recordings that take turns ----------------------------------------------------

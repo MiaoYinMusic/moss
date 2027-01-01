@@ -392,6 +392,13 @@ impl Editor {
     pub fn remove_zone(&mut self, id: ZoneId) -> Result<(), EditError> {
         self.write_zone(id, "Remove Sample", Field::DELETED, Value::Flag(true))
     }
+    /// The zone plays another file now, as `zone` says, and has the name of that.
+    pub fn replace_sample(&mut self, id: ZoneId, zone: Zone, name: &str) -> Result<(), EditError> {
+        self.group("Replace Sample", |e| {
+            e.change_zone(id, zone)?;
+            e.write_zone(id, "Replace Sample", Field::NAME, name.into())
+        })
+    }
     fn write_zone(
         &mut self,
         id: ZoneId,
@@ -742,11 +749,8 @@ fn slide(set: &mut [Slice], i: usize, edit: &SliceEdit) -> Result<(), EditError>
                 z.sustain = z.sustain.map(|(a, b)| (shift(a), shift(b)));
             }
         }
-        _ => {
-            return Err(EditError::Impossible(
-                "Pull a border of a slice, or all of them.",
-            ));
-        }
+        // Nobody pulls the others.
+        _ => return Err(NO_BORDER),
     }
     Ok(())
 }
