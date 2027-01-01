@@ -194,7 +194,12 @@ impl Viewport {
         let Range { start, end } = heights;
         ZoomLevels {
             horizontal: horizontal as f32,
-            vertical: (self.track_height / start).ln() / (end / start).ln(),
+            // Very high lanes leave a single height.
+            vertical: if end > start {
+                (self.track_height / start).ln() / (end / start).ln()
+            } else {
+                1.0
+            },
         }
     }
 
@@ -461,5 +466,18 @@ mod tests {
             assert!((reached.horizontal - wanted.horizontal).abs() < 1e-3);
             assert!((reached.vertical - wanted.vertical).abs() < 1e-3);
         }
+    }
+
+    /// The lanes of the Piano Roll can be so high that all keys have the greatest height.
+    #[test]
+    fn a_single_height_has_a_level_and_stays() {
+        let view = Viewport {
+            track_height: 36.0,
+            ..Viewport::default()
+        };
+        let mut levels = view.zoom_levels(36.0..36.0);
+        assert_eq!(levels.vertical, 1.0);
+        levels.vertical = 0.3;
+        assert_eq!(view.factors_to(levels, 36.0..36.0).1, 1.0);
     }
 }
