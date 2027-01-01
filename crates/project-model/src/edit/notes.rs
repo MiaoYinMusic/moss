@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use super::automation::{AutomationWrite, check_bend, left_out, passed_points};
+use super::automation::{check_bend, left_out, passed_points};
 use super::{Made, title};
 use crate::project::value::Birth;
 use crate::{
@@ -892,13 +892,12 @@ impl Editor {
     ) -> Result<(), EditError> {
         let points = points.iter().map(|&(t, value)| (t, value, Bend::STRAIGHT));
         let points: Vec<_> = points.collect();
-        let write = self.begin_automation().writing(self, None);
-        self.write_controls_since(&write, source, kind, range, &points, fixed)
+        self.write_controls_since(self.begin_automation(), source, kind, range, &points, fixed)
     }
 
     pub(super) fn write_controls_since(
         &mut self,
-        write: &AutomationWrite,
+        pass: crate::AutomationPass,
         source: SourceId,
         kind: ControlKind,
         range: Range<Ticks>,
@@ -922,17 +921,8 @@ impl Editor {
                 check_amount(kind, value)?;
             }
             let events = lane_of(&editor.project.controls(source), kind);
-            let (lane, old) =
-                write.before_write(editor, &range, &events, kind.motion(), |id, doc| {
-                    let Birth::Control { source: from, .. } = doc.record(id.0)?.birth()? else {
-                        return None;
-                    };
-                    if *from != source {
-                        return None;
-                    }
-                    let control = crate::project::build_project::control(ControlId(id.0), doc)?;
-                    (control.kind == kind).then_some(control_point(&control))
-                });
+            let lane = pass.before_write(editor, &range, events.iter().copied());
+            let old = crate::Curve::of(kind.motion(), &lane);
             if old.is_none() && points.is_empty() {
                 return Ok(());
             }
@@ -953,7 +943,7 @@ impl Editor {
             if !step && left >= 0 && !lane.iter().any(|c| c.tick == left) {
                 new.insert(left, (was(left), Bend::STRAIGHT));
             }
-            editor.bend_before_write(&events, &lane, left, old.as_ref());
+            editor.bend_before_write(&events, &lane, left, bend);
             if !lane.iter().any(|c| c.tick == right) {
                 // The line that is cut goes on behind the range.
                 new.insert(right, (was(right), bend(right, MAX_TIME)));
@@ -1063,20 +1053,14 @@ fn thinned_steps(kind: ControlKind, points: &[(Ticks, f64)], tolerance: f64) -> 
 
 /// The events of one kind as points of a curve.
 pub(super) fn lane_of(controls: &[Control], kind: ControlKind) -> Vec<Point> {
-    controls
-        .iter()
-        .filter(|c| c.kind == kind)
-        .map(control_point)
-        .collect()
-}
-
-fn control_point(c: &Control) -> Point {
-    Point {
+    let lane = controls.iter().filter(|c| c.kind == kind);
+    lane.map(|c| Point {
         id: PointId(c.id.0),
         tick: c.tick,
         value: f64::from(c.amount),
         bend: c.bend,
-    }
+    })
+    .collect()
 }
 
 /// The events that [`Editor::place_controls`] deletes: those of the same kind

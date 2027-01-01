@@ -297,7 +297,7 @@ impl RegionLane {
     pub fn write(
         self,
         editor: &mut Editor,
-        write: &super::AutomationWrite,
+        pass: super::AutomationPass,
         range: Range<Ticks>,
         new: Vec<(Ticks, f64, Bend)>,
         fixed: f64,
@@ -322,7 +322,7 @@ impl RegionLane {
             let after = range.end.min(window.end);
             let span = window.first - window.zero..after - window.zero;
             let right = span.end;
-            editor.write_controls_since(write, window.source, self.kind, span, &points, fixed)?;
+            editor.write_controls_since(pass, window.source, self.kind, span, &points, fixed)?;
             if matches!(end, End::Hold)
                 && Some(window.last) == final_tick
                 && let Some(&(_, value, _)) = points.last()

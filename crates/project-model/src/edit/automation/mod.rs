@@ -9,10 +9,10 @@ mod stretches;
 
 use super::{finite, title};
 use crate::change::MixEdit;
-use crate::project::value::Birth;
+use crate::project::value::{Birth, Value};
 use crate::{
-    Automated, Bend, ChangeId, ChangeKind, Curve, Document, EditError, Editor, Field, MAX_TIME,
-    Motion, PersonId, Point, PointId, Ticks, TrackId,
+    Automated, Bend, ChangeId, ChangeKind, Curve, EditError, Editor, Field, MAX_TIME, Motion,
+    PersonId, Point, PointId, Ticks, TrackId,
 };
 pub use follow::{RegionAutomation, Standing};
 use regions::RegionLane;
@@ -27,53 +27,15 @@ const SAME: f64 = 1e-9;
 #[derive(Clone, Copy, Debug)]
 pub struct AutomationPass(pub Option<ChangeId>);
 
-pub(super) struct AutomationWrite {
-    start: usize,
-    rides: BTreeSet<ChangeId>,
-}
-
 impl AutomationPass {
-    pub(super) fn writing(
-        self,
-        editor: &Editor,
-        ride: Option<(Automated, &Range<Ticks>)>,
-    ) -> AutomationWrite {
+    /// Where the history goes on after it. If it is gone, nobody knows what was
+    /// here, so what others have written stays.
+    fn start(self, editor: &Editor) -> usize {
         let place = self.0.and_then(|id| editor.history.place(id));
-        let start = place.map_or(0, |place| place + 1);
-        let mut rides = BTreeSet::new();
-        if let Some((of, range)) = ride {
-            // A ride can cross this whole range without a sample inside it.
-            let overlaps = |change: &crate::Change| {
-                change.mix_edits().any(|edit| {
-                    matches!(edit, MixEdit::Ride(target, span)
-                        if target == of && span.start < range.end && range.start < span.end)
-                })
-            };
-            for step in &editor.history.steps[start..] {
-                let change = &step.change;
-                if change.author.person == editor.me() {
-                    continue;
-                }
-                let redone = match change.kind {
-                    ChangeKind::Redo(undo) => editor.history.undone_by(undo),
-                    _ => &[],
-                };
-                if overlaps(change)
-                    || redone
-                        .iter()
-                        .filter_map(|id| editor.history.step(*id))
-                        .any(|step| overlaps(&step.change))
-                {
-                    rides.insert(change.id);
-                }
-            }
-        }
-        AutomationWrite { start, rides }
+        place.map_or(0, |place| place + 1)
     }
-}
 
-impl AutomationWrite {
-    fn concurrent(&self, editor: &Editor, point: PointId) -> Option<ChangeId> {
+    fn concurrent(start: usize, editor: &Editor, point: PointId) -> Option<ChangeId> {
         // A partner can move or restore a point we created. Check every
         // current field, using its last write including Undo and Redo.
         // A ride also bends the line that it cuts, whose point is not its own.
@@ -82,139 +44,63 @@ impl AutomationWrite {
             .entries()
             .filter(|(field, _)| *field != Field::LINE_BEND)
             .filter_map(|(_, entry)| {
-                let change = editor.history.arrived_since(entry.stamp, self.start)?;
+                let change = editor.history.arrived_since(entry.stamp, start)?;
                 (change.author.person != editor.me()).then_some(change.id)
             })
             .max()
     }
 
-    /// The live points this write may replace, and the curve it cuts.
-    /// A partner's ride stays live but must not leave its value in our guard.
+    /// Exclude the other ride, including its guards. Otherwise undoing
+    /// that ride can leave its value in our guard. Unrelated edits outside
+    /// the cut still determine the slope leading into it.
     pub(super) fn before_write(
-        &self,
+        self,
         editor: &Editor,
         range: &Range<Ticks>,
-        points: &[Point],
-        motion: Motion,
-        read_point: impl Fn(PointId, &Document) -> Option<Point>,
-    ) -> (Vec<Point>, Option<Curve>) {
-        let mut overlapping = self.rides.clone();
-        overlapping.extend(
-            points
-                .iter()
-                .filter(|p| range.contains(&p.tick))
-                .filter_map(|p| self.concurrent(editor, p.id)),
-        );
+        points: impl Iterator<Item = Point> + Clone,
+    ) -> Vec<Point> {
+        let start = self.start(editor);
+        let overlapping: BTreeSet<_> = points
+            .clone()
+            .filter(|p| range.contains(&p.tick))
+            .filter_map(|p| Self::concurrent(start, editor, p.id))
+            .collect();
         if overlapping.is_empty() {
-            return (points.to_vec(), Curve::of(motion, points));
+            return points.collect();
         }
-        let mut origins = BTreeSet::new();
-        let mut kept = Vec::with_capacity(points.len());
-        for &point in points {
-            let Some(id) = self
-                .concurrent(editor, point.id)
-                .filter(|id| overlapping.contains(id))
-            else {
-                kept.push(point);
-                continue;
-            };
-            origins.insert(id);
-            // A redo makes a ride visible with a new stamp, but its bend keeps the old origin.
-            if let Some(step) = editor.history.step(id)
-                && let ChangeKind::Redo(undo) = step.change.kind
-                && let Some(record) = editor.document.record(point.id.0)
-            {
-                let undone = editor.history.undone_by(undo);
-                let redone = record.entries().filter_map(|(field, entry)| {
-                    (field != Field::LINE_BEND && entry.stamp == id).then_some(entry.origin)
-                });
-                origins.extend(
-                    redone
-                        .chain([record.created()])
-                        .filter(|id| undone.contains(id)),
-                );
-            }
-        }
-        if origins.is_empty() || motion == Motion::Step {
-            let curve = Curve::of(motion, &kept);
-            return (kept, curve);
-        }
-        // A cut changes the bend and can hide the other end of the old line.
-        let deleted: BTreeSet<_> = origins
-            .iter()
-            .filter_map(|id| editor.history.step(*id))
-            .flat_map(|step| &step.change.writes)
-            .filter(|write| write.deletes())
-            .map(|write| write.object)
-            .filter(|&id| {
-                editor.document.record(id).is_some_and(|record| {
-                    matches!(
-                        record.birth(),
-                        Some(Birth::Point { .. } | Birth::Control { .. })
-                    ) && !origins.contains(&record.created())
-                        && record.is_deleted()
-                        && record
-                            .entry(Field::DELETED)
-                            .is_some_and(|entry| origins.contains(&entry.origin))
-                })
+        points
+            .filter(|p| {
+                Self::concurrent(start, editor, p.id).is_none_or(|id| !overlapping.contains(&id))
             })
-            .collect();
-        let cut: BTreeSet<_> = kept
-            .iter()
-            .map(|p| p.id.0)
-            .chain(deleted.iter().copied())
-            .filter(|&id| {
-                editor
-                    .document
-                    .entry(id, Field::LINE_BEND)
-                    .is_some_and(|entry| origins.contains(&entry.origin))
+            .map(|mut point| {
+                let bend = editor.document.entry(point.id.0, Field::LINE_BEND);
+                if bend.is_some_and(|bend| overlapping.contains(&bend.origin)) {
+                    point.bend = Self::bend_before(&overlapping, editor, point.id);
+                }
+                point
             })
+            .collect()
+    }
+
+    /// The bend of a point before the last of these changes that gave it one.
+    fn bend_before(changes: &BTreeSet<ChangeId>, editor: &Editor, of: PointId) -> Bend {
+        let steps = editor.history.steps.iter().map(|step| &step.change);
+        let writes = steps.flat_map(|c| c.writes.iter().map(move |write| (c.id, write)));
+        let mut bends: Vec<_> = writes
+            .filter(|(_, write)| (write.object, write.field) == (of.0, Field::LINE_BEND))
+            .map(|(id, write)| (id, write.origin.unwrap_or(id), &write.value))
             .collect();
-        if cut.is_empty() && deleted.is_empty() {
-            let curve = Curve::of(motion, &kept);
-            return (kept, curve);
-        }
-        let mut prior = Document::default();
-        for &id in &deleted {
-            if let Some(record) = editor.document.record(id) {
-                for (field, entry) in record.entries() {
-                    if field != Field::DELETED && (field != Field::LINE_BEND || !cut.contains(&id))
-                    {
-                        prior.write(id, field, entry.clone());
-                    }
-                }
+        bends.sort_unstable_by_key(|bend| bend.0);
+        while let Some((_, origin, value)) = bends.pop() {
+            if changes.contains(&origin) {
+                bends.retain(|bend| bend.0 < origin);
+            } else if let Value::Number(bend) = value {
+                return Bend::new(*bend).unwrap_or_default();
+            } else {
+                break;
             }
         }
-        // What somebody has taken back does not count any more. The step that took it back does.
-        let undone = editor.history.undone();
-        for step in &editor.history.steps {
-            let change = &step.change;
-            for write in &change.writes {
-                let origin = write.origin.unwrap_or(change.id);
-                if (write.field == Field::LINE_BEND && cut.contains(&write.object)
-                    || write.field == Field::DELETED && deleted.contains(&write.object))
-                    && !origins.contains(&origin)
-                    && !undone.includes(change.id, (write.object, write.field))
-                {
-                    prior.write(write.object, write.field, write.entry(change.id));
-                }
-            }
-        }
-        let mut reference = kept.clone();
-        for point in &mut reference {
-            if cut.contains(&point.id.0) {
-                point.bend = prior
-                    .record(point.id.0)
-                    .map_or(Bend::STRAIGHT, |record| record.bend());
-            }
-        }
-        reference.extend(
-            deleted
-                .into_iter()
-                .filter_map(|id| read_point(PointId(id), &prior)),
-        );
-        reference.sort_by_key(|point| (point.tick, point.id));
-        (kept, Curve::of(motion, &reference))
+        Bend::STRAIGHT
     }
 }
 
@@ -581,9 +467,8 @@ impl Editor {
                 check_bend(of.motion(), *bend)?;
             }
             editor.note_mix(MixEdit::Ride(of, range.clone()));
-            let write = pass.writing(editor, Some((of, &range)));
             if let Some(lane) = lane {
-                return lane.write(editor, &write, range, new, fixed, end);
+                return lane.write(editor, pass, range, new, fixed, end);
             }
             if of == Automated::Tempo {
                 // It begins at the start of the song and has ramps.
@@ -591,11 +476,9 @@ impl Editor {
                     "the tempo is not written like a fader. Write its changes with write_tempo",
                 ));
             }
-            let points = editor.project.points(of);
-            let (list, old) =
-                write.before_write(editor, &range, &points, of.motion(), |id, doc| {
-                    crate::project::mixing::point(id, of, doc)
-                });
+            let live = editor.project.points(of);
+            let list = pass.before_write(editor, &range, live.iter().copied());
+            let old = Curve::of(of.motion(), &list);
             let was = |tick: Ticks| old.as_ref().map_or(fixed, |curve| curve.at(tick as f64));
             let bend = |from, to| (old.as_ref()).map_or(Bend::STRAIGHT, |c| c.bend_at(from, to));
             let (before, after) = (range.start - 1, range.end);
@@ -622,7 +505,7 @@ impl Editor {
             let [(before, left), (after, right)] = ends;
             // The line that is cut goes on behind the range.
             let rest = bend(after, MAX_TIME);
-            editor.bend_before_write(&points, &list, before, old.as_ref());
+            editor.bend_before_write(&live, &list, before, bend);
             let first = new.first().map_or(right, |p| p.1);
             if before >= 0
                 && !is_there(before)
@@ -801,18 +684,19 @@ impl Editor {
 
     pub(super) fn bend_before_write(
         &mut self,
-        points: &[Point],
+        live: &[Point],
         kept: &[Point],
         before: Ticks,
-        old: Option<&Curve>,
+        bend: impl FnOnce(Ticks, Ticks) -> Bend,
     ) {
-        let end = |points: &[Point]| points.partition_point(|p| p.tick <= before);
-        // If the other ride comes first, its guard still ends the line in the song.
-        if let Some(point) = points[..end(points)].last()
-            && kept[..end(kept)].last().is_some_and(|p| p.id == point.id)
-            && let Some(old) = old
+        // A guard from an earlier ride can still end the live line.
+        if let Some(point) = live.iter().rfind(|p| p.tick <= before)
+            && kept
+                .iter()
+                .rfind(|p| p.tick <= before)
+                .is_some_and(|p| p.id == point.id)
         {
-            self.bend_line(point, old.bend_at(point.tick, before));
+            self.bend_line(point, bend(point.tick, before));
         }
     }
 
