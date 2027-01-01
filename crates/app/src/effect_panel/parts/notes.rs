@@ -2,7 +2,7 @@
 //! follow the tempo.
 
 use super::{Frame, heading, look, placed};
-use crate::effect_panel::drawing::{Shape, circle_contour};
+use crate::effect_panel::drawing::{Shape, circle_contour, made_for, on_edge, whole};
 use crate::effect_panel::family::live::{Picture, Shown};
 use crate::effect_panel::pull::Pull;
 use crate::effect_panel::{Panel, Pos, Rect};
@@ -81,12 +81,17 @@ impl Keys {
         let mut before = 0;
         keys.filter_map(move |key| {
             let sharp = sharp(key);
-            let left = b.left() + width * before as f32;
+            let boundary = |n: usize| on_edge(b.left() + width * n as f32);
+            let left = boundary(before);
             before += usize::from(!sharp);
             let (x, wide, high) = if sharp {
-                (left - width * 0.3, width * 0.6, b.size.height * 0.58)
+                let wide = whole(width * 0.6);
+                let foot = on_edge(b.top() + b.size.height * 0.58);
+                (on_edge(left - wide * 0.5), wide, foot - b.top())
             } else {
-                (left, width - px(1.), b.size.height)
+                // The gaps between the keys are all of the same width.
+                let right = boundary(before) - whole(px(1.));
+                (left, right - left, b.size.height)
             };
             let rect = Rect::new(point(x, b.top()), size(wide, high)).intersect(&b);
             (rect.size.width > px(0.) && rect.size.height > px(0.)).then_some((key, sharp, rect))
@@ -366,7 +371,8 @@ impl RenderOnce for Touch {
             place.set(b);
             let mut path = PathBuilder::fill();
             for (key, width) in edges {
-                if let Some(rect) = key.and_then(|key| keys.place(b, key)) {
+                let rect = made_for(w.scale_factor(), || keys.place(b, key?));
+                if let Some(rect) = rect {
                     edge(&mut path, rect, px(width));
                 }
             }
@@ -698,6 +704,35 @@ mod tests {
         assert!(!has(&outside, 64, Look::Asleep, 0.));
 
         assert_eq!(draw(&[], None, &[64]).len(), draw(&[], None, &[]).len() + 1);
+    }
+
+    #[test]
+    fn the_gaps_between_the_keys_are_equal_where_one_sees_their_pixels() {
+        let keys = Keys {
+            from: 36,
+            count: 61,
+        };
+        for scale in [1., 1.25] {
+            for width in (300..700).step_by(4) {
+                let b = Rect::new(point(px(16.), px(8.)), size(px(width as f32), px(72.)));
+                let all: Vec<_> = made_for(scale, || keys.places(b).collect());
+                let pixels = |at: Pixels| f32::from(at) * scale;
+                for (key, _, rect) in &all {
+                    for edge in [rect.left(), rect.right(), rect.top(), rect.bottom()] {
+                        let off = pixels(edge) - pixels(edge).round();
+                        assert!(off.abs() < 0.01, "{key} in {width}, {scale}: {rect:?}");
+                    }
+                }
+                let of = |sharps| all.iter().filter(move |(_, sharp, _)| *sharp == sharps);
+                for (this, next) in of(false).zip(of(false).skip(1)) {
+                    let gap = pixels(next.2.left()) - pixels(this.2.right());
+                    assert!((gap - 1.).abs() < 0.01, "{gap} in {width}, {scale}");
+                }
+                let widths: Vec<_> = of(true).map(|it| pixels(it.2.size.width)).collect();
+                let is_equal = widths.iter().all(|wide| (wide - widths[0]).abs() < 0.01);
+                assert!(is_equal, "{width}, {scale}: {widths:?}");
+            }
+        }
     }
 
     #[test]

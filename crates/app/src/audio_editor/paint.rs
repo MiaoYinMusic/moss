@@ -9,7 +9,9 @@ use crate::commands::{
 use crate::musical_time::Position;
 use crate::piano_roll::key_name;
 use crate::timeline::paint::{mark_peak, wave_span};
-use crate::widgets::editor_paint::{label, paint_lines, paint_tag, rect, vertical};
+use crate::widgets::editor_paint::{
+    at_least_a_pixel, label, paint_lines, paint_tag, rect, vertical,
+};
 use crate::widgets::icons::Icon;
 use crate::widgets::{MenuLine, theme};
 use gpui::{
@@ -516,13 +518,22 @@ impl AudioEditor {
         for region in &c.regions {
             let left = self.x(region.clip.start as f64);
             let right = self.x(region.until() as f64);
-            // Of many pieces on one pixel, one is enough.
-            let is_tiny = right - left < pixel && (right - painted).abs() < pixel;
-            if right <= lane.left() || left >= lane.right() || is_tiny {
+            if right <= lane.left() || left >= lane.right() {
                 continue;
             }
-            self.paint_region(region, window, cx);
-            painted = right;
+            let whole = Rect::from_corners(point(left, lane.top()), point(right, lane.bottom()));
+            let shown = at_least_a_pixel(window, whole);
+            let end = window.pixel_snap(shown.right());
+            // Of many pieces on one pixel, one is enough. A long region below is none of them.
+            if right - left < pixel && end == painted {
+                continue;
+            }
+            if shown == whole {
+                self.paint_region(region, window, cx);
+            } else {
+                self.paint_speck(region, shown, window);
+            }
+            painted = end;
         }
         if self.pitch_mode() {
             if let Some(d) = &self.pitch.drag {
@@ -553,6 +564,34 @@ impl AudioEditor {
         self.paint_drag(c, bounds, window, cx);
     }
 
+    /// Of a region that is thinner than a pixel, one can only see that it is there.
+    fn paint_speck(&self, region: &AudioRegion, place: Rect, window: &mut Window) {
+        let top = self.waves().top();
+        let title = Rect::from_corners(place.origin, point(place.right(), top));
+        rect(window, title, self.title_colors(region).0);
+        if !self.pitch_mode() {
+            let body = Rect::from_corners(point(place.left(), top), place.bottom_right());
+            rect(window, body, self.body_color(region));
+        }
+    }
+
+    fn body_color(&self, region: &AudioRegion) -> Hsla {
+        let mut color = region.colors.body;
+        if self.is_selected(region.clip.id) {
+            color.l += 0.04;
+        }
+        color
+    }
+
+    /// Of the title and of the name in it.
+    fn title_colors(&self, region: &AudioRegion) -> (Hsla, Hsla) {
+        let colors = region.colors;
+        match self.is_selected(region.clip.id) {
+            true => (theme::selected(colors.wave), theme::on(theme::text())),
+            false => (theme::under_text(colors.title), theme::text()),
+        }
+    }
+
     fn paint_region(&self, region: &AudioRegion, window: &mut Window, cx: &mut App) {
         let (clip, colors) = (&region.clip, region.colors);
         let map = self.map(region);
@@ -575,10 +614,6 @@ impl AudioEditor {
                 );
                 // What a loop repeats can only be changed in its first pass.
                 let strength = if is_first { 1.0 } else { 0.45 };
-                let mut color = colors.body;
-                if self.is_selected(clip.id) {
-                    color.l += 0.04;
-                }
                 if self.pitch_mode() {
                     window.with_content_mask(Some(ContentMask { bounds: body }), |window| {
                         // Behind the notes, which are what this is about, one is enough.
@@ -587,14 +622,15 @@ impl AudioEditor {
                         self.paint_pitches(region, body, pass, window, cx);
                     });
                 } else {
-                    rect(window, body, color.opacity(strength));
+                    rect(window, body, self.body_color(region).opacity(strength));
                     self.paint_tints(region, &map, pass, body, window);
                     let ink = colors.wave.opacity(strength);
                     let waves = channels_of(body, region.is_stereo());
                     self.paint_wave(region, &map, pass, &waves, ink, window);
                     if let [_, (_, right)] = waves.as_slice() {
                         let height = px(1.0 / window.scale_factor());
-                        let line = Rect::new(right.origin, size(body.size.width, height));
+                        let start = point(body.left(), window.pixel_snap(right.top()));
+                        let line = Rect::new(start, size(body.size.width, height));
                         rect(window, line, theme::border().opacity(strength));
                     }
                     if period != clip.length {
@@ -636,16 +672,11 @@ impl AudioEditor {
         if left >= right {
             return;
         }
-        let colors = region.colors;
-        let (color, name) = match self.is_selected(region.clip.id) {
-            true => (theme::selected(colors.wave), theme::on(theme::text())),
-            false => (theme::under_text(colors.title), theme::text()),
-        };
-        let bounds = Rect::from_corners(
-            point(left, lane.top()),
-            // A gap keeps it apart from the next one.
-            point((right - px(1.0)).max(left), self.waves().top()),
-        );
+        let (color, name) = self.title_colors(region);
+        // A gap keeps it apart from the next one, if there is room.
+        let pixel = px(1.0 / window.scale_factor());
+        let end = (right - px(1.0)).max(left + pixel).min(right);
+        let bounds = Rect::from_corners(point(left, lane.top()), point(end, self.waves().top()));
         rect(window, bounds, color);
         if bounds.size.width < px(2.0 * 6.0) {
             return;
@@ -710,7 +741,7 @@ impl AudioEditor {
         let mut waves: Vec<_> = (waves.iter())
             .map(|&(channel, body)| {
                 // The middle line shows where there is silence.
-                let start = point(body.left(), body.center().y);
+                let start = point(body.left(), window.pixel_snap(body.center().y));
                 rect(window, Rect::new(start, size(body.size.width, pixel)), ink);
                 let span = wave_span(body, body, gain, self.wave_zoom, pixel);
                 (channel, body, span, Vec::new())

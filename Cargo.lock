@@ -4457,6 +4457,7 @@ dependencies = [
  "libc",
  "moss-project-model",
  "objc2-core-audio",
+ "objc2-core-audio-types",
  "rtrb",
  "windows-sys 0.61.2",
 ]

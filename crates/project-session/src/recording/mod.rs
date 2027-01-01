@@ -1309,9 +1309,7 @@ impl Recording {
     /// Closes both inputs before anything opens with another buffer size. Returns the recording
     /// input's ID if it was open.
     ///
-    /// On a Mac, an open input would get a buffer of the new size, and then its callback in
-    /// coreaudio-rs asks Core Audio for the format. That waits for whoever changes the size, who
-    /// waits for the callback, so Moss would stand still for good.
+    /// So it opens with the new size, too, and never gets another one in the middle of a stream.
     ///
     /// Until it is open again, it counts as lost: no other one takes its place.
     pub fn close_for_new_size(&mut self, core: &mut Core) -> Option<String> {

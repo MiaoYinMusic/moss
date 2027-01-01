@@ -3,7 +3,7 @@
 
 use super::live::{Beat, LEFT, OF_DECAY, PALE, SPAN, TIME, WIDE, strike_at};
 use super::*;
-use parts::look::{Way, grip_at, name, name_to_pull};
+use parts::look::{AROUND_BARS, Way, grip_at, name, name_to_pull};
 use parts::tags::{Side, names};
 use pull::Pull;
 
@@ -66,8 +66,8 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
     if strike.of_decay().is_some() {
         let percent = f64::from(scale(OF_DECAY));
         let mut at = point(place(start + percent * value(Of::Decay)), axis);
-        if at.x - hold.x < px(24.) {
-            at.y -= px(25.);
+        if at.x - hold.x < px(AROUND_BARS) {
+            at.y -= px(AROUND_BARS);
         }
         let id = id(Of::Decay);
         let turn = move |to: Pos| vec![(id, (time(to) - start) / percent)];

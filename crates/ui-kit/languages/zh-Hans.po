@@ -10835,6 +10835,9 @@ msgstr "macOS 无法打开文件面板。{error}"
 msgid "macOS could not open the window. {error}"
 msgstr "macOS 无法打开窗口。{error}"
 
+msgid "macOS refused it (error {status})"
+msgstr "macOS 拒绝了（错误 {status}）"
+
 msgid "make aliases on other instruments independent before changing these plug-ins"
 msgstr "其他乐器上有替身。请先选取“将替身转换为片段拷贝”，再更改这些插件"
 

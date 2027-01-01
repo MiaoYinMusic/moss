@@ -1,5 +1,7 @@
 //! The audio inputs and outputs of this computer.
 
+#[cfg(target_os = "macos")]
+pub(super) mod device_stream;
 #[cfg_attr(target_os = "linux", path = "host_clock_linux.rs")]
 #[cfg_attr(windows, path = "host_clock_windows.rs")]
 pub(super) mod host_clock;

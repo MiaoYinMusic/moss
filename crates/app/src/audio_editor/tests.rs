@@ -7,7 +7,9 @@ use crate::commands::{
 };
 use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
-use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
+use moss_project_model::{
+    ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE as BAR, demo,
+};
 use moss_project_session::Transient;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -967,6 +969,127 @@ fn adjacent_peaks_over_full_scale_share_one_red_line_even_when_zoomed(cx: &mut T
         assert!(lines.iter().any(|b| b.top() == waves.top()));
         assert!(lines.iter().any(|b| b.bottom() == waves.bottom()));
     });
+}
+
+impl Rig<'_> {
+    /// As far zoomed out as possible, at `scale` device pixels for a point: 100 regions that are
+    /// `length` long, and one begins `every` ticks after the other.
+    fn zoom_out(&mut self, scale: f32, every: Ticks, length: Ticks) {
+        let window = self.cx.window_handle();
+        self.cx.simulate_window_scale_factor_change(window, scale);
+        self.cx.run_until_parked();
+        self.editor.update(self.cx, |editor, cx| {
+            let content = editor.content.as_mut().unwrap();
+            let mut region = content.regions[0].clone();
+            region.clip.length = length;
+            region.period = length;
+            let regions = (0..100).map(|i| {
+                region.clip.start = i * every;
+                region.clip.repeats_until = region.clip.end();
+                region.clone()
+            });
+            content.regions = regions.collect();
+            let extent = editor.extent();
+            editor.viewport.zoom_at(0., 1e-9, extent);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The titles and the bodies of all regions, and nothing that is narrower than a pixel.
+    fn titles_and_bodies(&mut self, scale: f32) -> [Vec<Rect>; 2] {
+        let title = self.drawn(|e| crate::widgets::theme::under_text(e.regions()[0].colors.title));
+        let body = self.drawn(|e| e.regions()[0].colors.body);
+        [title, body].map(|mut drawn| {
+            drawn.retain(|it| it.size.width >= px(0.99 / scale));
+            drawn
+        })
+    }
+}
+
+#[gpui::test]
+fn a_region_of_a_pixel_or_less_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    for scale in [1., 1.25, 1.5, 2.] {
+        // A point is a bar. They begin everywhere between two pixels.
+        for length in [BAR / 4, BAR * 13 / 10] {
+            rig.zoom_out(scale, 337 * BAR / 100, length);
+            let there = rig.titles_and_bodies(scale).map(|drawn| drawn.len());
+            assert_eq!(there, [100, 100], "at {scale}, {length} long");
+        }
+    }
+}
+
+#[gpui::test]
+fn many_short_regions_beside_each_other_leave_no_gap(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let length = 3 * BAR / 10;
+        rig.zoom_out(scale, length, length);
+        for mut drawn in rig.titles_and_bodies(scale) {
+            drawn.sort_by(|a, b| f32::from(a.left()).total_cmp(&b.left().into()));
+            let ends = drawn.windows(2).map(|it| it[1].left() - it[0].right());
+            assert!(ends.into_iter().all(|gap| gap < px(0.01)), "at {scale}");
+            let all = drawn.last().unwrap().right() - drawn[0].left();
+            assert!((all - px(30.)).abs() < px(1.), "at {scale}: {all}");
+        }
+    }
+}
+
+/// Regions can lie over each other. They come from the lowest to the highest.
+#[gpui::test]
+fn a_thin_region_over_a_long_one_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    let [below, above] = [1, 2].map(crate::widgets::theme::track);
+    for scale in [1., 1.25, 1.5, 2.] {
+        rig.zoom_out(scale, 10 * BAR, BAR * 2 / 5);
+        rig.editor.update(rig.cx, |editor, cx| {
+            let regions = &mut editor.content.as_mut().unwrap().regions;
+            regions.truncate(20);
+            let mut long = regions[0].clone();
+            long.clip.length = 300 * BAR;
+            long.period = long.clip.length;
+            long.clip.repeats_until = long.clip.end();
+            long.colors = below;
+            for region in regions.iter_mut() {
+                region.colors = above;
+            }
+            regions.insert(0, long);
+            cx.notify();
+        });
+        rig.cx.run_until_parked();
+        let mut there = rig.drawn(|_| above.body);
+        there.retain(|it| it.size.width >= px(0.99 / scale));
+        assert_eq!(there.len(), 20, "at {scale}");
+    }
+}
+
+#[gpui::test]
+fn silence_is_a_line_on_every_display_and_at_every_height(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
+    for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
+        let window = rig.cx.window_handle();
+        rig.cx.simulate_window_scale_factor_change(window, scale);
+        for height in 200..360 {
+            rig.cx.simulate_resize(size(px(1040.0), px(height as f32)));
+            rig.cx.run_until_parked();
+            let middle = rig.read(|e| e.waves().center().y);
+            let ink = rig.drawn(|e| e.regions()[0].colors.wave);
+            let mut border = rig.drawn(|_| crate::widgets::theme::border());
+            border.retain(|it| (it.top() - middle).abs() <= px(1.0));
+            let pixel = px(0.99 / scale);
+            let lines = [ink, border].map(|drawn| {
+                let wide = drawn.iter().filter(|it| it.size.width > px(100.0));
+                wide.filter(|it| it.size.height >= pixel).count()
+            });
+            // One for each channel, and one between them.
+            assert_eq!(lines, [2, 1], "at {scale}, {height} high");
+        }
+    }
 }
 
 #[gpui::test]

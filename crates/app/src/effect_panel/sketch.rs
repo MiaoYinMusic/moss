@@ -1,6 +1,6 @@
 //! The small picture of a preset in its list.
 
-use super::drawing::{Shape, curve, cycle_places, filled, straight};
+use super::drawing::{Shape, curve, cycle_places, filled, made_for, straight};
 use super::{Pos, Rect};
 use gpui::{Canvas, Hsla, canvas, point, px, rgba};
 
@@ -76,7 +76,8 @@ impl Sketch {
         canvas(
             |_, _, _| (),
             move |b: Rect, (), w, _| {
-                for (path, color) in sketch.shapes(b, front) {
+                let shapes = made_for(w.scale_factor(), || sketch.shapes(b, front));
+                for (path, color) in shapes {
                     w.paint_path(path, color);
                 }
             },

@@ -6,16 +6,64 @@ use crate::widgets::editor_paint::path;
 use crate::widgets::parameters::around;
 use crate::widgets::theme;
 use gpui::{Background, Hsla, Path, PathBuilder, Pixels, Window, canvas, point, px, size};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::Hash;
 
 /// A line or a surface of a picture.
 pub(super) type Shape = (Path, Background);
 
+thread_local! {
+    /// Pixels for a point where the picture is seen that is made just now. No argument, because what
+    /// draws a picture gets only its bounds.
+    static SCALE: Cell<f32> = const { Cell::new(2.) };
+}
+
+/// Makes shapes for a display with so many pixels for a point. Level and upright lines lie on whole
+/// pixels there, see [`whole`].
+pub(super) fn made_for<T>(scale: f32, make: impl FnOnce() -> T) -> T {
+    let before = SCALE.replace(scale);
+    let made = make();
+    SCALE.set(before);
+    made
+}
+
+/// A width in whole pixels, and at least one, where a display has fewer than two for a point. A
+/// line between two pixels would be twice as wide there and half as bright as one that fits. With
+/// Retina nobody sees that, and everything stays as it is.
+pub(super) fn whole(width: Pixels) -> Pixels {
+    match SCALE.get() {
+        scale if scale < 2. => px((f32::from(width) * scale).round().max(1.) / scale),
+        _ => width,
+    }
+}
+
+/// The edge of a pixel that is nearest to this place, on the same displays. GPUI rounds the corner
+/// of each element like this.
+pub(super) fn on_edge(at: Pixels) -> Pixels {
+    match SCALE.get() {
+        scale if scale < 2. => px((f32::from(at) * scale - 0.5).ceil() / scale),
+        _ => at,
+    }
+}
+
+/// The middle of a line that is so wide, which [`whole`] has rounded: that of a pixel if the line
+/// has an odd number of them. Between two it is the one above or left, as in the grips that stand
+/// on a line.
+fn middle(at: Pixels, width: Pixels) -> Pixels {
+    match SCALE.get() {
+        scale if scale < 2. && (f32::from(width) * scale).round() % 2. == 1. => {
+            px(((f32::from(at) * scale).ceil() - 0.5) / scale)
+        }
+        _ => on_edge(at),
+    }
+}
+
 /// The shapes of a picture, until something in it changes.
 #[derive(Default)]
 struct Picture {
-    of: Option<(Rect, Vec<f64>)>,
+    /// Where it is, pixels for a point there, and its numbers.
+    of: Option<(Rect, f32, Vec<f64>)>,
     shapes: Vec<Shape>,
     #[cfg(test)]
     times_made: usize,
@@ -37,13 +85,13 @@ impl<K: Eq + Hash> Kept<K> {
 
     /// Where a picture is, once it has been drawn.
     pub(super) fn bounds(&self, key: K) -> Option<Rect> {
-        self.0.get(&key)?.of.as_ref().map(|(b, _)| *b)
+        self.0.get(&key)?.of.as_ref().map(|(b, ..)| *b)
     }
 
     /// The numbers that a picture was made of.
     #[cfg(test)]
     pub(super) fn made_of(&self, key: K) -> Vec<f64> {
-        self.0[&key].of.clone().unwrap().1
+        self.0[&key].of.clone().unwrap().2
     }
 
     #[cfg(test)]
@@ -51,7 +99,8 @@ impl<K: Eq + Hash> Kept<K> {
         self.0.get(&key).map_or(0, |picture| picture.times_made)
     }
 
-    /// Paints what is kept of a picture, and makes it again only if its bounds or numbers change.
+    /// Paints what is kept of a picture, and makes it again only if its bounds, its numbers or the
+    /// display change.
     pub(super) fn paint(
         &mut self,
         key: K,
@@ -61,9 +110,10 @@ impl<K: Eq + Hash> Kept<K> {
         make: impl FnOnce() -> Vec<Shape>,
     ) {
         let mut kept = self.0.remove(&key).unwrap_or_default();
-        let of = Some((b, of));
+        let scale = w.scale_factor();
+        let of = Some((b, scale, of));
         if kept.of != of {
-            kept.shapes = make();
+            kept.shapes = made_for(scale, make);
             kept.of = of;
             #[cfg(test)]
             {
@@ -111,12 +161,23 @@ pub(super) fn sketch(cycle: &[f32], color: Hsla) -> gpui::Canvas<()> {
     )
 }
 
-/// A line that keeps its corners.
+/// A line that keeps its corners. If it is level or upright, its edges are those of pixels.
 pub(super) fn straight(points: &[Pos], width: f32, color: impl Into<Background>) -> Option<Shape> {
     let (first, rest) = points.split_first()?;
-    let mut line = PathBuilder::stroke(px(width));
-    line.move_to(*first);
-    rest.iter().for_each(|point| line.line_to(*point));
+    let is_level = rest.iter().all(|point| point.y == first.y);
+    let is_upright = rest.iter().all(|point| point.x == first.x);
+    let mut width = px(width);
+    if is_level || is_upright {
+        width = whole(width);
+    }
+    let place = |at: &Pos| match (is_level, is_upright) {
+        (true, _) => point(at.x, middle(at.y, width)),
+        (_, true) => point(middle(at.x, width), at.y),
+        _ => *at,
+    };
+    let mut line = PathBuilder::stroke(width);
+    line.move_to(place(first));
+    rest.iter().for_each(|point| line.line_to(place(point)));
     Some((line.build().ok()?, color.into()))
 }
 
@@ -240,22 +301,140 @@ pub(super) fn surface_and_line(line: &[Pos], b: Rect, color: Hsla) -> Vec<Shape>
         .collect()
 }
 
+/// A level or upright line with an edge on both sides, each as wide as the line. So the line stays
+/// in the middle of them on every display while it moves.
+pub(super) fn edged(
+    points: &[Pos],
+    width: f32,
+    edge: impl Into<Background>,
+    color: impl Into<Background>,
+) -> Vec<Shape> {
+    let width = f32::from(whole(px(width)));
+    let edge = straight(points, 3. * width, edge);
+    let line = straight(points, width, color);
+    edge.into_iter().chain(line).collect()
+}
+
+/// Where the pieces of a shape begin. GPUI shows them only as a text.
+#[cfg(test)]
+pub(super) fn places(shape: &Shape) -> Vec<Pos> {
+    let text = format!("{:?}", shape.0);
+    let pieces = text.split("p0: Point { x: ").skip(1);
+    let place = |piece: &str| {
+        let (x, rest) = piece.split_once(", y: ")?;
+        let (y, _) = rest.split_once(' ')?;
+        Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
+    };
+    pieces.filter_map(place).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::effect_panel::wave::envelope_for_test;
     use crate::widgets::envelope::Handle;
+    use gpui::{Styled as _, VisualContext as _};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
-    /// Where the pieces of a shape begin. GPUI shows them only as a text.
-    fn places(shape: &Shape) -> Vec<Pos> {
-        let text = format!("{:?}", shape.0);
-        let pieces = text.split("p0: Point { x: ").skip(1);
-        let place = |piece: &str| {
-            let (x, rest) = piece.split_once(", y: ")?;
-            let (y, _) = rest.split_once(' ')?;
-            Some(point(px(x.parse().ok()?), px(y.parse().ok()?)))
-        };
-        pieces.filter_map(place).collect()
+    /// What one sees of a line with these ends and this width on a display with this scale, in its
+    /// pixels: its edges across its way.
+    fn edges(ends: [(f32, f32); 2], width: f32, scale: f32) -> [f32; 2] {
+        let points = ends.map(|(x, y)| point(px(x), px(y)));
+        let shape = made_for(scale, || straight(&points, width, theme::text())).unwrap();
+        edges_of(&shape, ends[0].1 == ends[1].1, scale)
+    }
+
+    fn edges_of(shape: &Shape, is_level: bool, scale: f32) -> [f32; 2] {
+        let across = places(shape).into_iter();
+        let across = across.map(|at| f32::from(if is_level { at.y } else { at.x }) * scale);
+        [
+            across.clone().fold(f32::MAX, f32::min),
+            across.fold(0., f32::max),
+        ]
+    }
+
+    #[test]
+    fn a_level_or_upright_line_lies_on_whole_pixels_where_one_sees_it() {
+        for scale in [1., 1.1, 1.25, 1.5, 1.75] {
+            for step in 0..400_u16 {
+                let at = 30. + 0.037 * f32::from(step);
+                for width in [0.9, 1., 1.2, 1.35, 1.6, 2.5] {
+                    for ends in [[(10., at), (90., at)], [(at, 10.), (at, 90.)]] {
+                        let [from, to] = edges(ends, width, scale);
+                        for edge in [from, to] {
+                            let off = (edge - edge.round()).abs();
+                            assert!(off < 0.01, "{width} at {at}, {scale}: {from} to {to}");
+                        }
+                        let wide = (width * scale).round();
+                        assert!((to - from - wide).abs() < 0.01, "{width} at {at}, {scale}");
+                        let off = (0.5 * (from + to) - at * scale).abs();
+                        assert!(off < 0.51, "{width} at {at}, {scale}: {off} beside");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Somebody moves the window from a display with Retina to one without, and back.
+    #[gpui::test]
+    fn a_picture_is_made_again_for_another_display(cx: &mut gpui::TestAppContext) {
+        let cx = cx.add_empty_window();
+        let window = cx.window_handle();
+        let kept = Rc::new(RefCell::new(Kept::default()));
+        for (scale, times) in [(2., 1), (2., 1), (1., 2), (1., 2), (2., 3)] {
+            cx.simulate_window_scale_factor_change(window, scale);
+            let room = size(px(40.), px(20.)).map(gpui::AvailableSpace::Definite);
+            let kept_here = kept.clone();
+            cx.draw(Pos::default(), room, |_, _| {
+                let paint = move |b: Rect, (), w: &mut Window, _: &mut gpui::App| {
+                    let line = || straight(&[b.origin, b.top_right()], 1., theme::text());
+                    let make = || line().into_iter().collect();
+                    kept_here.borrow_mut().paint(0, b, Vec::new(), w, make);
+                };
+                canvas(|_, _, _| (), paint).size_full()
+            });
+            assert_eq!(kept.borrow().times_made(0), times, "at {scale}");
+        }
+    }
+
+    /// A grip is an element five points thick, and GPUI rounds its edges by itself.
+    #[test]
+    fn a_line_goes_through_the_middle_of_its_grip() {
+        for step in 0..100_u16 {
+            let at = px(30. + 0.05 * f32::from(step));
+            let grip = made_for(1., || [-2.5, 2.5].map(|by| on_edge(at + px(by))));
+            let line = edges([(at.into(), 10.), (at.into(), 90.)], 1.2, 1.);
+            let middle = |[from, to]: [f32; 2]| 0.5 * (from + to);
+            assert_eq!(middle(line), middle(grip.map(f32::from)), "at {at}");
+        }
+    }
+
+    /// The playhead of the Drums. Else its dark edge goes from one side to the other on its way.
+    #[test]
+    fn a_line_stays_in_the_middle_of_its_edge_while_it_moves() {
+        for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
+            for step in 0..100_u16 {
+                let x = px(30. + 0.07 * f32::from(step));
+                let ends = [10., 90.].map(|y| point(x, px(y)));
+                let line = || edged(&ends, 1.2, theme::text_dim(), theme::text());
+                let both = made_for(scale, line);
+                let [edge, line] = [0, 1].map(|n| edges_of(&both[n], false, scale));
+                let [left, right] = [line[0] - edge[0], edge[1] - line[1]];
+                assert!(
+                    left > 0.9 && (left - right).abs() < 0.01,
+                    "{left}, {right} at {x}, {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn with_retina_a_line_stays_where_it_is() {
+        for scale in [2., 2.5, 3.] {
+            let [from, to] = edges([(10., 30.3), (90., 30.3)], 1.2, scale);
+            assert!((from / scale - 29.7).abs() < 1e-3 && (to / scale - 30.9).abs() < 1e-3);
+        }
     }
 
     #[test]

@@ -487,6 +487,20 @@ pub(in crate::effect_panel) mod tests {
         (panels, cx)
     }
 
+    #[gpui::test]
+    fn nothing_of_the_examples_vanishes_without_retina(cx: &mut TestAppContext) {
+        let looks = [homes::Look::default()];
+        for (device, family) in [
+            (Face::Fx(Effect::Reverb), &REVERB),
+            (Face::Fx(Effect::Compressor), &dynamics::DYNAMICS),
+            (Face::Midi(MidiEffect::Velocity), &notes::NOTES),
+            (Face::Midi(MidiEffect::Randomizer), &random::RANDOM),
+            (Face::Instrument(Instrument::Drums), &tiles::TILES),
+        ] {
+            homes::nothing_vanishes_without_retina(device, family, &looks, cx);
+        }
+    }
+
     struct Host {
         panels: Entity<Panels>,
         focus: FocusHandle,

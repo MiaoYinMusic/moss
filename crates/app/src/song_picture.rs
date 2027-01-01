@@ -25,6 +25,7 @@ use crate::project_window::people_panel::PersonData;
 use crate::project_window::workspace::person_colour;
 use crate::timeline::paint::colors;
 use crate::timeline::regions::sample_columns;
+use crate::widgets::editor_paint::at_least_a_pixel;
 use crate::widgets::theme::TrackColors;
 
 /// Changes with the song. Nothing if it cannot be read.
@@ -333,7 +334,8 @@ fn paint_wave(wave: &Wave, scale: &Scale, place: Bounds<Pixels>, color: Hsla, wi
             let (top, bottom) = (middle - half * high, middle - half * low);
             let height = (bottom - top).max(pixel);
             let bar = Bounds::new(point(x, top), size(pixel, height));
-            window.paint_quad(fill(bar, color));
+            // Silence between two pixels could still be lost.
+            window.paint_quad(fill(at_least_a_pixel(window, bar), color));
         }
         x += pixel;
     }
@@ -817,6 +819,37 @@ mod tests {
                 is_thin && quad.bounds.size.width.0 >= 1. && quad.bounds.size.height.0 >= 1.
             });
             assert_eq!(there.count(), wanted, "at {scale}");
+        }
+    }
+
+    #[gpui::test]
+    fn silence_is_a_line_on_every_display(cx: &mut gpui::TestAppContext) {
+        struct Silence;
+        impl gpui::Render for Silence {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                let paint = |place: Bounds<Pixels>, (), window: &mut Window, _: &mut App| {
+                    let wave: Wave = vec![Some((0., 0.)); COLUMNS].into();
+                    // One column, whose middle is on a pixel or just between two.
+                    let pixel = px(1. / window.scale_factor());
+                    let scale = Scale::of_bars(place.left(), px(120.));
+                    for i in 0..2_000 {
+                        let origin = place.origin + point(px(0.), pixel * (i as f32 / 2.));
+                        let place = Bounds::new(origin, size(pixel, px(20.)));
+                        paint_wave(&wave, &scale, place, gpui::white(), window);
+                    }
+                };
+                canvas(|_, _, _| (), paint).w(px(120.)).h(px(1_020.))
+            }
+        }
+        let (_, cx) = cx.add_window_view(|_, _| Silence);
+        cx.simulate_resize(size(px(120.), px(1_020.)));
+        for scale in [1., 1.25, 1.5, 2.] {
+            let window = cx.window_handle();
+            cx.simulate_window_scale_factor_change(window, scale);
+            cx.run_until_parked();
+            let quads = cx.update(|window, _| window.painted_quads());
+            let there = quads.iter().filter(|quad| quad.bounds.size.height.0 >= 1.);
+            assert_eq!(there.count(), 2_000, "at {scale}");
         }
     }
 }

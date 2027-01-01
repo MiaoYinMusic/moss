@@ -41,6 +41,26 @@ pub fn rect(window: &mut Window, b: Rect, color: Hsla) {
     }
 }
 
+/// GPUI moves the edges of a shape to whole pixels of the display. If both edges of something thin
+/// come to the same place, nothing is drawn. Then it gets the whole pixel that it lies in, and
+/// anything else stays as it is.
+///
+/// Only for what a person has to see: the level of an almost empty meter may vanish.
+pub fn at_least_a_pixel(window: &Window, mut b: Rect) -> Rect {
+    let scale = window.scale_factor();
+    let widen = |start: &mut Pixels, length: &mut Pixels| {
+        let end = *start + *length;
+        if *length > px(0.0) && window.pixel_snap(*start) == window.pixel_snap(end) {
+            let middle = f32::from(*start + *length / 2.0);
+            *start = px((middle * scale).floor() / scale);
+            *length = px(1.0 / scale);
+        }
+    };
+    widen(&mut b.origin.x, &mut b.size.width);
+    widen(&mut b.origin.y, &mut b.size.height);
+    b
+}
+
 pub fn vertical(window: &mut Window, x: Pixels, top: Pixels, bottom: Pixels, color: Hsla) {
     rect(
         window,
@@ -127,6 +147,7 @@ pub fn paint_tag(text: String, at: Point<Pixels>, bounds: Rect, window: &mut Win
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::VisualContext as _;
 
     #[gpui::test]
     fn a_tag_in_english_is_as_wide_as_guessed(cx: &mut gpui::TestAppContext) {
@@ -136,6 +157,38 @@ mod tests {
                 assert_eq!(tag_width(text, 40.0, 8.0, window), px(40.0));
             }
         });
+    }
+
+    #[gpui::test]
+    fn what_is_thinner_than_a_pixel_gets_the_one_it_lies_in(cx: &mut gpui::TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
+        for scale in [1.0, 1.1, 1.25, 1.5, 1.75, 2.0] {
+            let handle = cx.window_handle();
+            cx.simulate_window_scale_factor_change(handle, scale);
+            cx.update(|window, _| {
+                let snapped = |v: Pixels| f32::from(window.pixel_snap(v)) * scale;
+                for step in 0..1_000 {
+                    let at = px(300.0 + step as f32 * 0.037);
+                    for length in [0.01, 0.3, 0.75, 1.0 / scale, 1.0, 1.3, 7.0] {
+                        let before = Rect::new(point(at, at), size(px(length), px(length)));
+                        let after = at_least_a_pixel(window, before);
+                        let [from, to] = [after.left(), after.right()].map(snapped);
+                        assert!(to - from > 0.99, "{length} at {at}, {scale}");
+                        assert_eq!(after.left(), after.top());
+                        assert_eq!(after.size.width, after.size.height);
+                        if snapped(before.right()) - snapped(before.left()) > 0.99 {
+                            assert_eq!(after, before);
+                        } else {
+                            assert!((to - from - 1.0).abs() < 0.01);
+                            let middle = f32::from(before.center().x) * scale;
+                            assert!((from - 0.01..to + 0.01).contains(&middle));
+                        }
+                    }
+                    let nothing = Rect::new(point(at, at), size(px(0.0), px(0.0)));
+                    assert_eq!(at_least_a_pixel(window, nothing), nothing);
+                }
+            });
+        }
     }
 
     #[test]
