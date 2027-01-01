@@ -302,7 +302,7 @@ impl Panel {
                     picture.child(point.aria_value(t!("Time {time}, Level {level}", time, level)));
             }
         }
-        let drawings = button("", false)
+        let drawings = look::plain_button(false, false)
             .gap(px(5.))
             .child(t!("Drawings"))
             .child(icon(Icon::TriangleDown, 12., theme::text_dim()));
@@ -314,7 +314,7 @@ impl Panel {
         vec![
             area(width - 90., 10., 102., 24.).child(drawings),
             picture,
-            row(params, area(12., 234., width, 90.), &ids),
+            face::row(params, area(12., 234., width, 90.), &ids),
         ]
     }
 

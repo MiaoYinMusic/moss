@@ -19,8 +19,8 @@ impl Panel {
                     None,
                     Some((first + 2, 0.52 * TABLE.3)),
                 );
-                left.child(first_line(params, first))
-                    .child(area(378., 10., 142., 24.).child(params.control(first + 1, true)))
+                left.child(face::first_line(params, first))
+                    .child(area(378., 10., 142., 24.).child(face::field(params, first + 1)))
                     .child(params.handle(picture, pull))
             }
         };
@@ -32,7 +32,7 @@ impl Panel {
         ];
         for (y, knobs, width) in rows {
             let ids: Vec<_> = knobs.iter().map(|knob| first + knob).collect();
-            right = right.child(row(params, area(8., y, width, 104.), &ids));
+            right = right.child(face::row(params, area(8., y, width, 104.), &ids));
         }
         for y in [113., 219.] {
             right = right.child(area(12., y, 476., 1.).bg(theme::divider()));
@@ -44,8 +44,8 @@ impl Panel {
     pub(super) fn sub(&self, body: Div, params: &Parameters) -> Div {
         let half = |frame, first: u16, knobs: &[u16]| {
             card(frame, group_of(first))
-                .child(first_line(params, first))
-                .child(row(params, area(12., 204., 492., 110.), knobs))
+                .child(face::first_line(params, first))
+                .child(face::row(params, area(12., 204., 492., 110.), knobs))
         };
         body.child(half(HALVES[0], 4160, &[4161, 4162, 4163]))
             .child(half(HALVES[1], 4170, &[4171, 4172]))

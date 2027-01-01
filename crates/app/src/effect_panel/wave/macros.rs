@@ -2,7 +2,7 @@
 //! move many at once.
 
 use super::*;
-use widgets::parameters::ring;
+use parts::look::Ring;
 
 /// The text field for the name of a macro has an id behind these, which no knob has.
 const NAMES: u16 = 1;
@@ -72,24 +72,21 @@ impl Panel {
             }
         };
         let moves = self.moves(n);
-        let unit = parameter(id).to_unit(params.value(id)) as f32;
-        let (size, line) = if is_large { (90., 4.5) } else { (52., 3.5) };
-        let picture = canvas(
-            |_, _, _| (),
-            move |b, (), w, _| match is_large {
-                true => large_ring(b, unit, line, w),
-                false => ring(b, unit, line, w),
-            },
-        );
-        let value = div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD);
+        let on = !params.is_off();
+        let (size, ring) = match is_large {
+            true => (90., Ring::Large),
+            false => (52., Ring::Middle),
+        };
+        let ring = look::ring(params, &(id, ring).into(), is_large, on);
+        let value = div().text_size(px(14.));
         let value = match params.editor(id) {
             Some(editor) => div().w(px(80.)).child(editor),
-            None => value.child(said(params, id)),
+            None => value.child(look::value(params, id, on)),
         };
         let knob = centered().relative().flex_col().px(px(16.)).rounded(px(5.));
         let knob = knob
             .cursor(CursorStyle::ResizeUpDown)
-            .child(picture.size(px(size)))
+            .child(centered().size(px(size)).child(ring))
             .children(params.mark(id));
         let knob = params
             .knob(knob, id)
@@ -109,7 +106,7 @@ impl Panel {
                     .font_weight(FontWeight::MEDIUM)
                     .child(title),
             )
-            .child(knob.hover(lit_softly))
+            .child(knob)
             .child(div().h(px(18.)).child(value))
             .when(is_large, |d| {
                 let line = div().max_w(px(240.)).truncate().text_size(px(11.));

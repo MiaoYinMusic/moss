@@ -70,6 +70,10 @@ impl Parameters {
         self.is_framed = true;
     }
 
+    pub fn has_frames(&self) -> bool {
+        self.is_framed
+    }
+
     /// `ids` are those that this control turns. The name stands over the corner on the right,
     /// where words are rare, and leaves a grip free, which can be a point of a picture.
     pub(super) fn framed(

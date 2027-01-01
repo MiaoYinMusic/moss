@@ -110,7 +110,7 @@ pub(in crate::effect_panel) fn pages(
 }
 
 /// The name of a page or a part, on its light or without it.
-pub(super) fn name_color(is_open: bool, on: bool) -> Hsla {
+pub(in crate::effect_panel) fn name_color(is_open: bool, on: bool) -> Hsla {
     match is_open {
         true => look::signal(on, 0xc3f69c),
         false => rgb(look::INK).into(),

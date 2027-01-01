@@ -354,16 +354,6 @@ impl Parameters {
 
     /// Panics for an unknown parameter ID.
     pub fn control(&self, id: u16, compact: bool) -> Div {
-        self.sized(id, compact, 42.)
-    }
-
-    /// A knob whose ring is so wide, with its name and its value.
-    /// Panics for an unknown parameter ID.
-    pub fn dial(&self, id: u16, ring: f32) -> Div {
-        self.sized(id, false, ring)
-    }
-
-    fn sized(&self, id: u16, compact: bool, width: f32) -> Div {
         let p = self.parameter(id);
         let value = self.value(id);
         let root = centered().relative().size_full().flex_col();
@@ -445,7 +435,7 @@ impl Parameters {
                     .child(
                         div()
                             .relative()
-                            .size(px(width))
+                            .size(px(42.))
                             .when(quiet, |ring| ring.opacity(0.45))
                             .child(
                                 canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, 3., w))

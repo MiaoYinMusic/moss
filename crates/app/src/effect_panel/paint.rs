@@ -3,8 +3,6 @@
 use super::*;
 use crate::widgets::editor_paint::rect;
 
-pub(super) use crate::widgets::editor_paint::path;
-
 pub(super) fn horizontal(w: &mut Window, x: Pixels, right: Pixels, y: Pixels, color: Hsla) {
     rect(
         w,

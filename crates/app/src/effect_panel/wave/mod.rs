@@ -5,6 +5,7 @@
 mod bench;
 mod effects;
 mod envelope;
+mod face;
 mod filter;
 mod lfo;
 mod light;
@@ -23,9 +24,7 @@ mod voices;
 
 use super::drawing::{Kept, Shape, below, curve, dot, sketch, straight, surface_and_line};
 use super::instrument::named;
-use super::parts::{
-    self, Frame, between, card, field, heading, large_ring, lit_softly, placed, row,
-};
+use super::parts::{self, Frame, between, card, heading, lit_softly, placed};
 use super::pull::Pull;
 use super::*;
 use crate::presenters::wave_synth::{group_name, knob_title};
@@ -47,7 +46,7 @@ pub(super) use presets::{PLACES, preset_sketch};
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::Opening;
-use widgets::parameters::{button, name_of, value_of};
+use widgets::parameters::{name_of, value_of};
 
 /// How wide and high the window is.
 pub(super) const SIZE: (f32, f32) = (1064., 672.);
@@ -430,15 +429,12 @@ fn source_color(source: usize) -> Hsla {
     }
 }
 
-fn power(params: &Parameters, id: u16) -> Stateful<Div> {
-    parts::power(params, id, group_of(id))
-}
-
-fn first_line(params: &Parameters, switch: u16) -> Div {
-    parts::first_line(params, switch, group_of(switch))
-}
-
 impl Panel {
+    /// Whether it has the face of the family.
+    pub(super) fn has_look(&self) -> bool {
+        self.family.is_some() || self.is_wave()
+    }
+
     pub(super) fn is_wave(&self) -> bool {
         self.data.effect == Face::Instrument(Instrument::WaveSynth)
     }
@@ -541,10 +537,11 @@ impl Panel {
         let open = self.wave;
         let part = PARTS.iter().position(|(_, page)| *page == open.page);
         let parts = open.is_part();
+        let on = !self.data.bypassed;
         self.browser.look(w, cx);
         self.motion.way = self.motion.opening.way(open.has_small_stage(), w, cx);
-        self.motion.tabs = Some(Light::new("wave-tabs", 3, Some(open.tab()), w, cx));
-        self.motion.parts = parts.then(|| Light::new("wave-parts", PARTS.len(), part, w, cx));
+        self.motion.tabs = Some(Light::new("wave-tabs", 3, Some(open.tab()), on, w, cx));
+        self.motion.parts = parts.then(|| Light::new("wave-parts", PARTS.len(), part, on, w, cx));
     }
 
     /// The pictures show what the controls say.
@@ -717,7 +714,7 @@ impl Panel {
     fn part(&self, body: Div, cx: &Context<Self>) -> Div {
         let page = self.wave.page;
         let back = self.opens(
-            button("", false)
+            look::plain_button(false, false)
                 .gap(px(4.))
                 .child(icon(Icon::Back, 13., theme::text()))
                 .child(t!("Sound" as synth)),
@@ -758,10 +755,11 @@ impl Panel {
             .child(self.other_sources(cx))
             .child(area(950., 7., 80., 24.).child({
                 let text = t!("Matrix");
-                let face =
-                    button("", false)
-                        .gap(px(6.))
-                        .child(icon(Icon::Globals, 14., theme::text()));
+                let face = look::plain_button(false, false).gap(px(6.)).child(icon(
+                    Icon::Globals,
+                    14.,
+                    theme::text(),
+                ));
                 let open = self.wave.at(Page::Matrix);
                 // The tab in the title has the name.
                 self.opens(face.child(text), "modulations", text, open, cx)

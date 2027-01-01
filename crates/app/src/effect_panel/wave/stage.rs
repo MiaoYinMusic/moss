@@ -403,10 +403,14 @@ impl Render for Live {
                 |_, _, _| (),
                 move |b, (), w, cx| live.update(cx, |live, cx| live.paint(picture, b, w, cx)),
             );
-            let frame = placed(frame).rounded(px(6.)).bg(theme::lcd());
+            let frame = match picture {
+                // Each wave hides those behind it with this color.
+                Picture::Stage => look::stage(frame, true).bg(theme::lcd()),
+                _ => placed(frame).rounded(px(6.)).bg(theme::lcd()),
+            };
             frame.child(canvas.size_full())
         };
-        let card = |frame| placed(frame).rounded(px(7.)).bg(theme::card());
+        let card = |frame| look::lit(placed(frame));
         let uncovered = open.uncovered(way);
         // The first page lies there until the one that opens has covered it.
         let first = uncovered.map(|_| {

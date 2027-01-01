@@ -166,6 +166,11 @@ fn targets() -> Vec<Vec<Entry>> {
     columns
 }
 
+/// A cell with the face of a button.
+fn filled(cell: Stateful<Div>) -> Stateful<Div> {
+    look::raised(cell).bg(theme::control())
+}
+
 impl Panel {
     /// The pairs from top to bottom, and `None` for the last line.
     fn lines(&self) -> Vec<Option<Pair>> {
@@ -384,7 +389,7 @@ impl Panel {
         // Without it nobody sees that there are more lines, with the one for a new pair at the end.
         let rail = area(CARD.2 - 14., HEADER, 10., ROOM);
         let rail = rail.child((self.matrix.rail).draw(&self.matrix.scroll.0.borrow().base_handle));
-        let page = card(CARD, t!("Matrix")).bg(theme::card()).rounded(px(7.));
+        let page = look::lit(card(CARD, t!("Matrix")));
         body.child(page.children(titles).child(list).child(rail))
             .children(self.matrix_menu(cx))
     }
@@ -441,7 +446,7 @@ impl Panel {
                 let text = chosen.unwrap_or_else(|| title.into());
                 let face = cell(column, text.clone())
                     .px(px(10.))
-                    .bg(theme::control())
+                    .map(filled)
                     .text_color(color)
                     .child(div().flex_1().min_w_0().truncate().child(text));
                 at(column).child(face.child(icon(Icon::TriangleDown, 12., dim)))
@@ -456,7 +461,7 @@ impl Panel {
             let add = cell(Column::Last, t!("Add").into())
                 .justify_center()
                 .gap(px(6.))
-                .bg(theme::control())
+                .map(filled)
                 .text_color(color)
                 .child(icon(Icon::Plus, 13., color))
                 .child(t!("Add"));
@@ -493,7 +498,7 @@ impl Panel {
         let direction = cell(Column::Direction, text.into())
             .justify_center()
             .gap(px(6.))
-            .bg(theme::control())
+            .map(filled)
             .child(icon(sign, 14., theme::text()))
             .child(text);
         let via = m.via.map(|via| self.source_name(via));
@@ -501,7 +506,7 @@ impl Panel {
         let via = via.unwrap_or_else(|| t!("Off").into());
         let through = cell(Column::Via, via.clone())
             .px(px(8.))
-            .bg(theme::control())
+            .map(filled)
             .text_color(via_color)
             .child(div().flex_1().min_w_0().truncate().child(via))
             .child(icon(Icon::TriangleDown, 12., theme::text_dim()));

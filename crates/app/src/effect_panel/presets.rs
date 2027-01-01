@@ -7,7 +7,6 @@ use super::wave::menus::Of;
 use super::*;
 use crate::file_dialogs::ask;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::button;
 use crate::widgets::text_field::{TextField, TextFieldEvent};
 use crate::widgets::words;
 use gpui::{
@@ -1140,8 +1139,7 @@ impl Panel {
             let star = |p: &mut Self, cx: &mut Context<Self>| p.star(&name, !on, cx);
             panel.update(cx, star).ok();
         };
-        let ink =
-            (self.family.is_some() && on).then(|| look::signal(!self.data.bypassed, look::GOLD));
+        let ink = (self.has_look() && on).then(|| look::signal(!self.data.bypassed, look::GOLD));
         let (said, _) = name_and_use(preset);
         crate::favorites::star(said, on, true, size, "preset".into(), ink, toggle)
     }
@@ -1160,18 +1158,15 @@ impl Panel {
                      label: &'static str,
                      disabled: Option<&'static str>,
                      does: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-            let face = named(
-                button(label, false).font_weight(FontWeight::SEMIBOLD),
-                id.into(),
-                label,
-            );
+            let face = match disabled {
+                Some(_) => look::closed_button(),
+                None => look::plain_button(false, false),
+            };
+            let face = face.font_weight(FontWeight::SEMIBOLD).child(label);
+            let face = named(face, id.into(), label);
             let face = if let Some(tip) = disabled {
-                face.opacity(0.45)
-                    .cursor_default()
-                    .aria_description(tip)
-                    .tooltip(widgets::tip(tip))
+                face.aria_description(tip).tooltip(widgets::tip(tip))
             } else {
-                let face = face.hover(|s| s.bg(theme::control_hover()));
                 self.pressed(face, id, cx, move |p, _, w, cx| does(p, w, cx))
             };
             placed(frame).child(face)
@@ -1504,14 +1499,10 @@ impl Panel {
                 star.child(icon(Icon::Star, 20., theme::text_dim()))
             });
         let arrow = |id: &'static str, label: &'static str, sign, back| {
-            let face =
-                button("", false)
-                    .bg(gpui::rgba(0xffffff0c))
-                    .child(icon(sign, 17., theme::text()));
-            let face = named(face, id.into(), label)
-                .size(px(28.))
-                .flex_none()
-                .hover(|s| s.bg(theme::control_hover()));
+            let face = look::plain_button(false, false)
+                .bg(gpui::rgba(0xffffff0c))
+                .child(icon(sign, 17., theme::text()));
+            let face = named(face, id.into(), label).size(px(28.)).flex_none();
             self.pressed(face, id, cx, move |p, _, w, cx| p.step(back, w, cx))
         };
         let arrows = div()
@@ -1565,7 +1556,7 @@ impl Panel {
             .filter(|_| form.old.is_none())
             .map(|&name| {
                 let name = category_name(name);
-                let face = button("", false).px(px(10.)).gap(px(8.));
+                let face = look::plain_button(false, false).px(px(10.)).gap(px(8.));
                 let face = face
                     .child(div().flex_1().min_w_0().truncate().child(name))
                     .child(icon(Icon::TriangleDown, 12., theme::text_dim()));
@@ -1579,11 +1570,14 @@ impl Panel {
                 });
                 placed(places.category).child(choose)
             });
-        let ok = named(button(accept, true), "preset-ok".into(), accept);
+        let is_off = self.data.bypassed;
+        let ok = look::plain_button(is_off, true).child(accept);
+        let ok = named(ok, "preset-ok".into(), accept);
         let ok = self.pressed(ok, "preset-ok", cx, |p, _, w, cx| p.confirm_form(w, cx));
         let ok = placed(places.ok).child(ok);
         let text = t!("Cancel");
-        let cancel = named(button(text, false), "preset-cancel".into(), text);
+        let cancel = look::plain_button(false, false).child(text);
+        let cancel = named(cancel, "preset-cancel".into(), text);
         let cancel = self.pressed(cancel, "preset-cancel", cx, move |p, _, w, cx| {
             p.cancel_presets(cx);
             if places.background.is_some() {
@@ -1667,8 +1661,7 @@ impl Panel {
         let problem = preset.sound().err().map(|why| words::say(&why.to_string()));
         let family = places.background.is_some();
         let (color, dim) = match (is_loaded, &problem) {
-            (true, _) if family => (gpui::rgb(0xb4e98d).into(), theme::text_dim()),
-            (true, _) => (theme::accent(), theme::accent()),
+            (true, _) => (gpui::rgb(0xb4e98d).into(), theme::text_dim()),
             (_, None) => (theme::text(), theme::text_dim()),
             (_, Some(_)) => (
                 theme::text_dim().opacity(0.6),

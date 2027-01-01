@@ -178,6 +178,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 在共用的浏览器里选中预置后，先在本机试用。按 Esc 或执行撤销可结束试用，历史里不会新增一步。编辑声音会先保留试用中的预置。只打开“保存为…”不会保留它，保存时才会。浏览器关闭时，名称旁的箭头每按一次就载入一个预置。“复原”需要一个可读取且已改动的预置，“保存”还要求它是自己的预置。窗口把保存结果交给浏览器。保存失败时，浏览器会说明原因，保留表单和已输入的名称，方便重试。
 每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、各块，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。`own` 里的数值也算它所调节的旋钮的控件。
 窗口做好后，在 `Family::of` 注册设备。
+两个合成器没有 `Family`。Wave Synth 有自己的页面和弧线，`wave/face.rs` 用 `parts/look.rs` 里的部件，在自己的位置上画旋钮和字段。旧的 Synth 和铃声示例一样，用 `moss-ui-kit` 的普通控件。
 用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口，在 Mac 或没有屏幕的 Linux 上都可以。加上 `MOSS_CAPTURE_SCALE=1`，就得到一点只有一个像素的显示器上的画面，细线在那里可能消失。要截中文界面，Linux 上得装有中文字体。每个窗口的图片名称写在自己文件的 `captures::ROWS` 里，`capture.rs` 列出这些文件。
 用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics`、`effect-family-notes` 和 `effect-family-random` 分别是压缩器、Velocity 和 Randomizer。`effect-family-notice` 是所有人都听到检测信号时的压缩器。`effect-family-tiles`、`-tile`、`-card`、`-thing` 和 `-keyboard` 显示[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)示例：四块、打开的旋钮行、卡片、打击垫的菜单和宽键盘。除 `-thing` 以外都有以 `-low` 结尾的矮窗口。
 `effect-family-focus`、`-hand`、`-others`、`-automation`、`-quiet`、`-bus` 和 `-off` 显示混响的各种状态：按过 Tab、手里拿着手柄、别人正在调节、跟随曲线、不起作用、在总线上、已旁通。`-list` 和 `-grid` 打开带图示的列表和音符时值网格。

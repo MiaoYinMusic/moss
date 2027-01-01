@@ -883,6 +883,10 @@ impl Render for Panels {
             f.extent = extent;
             let frame = if layout.is_some() {
                 look::frame(div())
+            } else if panel.is_wave() {
+                // It had a line of its own, and its controls stay where they are.
+                let clear = gpui::transparent_black();
+                look::frame(div()).border_1().border_color(clear)
             } else {
                 div()
                     .rounded(px(10.))
