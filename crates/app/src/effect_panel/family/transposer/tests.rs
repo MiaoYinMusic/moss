@@ -994,3 +994,27 @@ fn the_grip_of_transpose_lies_under_the_hand(cx: &mut TestAppContext) {
     assert_eq!(value(&hands), f64::from(old));
     assert_eq!(hands.history(), steps);
 }
+
+#[gpui::test]
+fn a_pull_on_the_transpose_ruler_ends_when_the_song_changes(cx: &mut TestAppContext) {
+    let desk = open(cx, &[]);
+    let mut events = desk.cx.events(&desk.panels);
+    let from = crate::effect_panel::tests::center(desk.cx, "transpose");
+    let at = |n| from + gpui::point(px(pictures::ruler_x(n) - pictures::ruler_x(0)), px(0.));
+    let button = MouseButton::Left;
+    let none = Modifiers::none();
+    desk.cx.simulate_mouse_down(from, button, none);
+    desk.cx.simulate_mouse_move(at(12), button, none);
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        PanelEvent::Turn { knobs, finished: false, .. } if knobs == [(BY, 12.)]
+    ));
+
+    desk.panels
+        .update(desk.cx, |panels, cx| panels.song_changed(cx));
+    desk.cx.simulate_mouse_move(at(5), button, none);
+    desk.cx.simulate_mouse_up(at(5), button, none);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, PanelEvent::Turn { .. }), "{event:?}");
+    }
+}

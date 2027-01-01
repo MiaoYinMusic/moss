@@ -598,6 +598,7 @@ impl Panels {
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
+                p.give_up_hand(cx);
                 p.give_up_numbers(cx);
                 p.let_go(false, cx);
                 p.close_card(false, cx);

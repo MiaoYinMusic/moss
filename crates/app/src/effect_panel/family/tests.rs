@@ -480,6 +480,55 @@ impl Whole {
 }
 
 #[gpui::test]
+fn a_lost_mouse_release_does_not_turn_transpose_in_the_other_alternative(cx: &mut TestAppContext) {
+    use crate::commands::OpenAlternative;
+    use gpui::{MouseButton, MouseExitEvent};
+    use moss_project_model::ChangeId;
+    use transposer::{BY, TRANSPOSER};
+
+    let device = Face::Midi(MidiEffect::Transposer);
+    let (whole, cx) = Whole::open(cx, device, &TRANSPOSER, None);
+    let other = whole.document.update(cx, |document, _| {
+        let session = document.session_mut();
+        session.save_as(&whole.rig.song()).unwrap();
+        session.new_alternative("Slow").unwrap()
+    });
+    let frame = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|w, cx| whole.shell.update(cx, |shell, cx| shell.tick(w, cx)));
+        cx.run_until_parked();
+    };
+    let alternative = |cx: &VisualTestContext| {
+        cx.read(|cx| whole.document.read(cx).session().editor().alternative())
+    };
+    let setting = |cx: &VisualTestContext| {
+        cx.read(|cx| whole.document.read(cx).session().setting(whole.slot, BY))
+    };
+    frame(cx);
+    let from = center(cx, "knob-3020");
+    let to = from - point(px(0.), px(20.));
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(from, MouseButton::Left, none);
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    assert_ne!(setting(cx), Some(0.));
+
+    cx.dispatch_action(OpenAlternative { id: ChangeId::MAIN });
+    assert_eq!(alternative(cx), other);
+    cx.simulate_event(MouseExitEvent {
+        position: point(px(-1.), to.y),
+        pressed_button: None,
+        modifiers: none,
+    });
+    cx.dispatch_action(OpenAlternative { id: ChangeId::MAIN });
+    assert_eq!(alternative(cx), ChangeId::MAIN);
+    frame(cx);
+    cx.simulate_mouse_move(to, None, none);
+    frame(cx);
+    assert_eq!(setting(cx), Some(0.));
+    whole.close(cx);
+}
+
+#[gpui::test]
 fn the_family_side_chain_opens_its_menu_without_moving_the_panel(cx: &mut TestAppContext) {
     use crate::menus::Popup;
 
