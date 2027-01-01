@@ -176,6 +176,8 @@ The engine uses `Stretch` to convert between position and time from the start po
 
 ## Audio regions
 
+Moss keeps the whole recording in memory as 48 kHz stereo, even when a region only needs its waveform. On a Mac, Moss warns if the recordings used by the current alternative's audio regions and take folders need more than the computer's physical memory. It estimates the size from each file's length and counts each file once. Each alternative can show the warning once until the project is closed.
+
 Two tempo maps determine a region’s timeline length, one for the project and one for the recording.
 
 - **Recording tempo.** The project can change tempo while recording. Alongside `bpm`, a recording can have a map (`Field::TEMPO` on the source object, relative to beat zero). Without a map it uses constant `bpm`. Take folders work the same way.

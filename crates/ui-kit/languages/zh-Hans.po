@@ -8771,6 +8771,9 @@ msgstr "录音文件不见了。再次录音之前，请检查项目文件夹。
 msgid "The recording writer stopped unexpectedly. Open the project again and check the unfinished recordings."
 msgstr "写入录音的过程意外停止。请重新打开项目，检查未完成的录音。"
 
+msgid "The recordings in this project need more memory than this computer has. Split the project into smaller projects."
+msgstr "这台电脑的内存装不下此项目的录音。请将项目拆成几个较小的项目。"
+
 msgid "The region changed. Measure it again."
 msgstr "片段已更改。请重新测量。"
 

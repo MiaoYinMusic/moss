@@ -18,8 +18,8 @@ use std::collections::{BTreeSet, HashSet};
 use crate::change_table::{Entry, Record};
 use crate::project::value::{Birth, Value};
 use crate::{
-    Bpm, Clip, CompId, Document, Field, FileHash, MAX_TIME, ObjectId, PersonId, Project, SourceId,
-    SourceKind, Stroke, TakeFolderId, TakeId, Ticks, TrackKind,
+    Bpm, Clip, CompId, Document, Field, FileHash, MAX_TIME, ObjectId, PersonId, Project, Recording,
+    SourceId, SourceKind, Stroke, TakeFolderId, TakeId, Ticks, TrackKind,
 };
 
 /// As long as two takes of a comp are mixed where they meet, see `SEAM_SECONDS` of the
@@ -310,19 +310,25 @@ impl Project {
     }
 
     /// All recordings that a region can play: its own, or those of all its takes.
+    pub fn recordings_of(&self, clip: &Clip) -> impl Iterator<Item = &Recording> {
+        let folder = self.takes_of(clip);
+        let single = folder.is_none().then_some(clip.source);
+        let takes = folder
+            .into_iter()
+            .flat_map(|folder| folder.takes.iter().map(|take| take.source));
+        single
+            .into_iter()
+            .chain(takes)
+            .filter_map(move |source| self.recording(source))
+    }
+
+    /// The distinct files of those recordings, in take order.
     pub fn files_of(&self, clip: &Clip) -> Vec<FileHash> {
-        let sources: Vec<_> = match self.takes_of(clip) {
-            Some(folder) => folder.takes.iter().map(|take| take.source).collect(),
-            None => vec![clip.source],
-        };
-        let mut files = Vec::new();
         let mut seen = HashSet::new();
-        for recording in sources.iter().filter_map(|source| self.recording(*source)) {
-            if seen.insert(recording.file) {
-                files.push(recording.file);
-            }
-        }
-        files
+        self.recordings_of(clip)
+            .map(|recording| recording.file)
+            .filter(|&file| seen.insert(file))
+            .collect()
     }
 
     /// Returns whether only names changed. A different flex map can still

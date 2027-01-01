@@ -185,7 +185,7 @@ impl Sounds {
         // An old project can have settings missing even for a plug-in that
         // never rendered anything. Just looking at it must not make an edit.
         self.slots.unset_at_open = unset_slots(core.editor.project());
-        self.files.look_into(&core.store);
+        self.files = Files::open(&core.store);
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.imports.open(core);
@@ -219,6 +219,8 @@ impl Sounds {
             self.files.insert(file, sound);
             files.push(file);
         }
+        self.files
+            .check_recording_memory(core, has_edits || !files.is_empty());
         let urgent = self.bouncing.front().map_or(&[][..], Bouncing::needs);
         let needs = urgent.iter().chain(around.needs);
         let needs = needs

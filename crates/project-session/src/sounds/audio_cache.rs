@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use moss_media_files::{MediaError, Peaks, Sound, Store};
 use moss_project_model::{
-    FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
+    ChangeId, FileHash, FlexMode, PITCH_VERSION, PitchNote, Project, SourceId, TrackKind,
 };
 use moss_time_stretch::{Method, Point, Transient};
 
@@ -38,6 +38,7 @@ const fn or_unsupported(state: FileState) -> FileState {
 /// Sounds that nothing plays any more stay this long, because an undo may bring
 /// them back: 22 minutes in stereo.
 const MOST_UNUSED_BYTES: usize = 500_000_000;
+const BYTES_PER_FRAME: u64 = size_of::<[f32; 2]>() as u64;
 
 const REST: Duration = Duration::from_millis(300);
 const KEEP: Duration = Duration::from_secs(5);
@@ -45,6 +46,28 @@ const STRETCHERS: usize = 2;
 
 // Amortize thread startup and the wait for the next session tick over short cuts.
 const BATCH: usize = 32;
+
+#[cfg(target_os = "macos")]
+fn physical_memory() -> Option<u64> {
+    let mut bytes = 0_u64;
+    let mut size = size_of::<u64>();
+    // SAFETY: read one u64 into a buffer of that size without setting a new value.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"hw.memsize".as_ptr(),
+            (&raw mut bytes).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0 && size == size_of::<u64>() && bytes > 0).then_some(bytes)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn physical_memory() -> Option<u64> {
+    None
+}
 
 /// `None` if the file plays as it is.
 fn key(file: FileHash, shape: &Shape) -> Option<Key> {
@@ -200,6 +223,9 @@ pub(super) struct Files {
     pub shown: Vec<FileHash>,
     /// What the plan wants, the next to be heard first.
     wanted: Vec<FileHash>,
+    memory_limit: Option<u64>,
+    memory_checked_in: Option<ChangeId>,
+    warned_about_memory: BTreeSet<ChangeId>,
     /// What somebody listens to, if the song does not need it. Nothing waits for it.
     listened: Option<FileHash>,
     /// Counts the changes of these two.
@@ -236,11 +262,49 @@ enum Content {
 }
 
 impl Files {
+    pub fn open(store: &Store) -> Self {
+        let mut files = Self {
+            memory_limit: physical_memory(),
+            ..Self::default()
+        };
+        files.look_into(store);
+        files
+    }
+
     /// Remembers what the store has.
-    pub fn look_into(&mut self, store: &Store) {
+    fn look_into(&mut self, store: &Store) {
         let files = store.list().unwrap_or_default();
         self.here = files.into_iter().map(file_hash).collect();
         self.unreadable.clear();
+    }
+
+    /// The song's waveforms need whole recordings, including muted and unused takes.
+    pub fn check_recording_memory(&mut self, core: &mut Core, has_edits: bool) {
+        let Some(limit) = self.memory_limit else {
+            return;
+        };
+        let alternative = core.editor.alternative();
+        let was_checked = self.memory_checked_in.replace(alternative) == Some(alternative);
+        if (was_checked && !has_edits) || self.warned_about_memory.contains(&alternative) {
+            return;
+        }
+        let project = core.editor.project();
+        let mut files = BTreeSet::new();
+        let remaining = project
+            .clips()
+            .filter(|clip| clip.kind == TrackKind::Audio)
+            .flat_map(|clip| project.recordings_of(clip))
+            .filter(|recording| files.insert(recording.file))
+            .try_fold(limit, |bytes, recording| {
+                bytes.checked_sub(recording.frames.checked_mul(BYTES_PER_FRAME)?)
+            });
+        if remaining.is_none() {
+            self.warned_about_memory.insert(alternative);
+            core.notice(
+                "The recordings in this project need more memory than this computer has. \
+                 Split the project into smaller projects.",
+            );
+        }
     }
 
     /// Loads what is wanted. Returns what is there now.
@@ -1123,7 +1187,153 @@ fn name_of(project: &Project, file: FileHash) -> String {
 mod tests {
     use super::*;
     use crate::support::Rig;
-    use moss_project_model::{FlexMap, FlexPoint};
+    use moss_project_model::{ClipId, FlexMap, FlexPoint, NewRecording, Zone};
+
+    #[test]
+    fn two_takes_that_outgrow_memory_warn_once_even_if_the_folder_is_muted() {
+        use moss_project_model::{Bpm, NewTake, NewTakes, TICKS_PER_QUARTER as Q, UndoScope};
+
+        let mut rig = Rig::new("Anna");
+        rig.sounds.files.memory_limit = Some(2 * 240_000 * 8 - 1);
+        let take = |file| NewTakes {
+            file: FileHash([file; 32]),
+            frames: 240_000,
+            bpm: Bpm::new(120.).unwrap(),
+            takes: vec![NewTake {
+                start: 0,
+                end: 8 * Q,
+                frame: 0.,
+            }],
+        };
+        let (track, clip) = rig
+            .edit(|e| {
+                let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+                let clip = e.record_takes(track, &take(1), "Verse")?[0];
+                Ok((track, clip))
+            })
+            .unwrap();
+        assert!(rig.tick().notices.is_empty());
+
+        rig.edit(|e| {
+            e.record_takes(track, &take(2), "Verse")?;
+            e.mute_clips(&[clip], true)
+        })
+        .unwrap();
+        let project = rig.project();
+        let folder = project.clip(clip).unwrap();
+        assert!(folder.muted);
+        assert_eq!(project.files_of(folder).len(), 2);
+        let changed = rig.tick();
+        assert_eq!(changed.notices.len(), 1);
+        assert!(changed.notices[0].text.contains("need more memory"));
+        assert!(rig.tick().notices.is_empty());
+
+        rig.edit(|e| e.delete_tracks(&[track])).unwrap();
+        rig.tick();
+        assert!(rig.tick().notices.is_empty());
+        rig.undo(UndoScope::Edits).unwrap();
+        assert!(rig.tick().notices.is_empty());
+        assert!(rig.tick().notices.is_empty());
+
+        rig.open();
+        rig.sounds.files.memory_limit = Some(2 * 240_000 * 8 - 1);
+        assert_eq!(rig.tick().notices.len(), 1);
+        assert!(rig.tick().notices.is_empty());
+    }
+
+    fn add_recording(rig: &mut Rig, file: FileHash, frames: u64) -> ClipId {
+        rig.edit(|e| {
+            let track = e.add_track(TrackKind::Audio, "Voice", None)?;
+            let recording = NewRecording {
+                file,
+                frames,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 0, 0, "Verse")
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn recordings_that_just_fit_count_each_needed_file_once() {
+        let mut rig = Rig::new("Anna");
+        rig.sounds.files.memory_limit = Some(2 * 48_000 * 8);
+        let first = FileHash([1; 32]);
+        add_recording(&mut rig, first, 48_000);
+        add_recording(&mut rig, FileHash([2; 32]), 48_000);
+        let unused = add_recording(&mut rig, FileHash([3; 32]), 48_000);
+        rig.edit(|e| e.delete_clips(&[unused])).unwrap();
+        add_recording(&mut rig, first, 48_000);
+        assert!(rig.tick().notices.is_empty());
+        assert!(rig.tick().notices.is_empty());
+    }
+
+    #[test]
+    fn replacing_a_needed_file_with_a_longer_one_can_outgrow_memory() {
+        let mut rig = Rig::new("Anna");
+        rig.sounds.files.memory_limit = Some(48_000 * 8);
+        let short = add_recording(&mut rig, FileHash([1; 32]), 48_000);
+        assert!(rig.tick().notices.is_empty());
+        assert!(rig.tick().notices.is_empty());
+        rig.edit(|e| e.delete_clips(&[short])).unwrap();
+        add_recording(&mut rig, FileHash([2; 32]), 96_000);
+        rig.tick();
+        rig.tick();
+        assert_eq!(rig.notices().len(), 1);
+    }
+
+    #[test]
+    fn adding_a_recording_checks_its_size_even_if_the_sampler_already_needs_the_file() {
+        let mut rig = Rig::new("Anna");
+        rig.sounds.files.memory_limit = Some(48_000 * 8 - 1);
+        let file = FileHash([1; 32]);
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let slot = rig
+            .insert_instrument(track, crate::Instrument::Sampler)
+            .unwrap();
+        rig.edit(|e| e.add_zone(slot, Zone::new(file, 48_000)))
+            .unwrap();
+        rig.tick();
+        assert!(rig.tick().notices.is_empty());
+        assert_eq!(rig.sounds.files.wanted, [file]);
+
+        add_recording(&mut rig, file, 48_000);
+        rig.tick();
+        rig.tick();
+        assert_eq!(rig.sounds.files.wanted, [file]);
+        assert_eq!(rig.notices().len(), 1);
+    }
+
+    #[test]
+    fn each_oversized_alternative_warns_once_while_the_project_is_open() {
+        let mut rig = Rig::new("Anna");
+        rig.sounds.files.memory_limit = Some(48_000 * 8 - 1);
+        add_recording(&mut rig, FileHash([1; 32]), 48_000);
+        rig.tick();
+        rig.tick();
+        assert_eq!(rig.notices().len(), 1);
+
+        let another = rig.new_alternative("Second").unwrap();
+        rig.tick();
+        assert_eq!(rig.notices().len(), 2);
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        assert!(rig.tick().notices.is_empty());
+        rig.open_alternative(another).unwrap();
+        assert!(rig.tick().notices.is_empty());
+    }
+
+    #[test]
+    fn recordings_do_not_warn_when_the_computers_memory_is_unknown() {
+        let mut rig = Rig::new("Anna");
+        rig.sounds.files.memory_limit = None;
+        add_recording(&mut rig, FileHash([1; 32]), 48_000);
+        assert!(rig.tick().notices.is_empty());
+        assert!(rig.tick().notices.is_empty());
+    }
 
     #[test]
     fn tuning_another_breath_reuses_the_first_and_matches_a_cold_render() {
