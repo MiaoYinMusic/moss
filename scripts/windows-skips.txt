@@ -2,17 +2,24 @@
 # the same things, and these. Names of tests, and of stories in scripts/ui-tests/.
 # Can Windows do it now? Delete its group and see.
 #
-# Opening an inaccessible file or a directory in place of the change log uses Unix errors.
-tests::a_history_without_read_permission_is_refused
-tests::an_invitation_check_tells_when_the_server_cannot_read_the_project
-tests::a_temporary_failure_to_open_the_history_retries
-a_folder_that_the_server_may_not_read_closes_only_its_own_song
-
-# The fake PipeWire host is available on Linux.
-recording::tests::output::a_returning_output_waits_until_the_midi_recording_ends
-recording::tests::output::a_returning_output_waits_for_the_last_samples_after_stop
-
 # These do not even compile on Windows. They are left out where they are declared:
+# - Opening an inaccessible file or a directory in place of the change log uses Unix errors:
+#   tests::a_history_without_read_permission_is_refused
+#   tests::an_invitation_check_tells_when_the_server_cannot_read_the_project
+#   tests::a_temporary_failure_to_open_the_history_retries
+#   a_folder_that_the_server_may_not_read_closes_only_its_own_song
+# - The fake PipeWire host is available on Linux:
+#   recording::tests::output::a_returning_output_waits_until_the_midi_recording_ends
+#   recording::tests::output::a_returning_output_waits_for_the_last_samples_after_stop
+# - Unix path limits for project setup:
+#   tests::project_folder::a_failed_folder_setup_leaves_the_name_free
+#   tests::project_folder::a_failed_save_as_setup_leaves_the_name_free
+# - Rename or replace a log while Moss has it open:
+#   tests::project_folder::a_failed_creation_keeps_a_replacement_folder_with_the_same_log
+#   tests::project_folder::a_failed_introduction_leaves_a_replaced_log_in_place
+#   tests::project_folder::a_failed_save_as_leaves_a_replaced_log_in_place
+# - Creating a symbolic link can require extra rights on Windows:
+#   project_window::midi_tests::a_midi_export_warns_before_replacing_a_link_with_a_missing_target
 # - The rights to a folder are taken away. The first four are about work that must not get lost:
 #   a_recording_is_not_lost_when_the_disk_refuses_it
 #   a_join_that_cannot_be_written_changes_nothing
@@ -39,18 +46,6 @@ recording::tests::output::a_returning_output_waits_for_the_last_samples_after_st
 #   crates/project-session/tests/freeze.rs, frozen.rs and frozen_alternatives.rs
 # - Plug-ins: all tests in crates/app/src/agents/plugins/tests.rs, and those of the process and the
 #   memory of a plug-in in crates/plugin-host/src/process.
-
-# Unix path limits for project setup.
-tests::project_folder::a_failed_folder_setup_leaves_the_name_free
-tests::project_folder::a_failed_save_as_setup_leaves_the_name_free
-
-# Rename or replace a log while Moss has it open.
-tests::project_folder::a_failed_creation_keeps_a_replacement_folder_with_the_same_log
-tests::project_folder::a_failed_introduction_leaves_a_replaced_log_in_place
-tests::project_folder::a_failed_save_as_leaves_a_replaced_log_in_place
-
-# Creating a symbolic link can require extra rights on Windows.
-project_window::midi_tests::a_midi_export_warns_before_replacing_a_link_with_a_missing_target
 
 # Plug-ins: the program that looks at them.
 library::scan_process::tests::a_grandchild_holding_stdout_does_not_block_the_parent
