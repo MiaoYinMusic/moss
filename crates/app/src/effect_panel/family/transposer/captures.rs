@@ -195,7 +195,7 @@ fn cursor(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
     w.draw(cx).clear(cx);
     let focus = parameters(panels, cx).read(cx).stop_focus(EDIT_SCALE, cx);
     focus.focus(w, cx);
-    for _ in 0..6 {
+    for _ in 0..4 {
         w.draw(cx).clear(cx);
         w.dispatch_keystroke(Keystroke::parse("right").expect("the Right arrow"), cx);
     }

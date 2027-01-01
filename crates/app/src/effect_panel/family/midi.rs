@@ -5,7 +5,7 @@ use super::*;
 use crate::effect_panel::instrument::named;
 use crate::widgets::parameters::Press;
 use drawing::{Shape, on_edges, rounded, straight, whole};
-use gpui::{Background, FocusHandle, FontWeight, KeyDownEvent, RenderOnce, Stateful, rgb};
+use gpui::{Background, FocusHandle, FontWeight, KeyDownEvent, RenderOnce, rgb};
 use look::INK;
 use parts::notes::{Keys, Touch};
 use parts::placed;
