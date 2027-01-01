@@ -99,6 +99,34 @@ fn at_start(sounds: &[PlayNote], start: Ticks) -> Option<u8> {
 }
 
 #[gpui::test]
+fn a_note_held_across_a_key_change_keeps_its_first_key_after_a_seek(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[(MORE, SONG_KEY)]);
+    desk.bench.keys = vec![
+        (0, signature("D minor")),
+        (TICKS_PER_QUARTER, signature("F# major")),
+    ];
+    desk.bench.notes = vec![held(66, 0., 3.)];
+    desk.bench.play_from(1.5);
+    desk.hear();
+
+    desk.own(|own| {
+        let [strike] = own.strikes.last.as_slice() else {
+            panic!("expected one strike");
+        };
+        assert_eq!(strike.note.tick, 0);
+        assert_eq!(strike.note.key, 66);
+        let [out] = strike.out.as_slice() else {
+            panic!("expected one output note");
+        };
+        let [sound] = own.strikes.sounds.as_slice() else {
+            panic!("expected one sounding note");
+        };
+        assert_eq!((out.start, out.key), (sound.tick, sound.key));
+        assert_eq!((out.start, out.key), (0, 65));
+    });
+}
+
+#[gpui::test]
 fn the_lines_go_where_the_notes_go(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[]);
     let usual = desk.bench.values.clone();

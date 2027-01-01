@@ -2477,6 +2477,38 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
 }
 
 #[test]
+fn seeking_into_a_note_and_its_echo_shows_when_each_began() {
+    let repeater = stage(NoteRepeater, &[(3040, 1), (3043, 1)]);
+    let score = chain(vec![repeater]).score(&music(vec![note(Q, 2 * Q, 60, 100)]), [BAR]);
+    let lights = MidiLights::default();
+    let mut player = MidiPlayer::default();
+    let seek = 7 * Q / 4;
+    player.seek(&score, seek);
+    player.run_lit(&score, seek + 1, true, &[], Some(&lights), |_, _, _| {});
+
+    let mut seen = Vec::new();
+    lights.read(&mut 0, |light| seen.push(light));
+    let lit = |tick, passed, key, velocity| MidiLight {
+        tick,
+        passed,
+        kind: MidiLightKind::Note { key, velocity },
+    };
+    assert_eq!(
+        seen,
+        [
+            MidiLight {
+                tick: seek,
+                passed: 0,
+                kind: MidiLightKind::Clear,
+            },
+            lit(Q, 0, 60, 100),
+            lit(Q, 1, 60, 100),
+            lit(Q + Q / 2, 1, 61, 85),
+        ]
+    );
+}
+
+#[test]
 fn the_lights_hold_a_key_until_both_owners_release_it() {
     for (region_up, keyboard_up) in [(Q / 2, Q), (Q, Q / 2)] {
         let region = music(vec![note(0, region_up, 60, 100)]);

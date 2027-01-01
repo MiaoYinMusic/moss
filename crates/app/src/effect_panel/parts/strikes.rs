@@ -526,6 +526,32 @@ mod tests {
     }
 
     #[test]
+    fn only_the_loop_strikes_a_held_note_again() {
+        let start = Q / 2;
+        let mut stand = Stand::new(&[(start, 3 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.player.seek(&stand.score, Q);
+        stand.play(Q + 1);
+        stand.picture(&mut strikes, Some(Q));
+        assert_eq!(strikes.last.len(), 1);
+        assert_eq!(strikes.last[0].note.tick, start);
+
+        // A jump within the note restores it without striking it again.
+        stand.player.seek(&stand.score, 2 * Q);
+        stand.play(2 * Q + 1);
+        stand.picture(&mut strikes, Some(2 * Q));
+        assert_eq!(strikes.last.len(), 1);
+        assert_eq!(strikes.held, [strikes.last[0].note]);
+
+        // The loop goes back to before the start, so the next attack counts.
+        stand.player.seek(&stand.score, 0);
+        stand.play(start + 1);
+        stand.picture(&mut strikes, Some(start));
+        assert_eq!(strikes.last.len(), 2);
+        assert_eq!(strikes.last[1].note, strikes.last[0].note);
+    }
+
+    #[test]
     fn a_key_that_is_held_over_the_end_of_a_region_is_struck_once() {
         let mut stand = Stand::new(&[(0, 4 * Q, 60)]);
         let mut strikes = open(&stand);
