@@ -48,7 +48,8 @@ fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
         .iter()
         .filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id))
         .map(|knob| {
-            let value = there.knobs.get(&knob.id).copied().unwrap_or(knob.default);
+            // Also a knob in a hand and a preset that somebody tries.
+            let value = session.setting(slot, knob.id).unwrap_or(knob.default);
             let curve = project.heard_curve(Automated::Knob(slot, knob.id));
             (value, curve.cloned())
         })
@@ -171,6 +172,10 @@ fn check(session: &Session, slot: SlotId) -> Result<f64, SessionError> {
     // It would hear nothing.
     if there.bypassed {
         return Err(SessionError::say("Turn the Compressor on first."));
+    }
+    // The number would be for that one, and go into the song without it.
+    if session.slot_tried() == Some(slot) {
+        return Err(SessionError::say("Finish choosing the preset first."));
     }
     let moved = |id| project.heard_curve(Automated::Knob(slot, id)).is_some();
     if [MAKEUP, AUTO_GAIN, MIX].into_iter().any(moved) {

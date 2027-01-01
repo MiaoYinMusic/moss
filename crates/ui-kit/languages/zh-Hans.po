@@ -2835,6 +2835,9 @@ msgstr "微调"
 msgid "Fine Tune Audio"
 msgstr "微调音频的音高"
 
+msgid "Finish choosing the preset first."
+msgstr "请先选定预置。"
+
 msgid "Firm hold on a picked or slapped bass"
 msgstr "稳稳抓住拨片或拍弦贝斯"
 

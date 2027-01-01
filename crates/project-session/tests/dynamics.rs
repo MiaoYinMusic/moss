@@ -10,7 +10,9 @@ use moss_project_model::{
     Automated, ChangeId, NewNote, SlotId, TICKS_PER_QUARTER as BEAT, Ticks, TrackId, TrackKind,
     UndoScope,
 };
-use moss_project_session::{Effect, Instrument, MatchLoudness, Session, SessionError};
+use moss_project_session::{
+    Effect, FactoryDevice, Instrument, MatchLoudness, Session, SessionError,
+};
 use support::{Rig, TICK, peak};
 
 const BAR: Ticks = 4 * BEAT;
@@ -325,6 +327,33 @@ fn match_loudness_refuses_if_the_compressor_is_automated_bypassed_or_moved() {
         assert_eq!(rig.project(), &before);
         rig.undo(UndoScope::Everything).unwrap();
     }
+}
+
+/// A preset that somebody tries and a knob in a hand are heard, but the song does not have them.
+#[test]
+fn match_loudness_refuses_what_only_this_computer_hears() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let preset = &FactoryDevice::Fx(Effect::Compressor).presets()[1];
+    let changes: [&dyn Fn(&mut Rig); 2] =
+        [&|rig| rig.try_preset(slot, Some(preset)).unwrap(), &|rig| {
+            rig.turn_by_hand(slot, &[(THRESHOLD, -50.)], false).unwrap();
+        }];
+    let before = rig.project().clone();
+    for change in changes {
+        let mut matching = half_matched(&mut rig, slot);
+        change(&mut rig);
+        let error = matching.poll(&mut rig).unwrap().unwrap_err();
+        assert!(error.to_string().contains("changed the Compressor"));
+        rig.try_preset(slot, None).unwrap();
+        rig.drop_hold(slot, &[THRESHOLD]);
+        assert_eq!(rig.project(), &before);
+    }
+    // It would set the number of the tried one in the song.
+    rig.try_preset(slot, Some(preset)).unwrap();
+    let error = MatchLoudness::start(&rig, slot, None).err().unwrap();
+    assert_eq!(error.to_string(), "Finish choosing the preset first.");
 }
 
 #[test]
