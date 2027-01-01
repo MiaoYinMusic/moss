@@ -1081,8 +1081,10 @@ fn a_knob_that_hangs_without_a_block_is_noticed(plugins: &Plugins) {
     wait_for(rig.process.open_editor(), LONG).unwrap().unwrap();
     assert_eq!(rig.process.health(), Health::Running);
     rig.wait_for_health(|health| *health == Health::NotResponding);
-    // Its main thread still works.
-    wait_for(rig.process.save_state(), LONG).unwrap().unwrap();
+    // Its main thread still works, but the settings would lack the knob.
+    wait_for(rig.process.parameters(), LONG).unwrap().unwrap();
+    let save = wait_for(rig.process.save_state(), LONG).unwrap();
+    assert!(matches!(save, Err(PluginError::Refused(_))), "{save:?}");
     assert_eq!(rig.process.health(), Health::NotResponding);
     fs::remove_file(hold).unwrap();
     rig.wait_for_health(|health| *health == Health::Running);
