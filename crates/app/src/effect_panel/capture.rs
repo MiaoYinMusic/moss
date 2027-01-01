@@ -20,7 +20,8 @@ pub(super) struct FamilyCapture {
     pub browse: bool,
     pub prepare: Option<Prepare>,
     pub input: Option<Input>,
-    /// How the knobs of a MIDI effect are turned. Its pictures come from a player.
+    /// How the knobs of a MIDI effect are turned. Without `prepare` it stands in a silent song, and
+    /// its pictures come from the player there.
     pub knobs: &'static [(u16, Option<f64>)],
 }
 
@@ -42,7 +43,7 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 10] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 12] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     examples::captures::ROWS,
@@ -51,6 +52,8 @@ const FAMILIES: [&[(&str, FamilyCapture)]; 10] = [
     examples::random::captures::ROWS,
     examples::tiles::captures::ROWS,
     families::captures::ROWS,
+    family::arpeggiator::captures::ROWS,
+    family::chord::captures::ROWS,
     family::delay::captures::ROWS,
     family::reverb::captures::ROWS,
 ];
@@ -121,7 +124,8 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         (Some(family), Some((profile, _))) => picture_sound(family.device, family.browse, profile)?,
         _ => Sound::default(),
     };
-    let midi = match family.map(|family| (family.device, family.knobs)) {
+    let in_song = family.filter(|family| family.prepare.is_none());
+    let midi = match in_song.map(|family| (family.device, family.knobs)) {
         Some((Face::Midi(effect), knobs)) => Some(midi_song(effect, knobs)?),
         _ => None,
     };
@@ -196,6 +200,10 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         }
     }
     cx.advance_clock(*delay);
+    // A display that is no Retina display has one pixel for a point.
+    if std::env::var_os("MOSS_CAPTURE_SCALE").is_some_and(|scale| scale == "1") {
+        cx.simulate_window_scale_factor_change(window.into(), 1.);
+    }
     cx.update_window(window.into(), |_, w, cx| w.draw(cx).clear(cx))
         .map_err(|e| e.to_string())?;
     cx.capture_screenshot(window.into())
@@ -256,16 +264,10 @@ fn picture_sound(device: Face, browse: bool, profile: &Profile) -> Result<Sound,
         return Ok(sound);
     }
     let files = InstrumentPresets::of(profile.folder());
-    if device == Face::Instrument(Instrument::Drums) {
-        let first = files
-            .all(device)
-            .into_iter()
-            .next()
-            .expect("Drums has factory presets");
-        return first.to_sound().map_err(|error| error.to_string());
-    }
     let Face::Fx(effect) = device else {
-        unreachable!("only the effect previews need preset files");
+        let first = files.all(device).into_iter().next();
+        let first = first.expect("one of our presets");
+        return first.to_sound().map_err(|error| error.to_string());
     };
     let mut person = profile.me().clone();
     person.name = "Anna".into();

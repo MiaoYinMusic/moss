@@ -873,6 +873,107 @@ fn a_line_says_which_step_of_the_pattern_begins_there() {
     assert_eq!(steps, [8, 9, 10, 0]);
 }
 
+/// Steps, the values of a whole song and the signature of its bars.
+fn patterns() -> impl Iterator<Item = (i64, MidiChain)> {
+    let all = [
+        (7, 0, 16),
+        (7, 0, 3),
+        (4, 0, 3),
+        (4, 1, 5),
+        (8, 2, 7),
+        (3, 3, 11),
+        (7, 4, 6),
+    ];
+    all.into_iter().flat_map(|(rate, restart, steps)| {
+        [(4, 4), (3, 4)].map(|(beats, unit)| {
+            let values = [(3001, rate), (3004, 58), (4001, restart), (4005, steps)];
+            let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+            chain.bars.set(0, TimeSignature::new(beats, unit));
+            (steps.into(), chain)
+        })
+    })
+}
+
+#[test]
+fn a_page_has_what_the_player_plays_and_each_step_in_its_column() {
+    let strikes =
+        |notes: Vec<PlayNote>| -> Vec<_> { notes.iter().map(|n| (n.start, n.key)).collect() };
+    let end = 9 * BAR;
+    for (steps, chain) in patterns() {
+        let all = strikes(chain.clone().plays(&held_chord(end), end));
+        for place in (0..6 * BAR).step_by(S as usize - 7) {
+            let from = chain.page_at(place, None, 16).unwrap();
+            let lines = chain.lines_from(from, 17).unwrap();
+            let (until, before) = lines.ticks.split_last().unwrap();
+            assert!((from..*until).contains(&place), "{place} {from} {until}");
+            let column = before.iter().rposition(|tick| *tick <= place).unwrap();
+            let number = chain.lines_from(place, 1).unwrap().numbers[0];
+            assert_eq!(column as i64 % steps, number % steps, "{steps} at {place}");
+            let held = [60, 64, 67].map(|key| note(from, *until, key, 100));
+            let page = strikes(chain.clone().plays(&held, *until));
+            let heard = all.iter().filter(|(tick, _)| (from..*until).contains(tick));
+            assert_eq!(
+                page,
+                heard.copied().collect::<Vec<_>>(),
+                "{steps} at {place}"
+            );
+        }
+    }
+    assert_eq!(chain(vec![stage(Chord, &[])]).page_at(0, None, 16), None);
+}
+
+#[test]
+fn with_restart_at_chord_the_pages_count_from_the_chord() {
+    let end = 9 * BAR;
+    for (rate, steps, chord) in [
+        (7, 16, BAR / 2),
+        (4, 3, S),
+        (8, 11, 3 * S),
+        (7, 6, BAR + 300),
+    ] {
+        let values = [(3001, rate), (3004, 62), (4001, 5), (4005, steps as i32)];
+        let mut chain = chain(vec![stage(Arpeggiator, &values)]);
+        chain.bars.set(3 * BAR, TimeSignature::new(7, 8));
+        let (first, _) = chain.first_strike(chord);
+        let lines = chain.lines_from(first, 200).unwrap().ticks;
+        let notes = chain.clone().plays(&[note(chord, end, 60, 100)], end);
+        assert!(notes[0].start >= chord && (first..first + S / 2).contains(&notes[0].start));
+        for place in (chord..6 * BAR).step_by(S as usize - 7) {
+            let from = chain.page_at(place, Some(chord), 16).unwrap();
+            let [from, here] = [from, place.max(first)]
+                .map(|tick| lines.iter().rposition(|line| *line <= tick).unwrap());
+            assert!((from..from + 16).contains(&here), "{place}: {from} {here}");
+            assert_eq!(from % steps, 0, "{place}");
+        }
+        // Without a chord, it is a bar as it would begin there.
+        assert_eq!(chain.page_at(2 * BAR + 5, None, 16), Some(2 * BAR));
+    }
+}
+
+#[test]
+fn one_knows_which_step_of_a_lane_a_line_plays_before_somebody_draws_there() {
+    let end = 6 * BAR;
+    for (_, chain) in patterns() {
+        for (of, own) in [(StepLane::Velocity, 0), (StepLane::Velocity, 7)] {
+            let mut stages = chain.stages.clone();
+            stages[0].values[arp::VELOCITY_STEPS] = own;
+            let quiet = MidiChain {
+                stages,
+                ..chain.clone()
+            };
+            let steps = quiet.steps_of(of, 0, 20).unwrap();
+            let mut drawn = quiet.clone();
+            let values: Vec<_> = (0..MIDI_STEPS as i32).map(|step| 40 + step).collect();
+            let knobs = lane(of, &values).into_iter().map(|(id, v)| (id, v.into()));
+            drawn.stages[0].pattern = arpeggiator::Pattern::new(&knobs.collect());
+            assert_eq!(drawn.steps_of(of, 0, 20).unwrap(), steps);
+            let played = drawn.plays(&[note(0, end, 60, 100)], end);
+            let played = played.iter().map(|n| usize::from(n.velocity) - 40);
+            assert_eq!(played.take(20).collect::<Vec<_>>(), steps);
+        }
+    }
+}
+
 #[test]
 fn a_preview_of_all_keeps_the_grid_of_a_drawn_chance_lane() {
     // Sixteen steps of a dotted 1/8 are three bars long, and only the chances are drawn. A

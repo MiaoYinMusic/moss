@@ -312,8 +312,14 @@ impl Shown {
         let sets: Vec<_> = sets.iter().collect();
         let homes = sets.iter().map(|set| cx.read(|cx| set.read(cx).homes()));
         let mut homes: BTreeMap<_, _> = homes.flatten().collect();
-        let of_device: Vec<_> = device.parameters().iter().map(|knob| knob.id).collect();
-        show_hands(&panels, &of_device, cx);
+        let mut held: Vec<_> = device.parameters().iter().map(|knob| knob.id).collect();
+        // Nobody holds a number of the window that is a knob in truth.
+        let stands_alone = |id: &u16| {
+            !held.contains(id) && cx.read(|cx| panel.read(cx).knobs_of(*id, cx).is_empty())
+        };
+        let alone: Vec<_> = homes.keys().copied().filter(stands_alone).collect();
+        held.extend(alone);
+        show_hands(&panels, &held, cx);
         let is_nameless = |id: &u16| cx.debug_bounds(format!("hand-{id}").leak()).is_none();
         let without_name = homes.keys().copied().filter(is_nameless).collect();
         show_hands(&panels, &[], cx);
@@ -560,6 +566,7 @@ mod tests {
                         names: (0..count).map(|n| n.to_string().into()).collect(),
                         chosen,
                         dots: &[],
+                        hands: &[],
                     };
                     let choose = |panel: &mut Panel, page: usize, cx: &mut Context<Panel>| {
                         let page = page as u8;

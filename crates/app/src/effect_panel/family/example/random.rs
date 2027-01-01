@@ -168,6 +168,7 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
             .to_vec(),
         chosen: panel.own::<Row>(cx).page,
         dots: &[1],
+        hands: &[],
     };
     let choose = |panel: &mut Panel, page, cx: &mut Context<Panel>| {
         panel.tell(cx, |own: &mut Row| own.page = page);

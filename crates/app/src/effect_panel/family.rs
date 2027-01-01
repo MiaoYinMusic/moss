@@ -8,14 +8,19 @@ use live::{Alive, Shown};
 pub(super) mod delay;
 pub(super) mod gesture;
 pub(super) mod live;
+mod midi;
 pub(super) mod own;
 
 #[cfg(test)]
 mod ahead_tests;
+pub(super) mod arpeggiator;
 #[cfg(test)]
 pub(super) mod ask_tests;
 #[cfg(test)]
 mod browser_tests;
+pub(super) mod chord;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod example;
 #[cfg(test)]
@@ -79,6 +84,8 @@ impl Family {
             Face::Fx(Effect::Reverb) => Some(&reverb::REVERB),
             Face::Fx(Effect::Delay) => Some(&delay::DELAY),
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
+            Face::Midi(MidiEffect::Arpeggiator) => Some(&arpeggiator::ARPEGGIATOR),
+            Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
             _ => None,
         }
     }
@@ -114,7 +121,6 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const PLAIN: Self = Self::new(820., [292., 124., 0.], BrowserAt::Below);
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
     #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
