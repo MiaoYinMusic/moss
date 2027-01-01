@@ -380,26 +380,14 @@ pub(crate) enum Logged {
     /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
     /// on in Main.
     Open(ChangeId),
-    Undo(UndoRecord),
+    Undo(UndoSkip),
 }
 
-/// Local Undo records. Older versions skip them.
+/// A step skipped by local Undo.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum UndoRecord {
-    Skip(ChangeId, ChangeId),
-    /// A fork made here keeps the Undo state of its parent at that point.
-    Fork(ChangeId),
-}
-
-impl UndoRecord {
-    fn bytes(self) -> io::Result<Vec<u8>> {
-        match self {
-            Self::Skip(alternative, step) => {
-                record(9, &[alternative.to_bytes(), step.to_bytes()].concat())
-            }
-            Self::Fork(alternative) => record(9, &alternative.to_bytes()),
-        }
-    }
+pub(crate) struct UndoSkip {
+    pub alternative: ChangeId,
+    pub step: ChangeId,
 }
 
 /// A project as it is in its folder, which nobody has to open.
@@ -746,7 +734,7 @@ impl ProjectFolder {
         source: Option<(&Path, &Local)>,
         path: &Path,
         person: PersonId,
-        (changes, undo_log): (impl Iterator<Item = &'a Change>, &[(usize, UndoRecord)]),
+        (changes, undo_log): (impl Iterator<Item = &'a Change>, &[(usize, UndoSkip)]),
         open: ChangeId,
         has_extra: bool,
         prepare: impl FnOnce(&mut Self) -> Result<T, E>,
@@ -804,7 +792,7 @@ impl ProjectFolder {
         mut self,
         mut changes: impl Iterator<Item = &'a Change>,
         open: ChangeId,
-        undo_log: &[(usize, UndoRecord)],
+        undo_log: &[(usize, UndoSkip)],
     ) -> Result<Self, FolderError> {
         let mut at = 0;
         let written = undo_log
@@ -1034,15 +1022,9 @@ impl ProjectFolder {
         self.append_record(5, &alternative.to_bytes())
     }
 
-    pub(crate) fn append_undo(&mut self, undo: UndoRecord) -> io::Result<()> {
-        self.append_records(vec![undo.bytes()?])
-    }
-
-    /// The fork and its local Undo state have to survive a crash together.
-    pub(crate) fn append_undo_fork(&mut self, begin: &Change) -> io::Result<()> {
-        self.append_session(begin)?;
-        let fork = UndoRecord::Fork(begin.id).bytes()?;
-        self.append_records(vec![fork, record(0, &begin.to_bytes())?])
+    pub(crate) fn append_undo(&mut self, undo: UndoSkip) -> io::Result<()> {
+        let ids = [undo.alternative.to_bytes(), undo.step.to_bytes()];
+        self.append_record(9, ids.as_flattened())
     }
 
     /// Grows with everything that is written, or still has to be.
@@ -1382,17 +1364,14 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<ReadLog, FolderError> {
                     records.push(Logged::Going(*alternative, going));
                 }
             }
-            [9, ids @ ..] => match ids.as_chunks::<16>() {
-                ([alternative, step], []) => records.push(Logged::Undo(UndoRecord::Skip(
-                    ChangeId::from_bytes(*alternative),
-                    ChangeId::from_bytes(*step),
-                ))),
-                ([alternative], []) => {
-                    let alternative = ChangeId::from_bytes(*alternative);
-                    records.push(Logged::Undo(UndoRecord::Fork(alternative)));
+            [9, ids @ ..] => {
+                if let ([alternative, step], []) = ids.as_chunks::<16>() {
+                    records.push(Logged::Undo(UndoSkip {
+                        alternative: ChangeId::from_bytes(*alternative),
+                        step: ChangeId::from_bytes(*step),
+                    }));
                 }
-                _ => {}
-            },
+            }
             // A kind of record that a newer version has added. It stays.
             _ => {}
         }
