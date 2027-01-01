@@ -382,31 +382,20 @@ impl crate::hosted::Hosted for Plugin {
         self.current_editor().is_some()
     }
 
-    fn prepare_save(&self, queue: &EditQueue) -> bool {
-        self.forward_edits(queue);
-        !self.instance.handler.edits.has_pending_native()
-    }
-
     /// Returns the plugin's settings for [`load_state`](Self::load_state).
     fn save_state(&self) -> Result<Vec<u8>, HostError> {
         self.instance.save_state(&self.info.id.class)
-    }
-
-    fn prepare_load(&self) -> bool {
-        self.instance.handler.edits.try_begin_state_or_edits()
     }
 
     /// Restores settings saved by the same plugin, on any machine.
     ///
     /// Damaged data and data of other plugins is rejected.
     fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError> {
-        let result = State::decode(state, &self.info.id.class).map(|state| {
-            // Preserve gesture boundaries even when the state supersedes the edits.
-            self.forward_edits(queue);
-            self.instance.load_state(&state)
-        });
-        self.instance.handler.edits.end_state_or_edits();
-        let result = result?;
+        let state = State::decode(state, &self.info.id.class)?;
+        // Preserve gesture boundaries for the app even when the newly loaded
+        // state supersedes the values waiting for the processor.
+        self.forward_edits(queue);
+        let result = self.instance.load_state(&state);
         self.tail.set(self.instance.tail());
         self.pending.borrow_mut().clear();
         self.invalidate_parameters();

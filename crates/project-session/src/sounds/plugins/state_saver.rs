@@ -373,10 +373,9 @@ impl PluginStateSaver {
 
     fn finish(&mut self, plugin: &dyn LoadedPlugin, changes: u32, now: Instant) {
         self.is_look = false;
+        self.was_open = plugin.is_editor_open();
         self.schedule.look(plugin.changes(), now);
         self.schedule.saved(changes);
-        // A reply only accounts for changes up to its own revision.
-        self.was_open = plugin.is_editor_open() || self.was_open && self.schedule.is_unsaved();
         // The number starts again after the greatest one.
         let is_enough = |wanted| changes.wrapping_sub(wanted) < u32::MAX / 2;
         if self.hurry.is_some_and(is_enough) {
@@ -531,18 +530,8 @@ impl PluginStateSaver {
 
     /// New settings may be in the project soon.
     pub fn is_unsaved(&self) -> bool {
-        self.is_hurrying() || self.is_unsaved_with(self.was_open)
-    }
-
-    pub(super) fn is_unsaved_for_sharing(&self) -> bool {
-        self.is_unsaved_with(false)
-    }
-
-    fn is_unsaved_with(&self, include_restless: bool) -> bool {
         self.author.is_some()
-            || self.schedule.is_unsaved()
-                && !self.schedule.has_failed
-                && (!self.is_restless || include_restless)
+            || self.schedule.is_unsaved() && !self.schedule.has_failed && !self.is_restless
     }
 }
 

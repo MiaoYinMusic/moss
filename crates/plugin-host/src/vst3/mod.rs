@@ -346,9 +346,6 @@ impl Instance {
     }
 
     pub fn save_state(&self, class_id: &[u8; 16]) -> Result<Vec<u8>, HostError> {
-        if self.handler.edits.has_pending_native() {
-            return Err(HostError::PendingParameterEdits);
-        }
         let state = State {
             component: &self.component_state()?,
             controller: &self.controller_state(),

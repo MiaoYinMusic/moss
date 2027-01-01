@@ -201,7 +201,8 @@ pub(in crate::sounds) struct Snapshot {
     mix: Mix,
     live: BTreeSet<TrackId>,
     places: BTreeMap<SlotId, usize>,
-    pending: BTreeSet<SlotId>,
+    /// Their settings are about to be saved, so the bounce takes what the project has then.
+    pub pending: BTreeSet<SlotId>,
     /// Why these do not run here.
     silent: BTreeMap<SlotId, String>,
     /// Moss was still looking for these.
@@ -222,7 +223,7 @@ impl Snapshot {
             .live
             .iter()
             .filter(|slot| {
-                slot.keeper().is_some_and(|keeper| keeper.is_unsaved())
+                (slot.keeper()).is_some_and(|keeper| keeper.is_unsaved() || !keeper.is_settled())
                     || slot.running().is_some_and(|r| r.parameters.is_setting())
             })
             .map(|slot| slot.slot)

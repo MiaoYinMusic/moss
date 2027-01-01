@@ -56,9 +56,6 @@ const DOCK_TICKS: u32 = 100;
 /// How soon the audio thread notices that it should stop, at the latest.
 const STOP_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Time for an idle flush and retry before a state request fails.
-const STATE_WAIT: Duration = Duration::from_millis(300);
-
 /// Even a plug-in that reports no tail can have a silent gap before an echo.
 const QUIET: Duration = Duration::from_secs(1);
 
@@ -111,7 +108,6 @@ struct Server {
     waiting: RefCell<VecDeque<Request>>,
     /// The reply to the request before them, if it has to wait as well.
     reply: RefCell<Option<Reply>>,
-    state_deadline: Cell<Option<Instant>>,
     /// The plugin may still be loading something.
     settling: RefCell<Option<Settling>>,
     is_offline: Cell<bool>,
@@ -153,7 +149,6 @@ impl Server {
             requests,
             waiting: RefCell::default(),
             reply: RefCell::default(),
-            state_deadline: Cell::default(),
             settling: RefCell::default(),
             is_offline: Cell::default(),
             plugin: RefCell::default(),
@@ -289,32 +284,9 @@ impl Server {
         if self.waiting.borrow().front().is_none_or(is_early) {
             return false;
         }
-        let (save_blocked, load_blocked) =
-            match (self.waiting.borrow().front(), self.plugin.borrow().as_ref()) {
-                (Some(Request::SaveState), Some(plugin)) => {
-                    (!plugin.prepare_save(&self.shared.edits), false)
-                }
-                (Some(Request::LoadState(_)), Some(plugin)) => (false, !plugin.prepare_load()),
-                _ => (false, false),
-            };
-        if save_blocked || load_blocked {
-            let now = Instant::now();
-            let deadline = self.state_deadline.get().unwrap_or(now + STATE_WAIT);
-            if now < deadline {
-                self.state_deadline.set(Some(deadline));
-                if save_blocked {
-                    self.shared.wake_plugin();
-                }
-                return false;
-            }
-        }
-        self.state_deadline.set(None);
         let Some(request) = self.waiting.borrow_mut().pop_front() else {
             return false;
         };
-        if load_blocked {
-            return self.send(&Err(crate::HostError::PendingParameterEdits.to_string()));
-        }
         let loads = matches!(request, Request::Load(..) | Request::LoadState(_));
         let setting = matches!(request, Request::SetParameter(..));
         let reply = self.handle(request);

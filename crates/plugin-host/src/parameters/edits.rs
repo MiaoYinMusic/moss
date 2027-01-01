@@ -1,16 +1,11 @@
 //! Parameter edits on their way from the plugin's editor to the audio thread.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rtrb::Producer;
 use vst3::Steinberg::Vst::{ParamID, ParamValue};
-
-/// New edits applied per block. The rest waits for the next block.
-pub(crate) const MAX_EDITS: usize = 256;
-/// Keep room for a second batch without losing the first if a call refuses it.
-pub(crate) const MAX_PENDING_EDITS: usize = 2 * MAX_EDITS;
 
 /// A parameter edit in the ring to the audio thread.
 #[derive(Clone, Copy, Debug)]
@@ -30,11 +25,6 @@ pub struct PendingEdits {
     /// Only the main thread accesses the map. The processor reads the generation.
     newest: Mutex<BTreeMap<ParamID, ParamValue>>,
     generation: AtomicU32,
-    native_revision: AtomicU32,
-    /// Native edits of the current generation in the ring or at the processor.
-    submitted: AtomicU32,
-    /// State loads and calls that deliver queued edits take turns.
-    state_or_edits: AtomicBool,
     /// The server handles one app request at a time.
     app: AtomicU32,
 }
@@ -71,66 +61,33 @@ impl PendingEdits {
 
     pub fn record(&self, id: ParamID, value: ParamValue) {
         self.newest().insert(id, value);
-        self.native_revision.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Notices a new turn even when there is no room to send it to the processor.
-    pub fn native_revision(&self) -> u32 {
-        self.native_revision.load(Ordering::Relaxed)
-    }
-
-    pub fn has_pending_native(&self) -> bool {
-        self.submitted.load(Ordering::Acquire) != 0 || !self.newest().is_empty()
-    }
-
-    pub fn finish_native(&self, count: usize) {
-        if count != 0 {
-            self.submitted.fetch_sub(count as u32, Ordering::Release);
-        }
-    }
-
-    pub fn try_begin_state_or_edits(&self) -> bool {
-        self.state_or_edits
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-    }
-
-    pub fn end_state_or_edits(&self) {
-        self.state_or_edits.store(false, Ordering::Release);
-    }
-
-    /// Main thread. Sends only as many native edits as the processor can retain.
-    /// Unsent values can still be replaced by newer ones.
+    /// Main thread. Moves edits into the ring until it is full. The others stay
+    /// and can still be replaced by newer values.
     pub fn send(&self, ring: &mut Producer<Edit>) {
         let generation = self.generation.load(Ordering::Relaxed);
-        let room = MAX_PENDING_EDITS - self.submitted.load(Ordering::Relaxed) as usize;
         let mut newest = self.newest();
-        for _ in 0..room {
-            if ring.is_full() {
-                break;
-            }
-            let Some((id, value)) = newest.pop_first() else {
-                break;
-            };
+        while !ring.is_full()
+            && let Some((id, value)) = newest.pop_first()
+        {
             let edit = Edit {
                 id,
                 value,
                 generation,
                 from_app: false,
             };
-            // Count it before publishing it to the processor.
-            self.submitted.fetch_add(1, Ordering::Relaxed);
+            // Cannot fail, only this function pushes.
             let _ = ring.push(edit);
         }
     }
 
-    /// Main thread, while no edits are being applied. Forgets edits in the ring too.
+    /// Main thread. Forgets all edits made so far, including those in the ring.
     /// Otherwise they would be applied on top of a newly loaded state.
     pub fn discard(&self) {
         let mut newest = self.newest();
         newest.clear();
         self.generation.fetch_add(1, Ordering::Relaxed);
-        self.submitted.store(0, Ordering::Relaxed);
     }
 
     /// Audio thread. Whether `edit` was made after the last

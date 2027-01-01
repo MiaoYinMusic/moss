@@ -46,15 +46,7 @@ pub(crate) trait Hosted {
     fn open_editor(&self, keys: &'static crate::process::KeyQueue) -> Result<(), HostError>;
     fn close_editor(&self);
     fn is_editor_open(&self) -> bool;
-    /// False while the processor still owes edits needed by a snapshot.
-    fn prepare_save(&self, _queue: &EditQueue) -> bool {
-        true
-    }
     fn save_state(&self) -> Result<Vec<u8>, HostError>;
-    /// True reserves the next call to `load_state`.
-    fn prepare_load(&self) -> bool {
-        true
-    }
     fn load_state(&self, state: &[u8], queue: &EditQueue) -> Result<(), HostError>;
 }
 

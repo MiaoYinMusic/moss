@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use std::{mem, ptr};
 
 use moss_audio_engine::{AudioProcessor, MAX_BLOCK, MAX_EVENTS, NoteEvent, NoteKind, Transport};
@@ -19,7 +19,7 @@ use vst3::Steinberg::{int32, kResultOk, uint32};
 
 use crate::main_thread::MainThreadDrop;
 use crate::midi::{CONTROLLERS, controller};
-use crate::parameters::edits::{Edit, MAX_EDITS, MAX_PENDING_EDITS};
+use crate::parameters::edits::Edit;
 use crate::sent_notes::SentNotes;
 use crate::vst3::com::{EventList, ParameterChanges, SentEvents, interface};
 use crate::vst3::{BusLayout, Buses, Instance};
@@ -28,8 +28,9 @@ use crate::vst3::{BusLayout, Buses, Instance};
 /// could have accumulated while the child was busy.
 pub const BLOCK_EVENTS: usize = MAX_EVENTS + 2 * 128 + CONTROLLERS + MAX_EVENTS;
 
-const IDLE_RETRY_INTERVAL: Duration = Duration::from_millis(100);
-const IDLE_RETRIES: u8 = 3;
+/// Parameter edits applied per block. The rest waits for the next block, so a
+/// burst cannot make a single block expensive.
+const MAX_EDITS: usize = 256;
 
 /// Different parameters a plugin can report per block.
 const MAX_OUTPUT_PARAMETERS: usize = 256;
@@ -40,18 +41,6 @@ pub struct OutputValue {
     pub value: ParamValue,
     /// [`Instance::states_loaded`] when the block began.
     pub states_loaded: u32,
-}
-
-#[derive(Default)]
-struct ReceivedEdits {
-    from_app: bool,
-    native: usize,
-}
-
-enum IdleRetry {
-    Ready,
-    Waiting { at: Instant, remaining: u8 },
-    Exhausted,
 }
 
 /// Implements the engine's [`AudioProcessor`] for an active VST3 plugin.
@@ -71,8 +60,6 @@ pub struct Processor {
     edits: Consumer<Edit>,
     /// Knobs of its window, until the plugin has accepted a call with them.
     kept: Vec<Edit>,
-    native_revision: u32,
-    idle_retry: IdleRetry,
     output_values: Producer<OutputValue>,
     /// The last block, see `HostedProcessor::has_refused`.
     pub refused: bool,
@@ -106,23 +93,20 @@ impl Processor {
             output_events: SentEvents::new(),
             sent: SentNotes::new(),
             played: HashMap::with_capacity(crate::MAX_PARAMETERS),
-            parameters: ParameterChanges::input(MAX_PENDING_EDITS + 1 + BLOCK_EVENTS),
+            parameters: ParameterChanges::input(2 * MAX_EDITS + BLOCK_EVENTS),
             output_parameters: ParameterChanges::new(MAX_OUTPUT_PARAMETERS),
             edits,
-            kept: Vec::with_capacity(MAX_PENDING_EDITS),
-            native_revision: 0,
-            idle_retry: IdleRetry::Ready,
+            kept: Vec::with_capacity(MAX_EDITS),
             output_values,
             refused: false,
         }
     }
 
-    fn receive_edits(&mut self) -> ReceivedEdits {
-        let mut received = ReceivedEdits::default();
+    fn receive_edits(&mut self) -> bool {
+        let mut from_app = false;
+        self.parameters.clear();
         let edits = &self.instance.handler.edits;
         self.kept.retain(|edit| edits.is_current(edit));
-        let kept = self.kept.len();
-        received.native = kept;
         for edit in &self.kept {
             self.parameters.push(edit.id, 0, edit.value, false);
         }
@@ -130,77 +114,43 @@ impl Processor {
             let Ok(edit) = self.edits.pop() else {
                 break;
             };
-            received.from_app |= edit.from_app;
+            from_app |= edit.from_app;
             if !edits.is_current(&edit) {
                 continue;
             }
             self.parameters.push(edit.id, 0, edit.value, false);
-            // An app refusal is reported to its caller. Keep the native edit for retry.
-            if !edit.from_app {
-                received.native += 1;
-                if let Some(index) = self.kept.iter().position(|kept| kept.id == edit.id) {
-                    self.kept[index] = edit;
-                } else {
-                    self.kept.push(edit);
-                }
+            let known = self.kept.iter().position(|kept| kept.id == edit.id);
+            match known {
+                // The newest one counts. Moss tells a refusal of its own.
+                Some(index) => self.kept[index] = edit,
+                None if !edit.from_app && self.kept.len() < MAX_EDITS => self.kept.push(edit),
+                None => {}
             }
         }
-        if received.native > kept {
-            self.idle_retry = IdleRetry::Ready;
-        }
-        received
+        from_app
     }
 
     /// The plugin has got what [`receive_edits`](Self::receive_edits) has collected.
-    fn finish_edits(&mut self, received: ReceivedEdits, is_accepted: bool) {
+    fn finish_edits(&mut self, from_app: bool, is_accepted: bool) {
         if is_accepted {
             self.kept.clear();
-            self.idle_retry = IdleRetry::Ready;
         }
-        let edits = &self.instance.handler.edits;
-        edits.finish_native(received.native - self.kept.len());
-        if received.from_app {
-            edits.finish(is_accepted);
+        if from_app {
+            self.instance.handler.edits.finish(is_accepted);
         }
     }
 
     /// With no stream, use the VST3 parameter flush on the same audio
     /// thread. There are no audio buses, samples or transport to advance.
-    /// Knobs in the window count, too: the settings are saved without a block.
+    /// Knobs in the window count, too: the settings are saved without a block. One that was
+    /// refused comes again with each call, until a block or this has brought it.
     pub fn flush_if_idle(&mut self) {
-        self.flush_if_due(Instant::now());
-    }
-
-    fn flush_if_due(&mut self, now: Instant) {
         if self.edits.is_empty() && self.kept.is_empty() {
             return;
         }
-        let revision = self.instance.handler.edits.native_revision();
-        // A full retained batch leaves a newer turn on the main thread.
-        if self.kept.len() == MAX_PENDING_EDITS && self.native_revision != revision {
-            self.idle_retry = IdleRetry::Ready;
-        }
-        self.native_revision = revision;
-        let can_retry = match self.idle_retry {
-            IdleRetry::Ready => true,
-            IdleRetry::Waiting { at, .. } => now >= at,
-            IdleRetry::Exhausted => false,
-        };
-        if self.edits.is_empty() && !can_retry {
-            return;
-        }
-        if self.instance.handler.edits.try_begin_state_or_edits() {
-            self.flush_edits(now);
-            self.instance.handler.edits.end_state_or_edits();
-        }
-    }
-
-    fn flush_edits(&mut self, now: Instant) {
-        self.parameters.clear();
-        let received = self.receive_edits();
-        if !received.from_app && self.kept.is_empty() {
+        let from_app = self.receive_edits();
+        if !from_app && self.kept.is_empty() {
             // It has got other settings meanwhile.
-            self.finish_edits(received, true);
             return;
         }
         self.parameters.prepare();
@@ -218,23 +168,7 @@ impl Processor {
         data.outputParameterChanges = interface(&self.output_parameters);
         // SAFETY: all populated pointers live for this call.
         let result = unsafe { self.instance.processor.process(&mut data) };
-        let accepted = result == kResultOk;
-        self.finish_edits(received, accepted);
-        if !accepted && !self.kept.is_empty() {
-            let remaining = match self.idle_retry {
-                IdleRetry::Ready => IDLE_RETRIES,
-                IdleRetry::Waiting { at, remaining } if now >= at => remaining - 1,
-                IdleRetry::Waiting { .. } | IdleRetry::Exhausted => return,
-            };
-            self.idle_retry = if remaining == 0 {
-                IdleRetry::Exhausted
-            } else {
-                IdleRetry::Waiting {
-                    at: now + IDLE_RETRY_INTERVAL,
-                    remaining,
-                }
-            };
-        }
+        self.finish_edits(from_app, result == kResultOk);
     }
 }
 
@@ -272,14 +206,7 @@ impl AudioProcessor for Processor {
         }
         self.inputs.write_main(left, right);
         self.outputs.clear(frames);
-        self.parameters.clear();
-        let received = if (!self.edits.is_empty() || !self.kept.is_empty())
-            && self.instance.handler.edits.try_begin_state_or_edits()
-        {
-            Some(self.receive_edits())
-        } else {
-            None
-        };
+        let from_app = self.receive_edits();
         self.notes.clear();
         for note in notes.iter().take(BLOCK_EVENTS) {
             if let Some((number, value)) = controller(note.kind) {
@@ -321,10 +248,7 @@ impl AudioProcessor for Processor {
         let result = unsafe { self.instance.processor.process(&mut data) };
         self.output_events.finish(&mut self.sent);
 
-        if let Some(received) = received {
-            self.finish_edits(received, result == kResultOk);
-            self.instance.handler.edits.end_state_or_edits();
-        }
+        self.finish_edits(from_app, result == kResultOk);
         self.refused = result != kResultOk;
         if !self.refused {
             // One that only makes notes lets the sound pass.
@@ -522,7 +446,7 @@ pub(crate) mod tests {
 
     use super::*;
     use crate::state::State;
-    use crate::vst3::test_plugin::{Bus, COMPONENT_ID, ECHO, LEVEL, TestPlugin};
+    use crate::vst3::test_plugin::{Bus, COMPONENT_ID, ECHO, TestPlugin};
 
     const MAIN_STEREO: Bus = bus(2, true);
     const FRAMES: usize = 8;
@@ -881,222 +805,6 @@ pub(crate) mod tests {
         assert!(fixture.plugin.script().seen_points.is_empty(), "only once");
     }
 
-    #[test]
-    fn a_save_fails_while_a_native_edit_is_pending() {
-        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
-        let edits = &fixture.instance.handler.edits;
-        edits.record(LEVEL, 0.25);
-        let save = || fixture.instance.save_state(&COMPONENT_ID);
-        assert!(matches!(
-            save(),
-            Err(crate::HostError::PendingParameterEdits)
-        ));
-        edits.send(&mut fixture.edits);
-        assert!(matches!(
-            save(),
-            Err(crate::HostError::PendingParameterEdits)
-        ));
-
-        fixture.plugin.script().failing_call = Some("process");
-        fixture.processor.flush_if_due(Instant::now());
-        assert!(matches!(
-            save(),
-            Err(crate::HostError::PendingParameterEdits)
-        ));
-    }
-
-    #[test]
-    fn another_idle_refusal_waits_a_full_interval_before_retrying() {
-        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
-        let edits = &fixture.instance.handler.edits;
-        edits.record(LEVEL, 0.25);
-        edits.send(&mut fixture.edits);
-        fixture.plugin.script().failing_call = Some("process");
-        let mut now = Instant::now();
-        fixture.processor.flush_if_due(now);
-
-        for _ in 0..3 {
-            fixture.plugin.script().seen_points.clear();
-            fixture.processor.flush_if_due(now);
-            fixture
-                .processor
-                .flush_if_due(now + IDLE_RETRY_INTERVAL - Duration::from_millis(1));
-            assert!(fixture.plugin.script().seen_points.is_empty());
-
-            now += IDLE_RETRY_INTERVAL;
-            let before = ALLOCATIONS.get();
-            fixture.processor.flush_if_due(now);
-            assert_eq!(ALLOCATIONS.get(), before);
-            assert_eq!(fixture.plugin.script().seen_points, [(LEVEL, 0, 0.25)]);
-        }
-    }
-
-    #[test]
-    fn an_idle_processor_stops_retrying_a_knob_that_keeps_being_refused() {
-        for receives_audio in [false, true] {
-            let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
-            fixture.plugin.script().component_level = Some(0.75);
-            let instance = fixture.instance.clone();
-            let edits = &instance.handler.edits;
-            edits.record(LEVEL, 0.25);
-            edits.send(&mut fixture.edits);
-            fixture.plugin.script().failing_call = Some("process");
-            let now = Instant::now();
-            for interval in 0..=3 {
-                fixture
-                    .processor
-                    .flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
-            }
-
-            for interval in [4, 5, 100] {
-                fixture.plugin.script().seen_points.clear();
-                fixture
-                    .processor
-                    .flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
-                assert!(fixture.plugin.script().seen_points.is_empty());
-            }
-            assert!(matches!(
-                fixture.instance.save_state(&COMPONENT_ID),
-                Err(crate::HostError::PendingParameterEdits)
-            ));
-
-            let value = if receives_audio {
-                fixture.plugin.script().failing_call = None;
-                fixture.process(&[]);
-                0.25_f64
-            } else {
-                edits.record(LEVEL, 0.875);
-                edits.send(&mut fixture.edits);
-                let next = now + 100 * IDLE_RETRY_INTERVAL;
-                fixture.processor.flush_if_due(next);
-                assert_eq!(fixture.plugin.script().seen_points, [(LEVEL, 0, 0.875)]);
-                fixture.plugin.script().failing_call = None;
-                fixture.processor.flush_if_due(next + IDLE_RETRY_INTERVAL);
-                0.875
-            };
-            let saved = fixture.instance.save_state(&COMPONENT_ID).unwrap();
-            let state = State::decode(&saved, &COMPONENT_ID).unwrap();
-            assert_eq!(state.component, &value.to_le_bytes());
-        }
-    }
-
-    #[test]
-    fn a_new_knob_restarts_idle_retries_when_the_refused_batch_is_full() {
-        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
-        fixture.plugin.script().component_level = Some(0.75);
-        let (mut ring, receiver) = RingBuffer::new(MAX_PENDING_EDITS);
-        fixture.processor.edits = receiver;
-        let edits = &fixture.instance.handler.edits;
-        edits.record(LEVEL, 0.25);
-        for id in 1..MAX_PENDING_EDITS as ParamID {
-            edits.record(LEVEL + id, 0.5);
-        }
-        edits.send(&mut ring);
-        fixture.plugin.script().failing_call = Some("process");
-        let now = Instant::now();
-        for interval in 0..=4 {
-            fixture
-                .processor
-                .flush_if_due(now + interval * IDLE_RETRY_INTERVAL);
-        }
-
-        fixture.plugin.script().seen_points.clear();
-        let later = now + 5 * IDLE_RETRY_INTERVAL;
-        fixture.processor.flush_if_due(later);
-        assert!(fixture.plugin.script().seen_points.is_empty());
-
-        fixture.plugin.script().failing_call = None;
-        edits.record(LEVEL, 0.875);
-        edits.send(&mut ring);
-        assert!(
-            fixture.processor.edits.is_empty(),
-            "the full batch is still held"
-        );
-        fixture.processor.flush_if_due(later);
-        edits.send(&mut ring);
-        fixture.processor.flush_if_due(later);
-        let saved = fixture.instance.save_state(&COMPONENT_ID).unwrap();
-        let state = State::decode(&saved, &COMPONENT_ID).unwrap();
-        assert_eq!(state.component, &0.875_f64.to_le_bytes());
-    }
-
-    #[test]
-    fn app_calls_before_the_next_idle_retry_do_not_use_up_its_budget() {
-        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
-        fixture.plugin.script().component_level = Some(0.75);
-        let edits = &fixture.instance.handler.edits;
-        edits.record(LEVEL, 0.25);
-        edits.send(&mut fixture.edits);
-        fixture.plugin.script().failing_call = Some("process");
-        let now = Instant::now();
-        fixture.processor.flush_if_due(now);
-        for _ in 0..3 {
-            fixture.edits.push(edits.app_edit(LEVEL + 1, 0.5)).unwrap();
-            fixture.processor.flush_if_due(now);
-            assert!(edits.take_refusal());
-        }
-
-        fixture.plugin.script().failing_call = None;
-        fixture.processor.flush_if_due(now + IDLE_RETRY_INTERVAL);
-        let saved = fixture.instance.save_state(&COMPONENT_ID).unwrap();
-        let state = State::decode(&saved, &COMPONENT_ID).unwrap();
-        assert_eq!(state.component, &0.25_f64.to_le_bytes());
-    }
-
-    #[test]
-    fn repeated_refusals_do_not_lose_edits_beyond_one_batch() {
-        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
-        fixture.plugin.script().component_level = Some(0.75);
-        let (mut ring, receiver) = RingBuffer::new(MAX_PENDING_EDITS + 1);
-        fixture.processor.edits = receiver;
-        let edits = &fixture.instance.handler.edits;
-        for id in 0..MAX_PENDING_EDITS as ParamID {
-            edits.record(id, 0.5);
-        }
-        edits.send(&mut ring);
-        fixture.plugin.script().failing_call = Some("process");
-        let now = Instant::now();
-        fixture.processor.flush_if_due(now);
-
-        fixture.processor.flush_if_due(now);
-        edits.record(LEVEL, 0.25);
-        edits.send(&mut ring);
-        let due = now + IDLE_RETRY_INTERVAL;
-        fixture.processor.flush_if_due(due);
-        fixture.plugin.script().failing_call = None;
-        let before = ALLOCATIONS.get();
-        fixture.processor.flush_if_due(due + IDLE_RETRY_INTERVAL);
-        assert_eq!(ALLOCATIONS.get(), before);
-        assert_eq!(fixture.plugin.script().seen_points.len(), MAX_PENDING_EDITS);
-        assert!(edits.has_pending_native());
-
-        edits.send(&mut ring);
-        fixture.processor.flush_if_due(due + IDLE_RETRY_INTERVAL);
-        let saved = fixture.instance.save_state(&COMPONENT_ID).unwrap();
-        let state = State::decode(&saved, &COMPONENT_ID).unwrap();
-        assert_eq!(state.component, &0.25_f64.to_le_bytes());
-    }
-
-    #[test]
-    fn a_refused_app_edit_does_not_replace_a_waiting_native_edit() {
-        let mut fixture = Fixture::new(&[], &[MAIN_STEREO]);
-        let edits = &fixture.instance.handler.edits;
-        edits.record(LEVEL, 0.25);
-        edits.send(&mut fixture.edits);
-        fixture.plugin.script().failing_call = Some("process");
-        let now = Instant::now();
-        fixture.processor.flush_if_due(now);
-
-        fixture.edits.push(edits.app_edit(LEVEL, 0.875)).unwrap();
-        fixture.processor.flush_if_due(now);
-        assert!(edits.take_refusal());
-        assert_eq!(fixture.plugin.script().seen_points, [(LEVEL, 0, 0.875)]);
-
-        fixture.plugin.script().failing_call = None;
-        fixture.process(&[]);
-        assert_eq!(fixture.plugin.script().seen_points, [(LEVEL, 0, 0.25)]);
-    }
-
     /// Not every plug-in can take a call without buses.
     #[test]
     fn a_knob_of_the_window_that_is_refused_comes_with_the_next_call() {
@@ -1143,68 +851,31 @@ pub(crate) mod tests {
         let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
         let instance = fixture.instance.clone();
         let edits = &instance.handler.edits;
-        let flush = |fixture: &mut Fixture, now| {
+        let flush = |fixture: &mut Fixture| {
             fixture.plugin.script().seen_points.clear();
             let before = ALLOCATIONS.get();
-            fixture.processor.flush_if_due(now);
+            fixture.processor.flush_if_idle();
             assert_eq!(ALLOCATIONS.get(), before);
             fixture.plugin.script().seen_points.clone()
         };
-        for (refusals, is_loaded_meanwhile) in [(1, false), (2, false), (2, true)] {
-            fixture.plugin.script().component_level = Some(0.75);
+        for is_loaded_meanwhile in [false, true] {
             fixture.plugin.script().failing_call = Some("process");
-            edits.record(LEVEL, 0.25);
+            edits.record(1001, 0.25);
             edits.send(&mut fixture.edits);
-            let now = Instant::now();
-            for interval in 0..refusals {
-                assert_eq!(
-                    flush(&mut fixture, now + interval * IDLE_RETRY_INTERVAL),
-                    [(LEVEL, 0, 0.25)]
-                );
-            }
-            let due = now + refusals * IDLE_RETRY_INTERVAL;
+            assert_eq!(flush(&mut fixture), [(1001, 0, 0.25)]);
+            assert_eq!(flush(&mut fixture), [(1001, 0, 0.25)], "refused again");
             fixture.plugin.script().failing_call = None;
-            let expected = if is_loaded_meanwhile {
+            if is_loaded_meanwhile {
                 edits.discard();
-                0.75_f64
             } else {
-                assert_eq!(flush(&mut fixture, due), [(LEVEL, 0, 0.25)]);
-                0.25
-            };
-            let saved = fixture.instance.save_state(&COMPONENT_ID).unwrap();
+                assert_eq!(flush(&mut fixture), [(1001, 0, 0.25)]);
+            }
             assert_eq!(
-                State::decode(&saved, &COMPONENT_ID).unwrap().component,
-                &expected.to_le_bytes()
-            );
-            assert_eq!(
-                flush(&mut fixture, due + IDLE_RETRY_INTERVAL),
+                flush(&mut fixture),
                 [],
                 "it has the value, or other settings"
             );
         }
-    }
-
-    #[test]
-    fn a_block_during_state_load_plays_without_applying_older_edits() {
-        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
-        let instance = fixture.instance.clone();
-        let edits = &instance.handler.edits;
-        let saved = instance.save_state(&COMPONENT_ID).unwrap();
-        let state = State::decode(&saved, &COMPONENT_ID).unwrap();
-        edits.record(LEVEL, 0.25);
-        edits.send(&mut fixture.edits);
-        assert!(edits.try_begin_state_or_edits());
-
-        let before = ALLOCATIONS.get();
-        assert_eq!(fixture.process(&[]), (1.0, 2.0));
-        assert_eq!(ALLOCATIONS.get(), before);
-        assert!(fixture.plugin.script().seen_points.is_empty());
-        instance.load_state(&state).unwrap();
-        edits.end_state_or_edits();
-
-        fixture.process(&[]);
-        assert!(fixture.plugin.script().seen_points.is_empty());
-        assert!(!edits.has_pending_native());
     }
 
     #[test]

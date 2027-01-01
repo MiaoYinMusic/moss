@@ -1522,6 +1522,32 @@ fn only_devices_with_a_different_sound_are_named() {
     assert_eq!(a.playback_differences(), None);
 }
 
+/// Through a server, as for somebody who comes back.
+#[test]
+fn many_edits_that_cross_after_a_time_apart_give_few_messages() {
+    let (mut a, mut b, _) = together();
+    let keys = a
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let regions: Vec<_> = (0..40)
+        .map(|i| {
+            a.edit(|e| e.add_midi_clip(keys, i * BAR, BAR, &format!("Region {i}")))
+                .unwrap()
+        })
+        .collect();
+    agree([&mut a, &mut b]);
+    for region in regions {
+        b.edit(|e| e.set_clip_gain(&[region], -3.0)).unwrap();
+        a.edit(|e| e.delete_clips(&[region])).unwrap();
+    }
+    a.until("the server has what Anna did", |a| {
+        a.editor().unsent().next().is_none()
+    });
+    agree([&mut a, &mut b]);
+    let notices = b.notices();
+    assert_eq!(notices.len(), 4, "{notices:#?}");
+}
+
 #[test]
 fn the_same_moss_plays_the_same_devices_even_after_reconnecting() {
     let (mut a, mut b, voice) = together();
