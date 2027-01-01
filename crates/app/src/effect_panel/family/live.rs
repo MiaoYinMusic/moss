@@ -546,6 +546,11 @@ impl Live {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn pictures_for_test(&self, layout: Layout) -> Vec<Picture> {
+        self.alive.pictures(&self.shown(), layout)
+    }
+
     /// The same with another song, such as what it will be when a hand has let go.
     pub(in crate::effect_panel) fn shown_of<'a>(&'a self, data: &'a PanelData) -> Shown<'a> {
         Shown {

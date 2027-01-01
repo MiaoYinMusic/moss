@@ -7,6 +7,7 @@ use crate::presenters::effects::Effects;
 use gesture::{Hand, Phase};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
+use midi::bench::{Bench, held};
 use moss_project_model::{
     DrawnSteps, MidiLightKind, SlotId, StepLane, TICKS_PER_WHOLE, Ticks, UndoScope,
 };
@@ -185,6 +186,64 @@ fn a_window_begins_with_what_comes_and_says_so(cx: &mut TestAppContext) {
     desk.rig.stop();
     desk.frame(200, cx);
     assert_eq!(state(&desk, cx), State::LastPlayed);
+}
+
+#[gpui::test]
+fn midi_windows_show_their_examples_again_in_another_song(cx: &mut TestAppContext) {
+    for (effect, family) in [
+        (MidiEffect::Arpeggiator, &arpeggiator::ARPEGGIATOR),
+        (MidiEffect::Chord, &chord::CHORD),
+        (MidiEffect::Transposer, &transposer::TRANSPOSER),
+        (MidiEffect::Velocity, &velocity::VELOCITY),
+        (MidiEffect::NoteRepeater, &note_repeater::REPEATER),
+        (MidiEffect::Randomizer, &randomizer::RANDOMIZER),
+    ] {
+        let (panels, cx) = example::tests::open_example(cx, Face::Midi(effect), family);
+        let mut player = Bench::new(effect, &[]);
+        let tell = |cx: &mut VisualTestContext, player: &Bench| {
+            panels.update(cx, |panels, cx| {
+                panels.set_values(7, &player.values, cx);
+                panels.hear(7, &player.news(), cx);
+            });
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+        };
+        let pictures = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+                let (_, live) = panel.family.as_ref().unwrap();
+                let layout = (family.sizes)(Open::default())[0];
+                live.read(cx)
+                    .pictures_for_test(layout)
+                    .into_iter()
+                    .map(|picture| {
+                        let bounds = live::bounds(picture.at);
+                        let shapes = drawing::made_for(1., || (picture.draw)(bounds));
+                        let paths: Vec<_> = shapes
+                            .into_iter()
+                            .map(|shape| (drawing::places(&shape), shape.1))
+                            .collect();
+                        (picture.at, paths)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        tell(cx, &player);
+        let example = pictures(cx);
+        // This high note also moves Chord's keyboard up by more than an octave.
+        player.notes.push(held(96, 0., 0.5));
+        for beat in [0.25, 8.] {
+            player.play_to(beat);
+            tell(cx, &player);
+        }
+        assert!(pictures(cx) != example, "{effect:?} after the note ends");
+
+        panels.update(cx, |panels, cx| panels.song_changed(cx));
+        tell(cx, &Bench::new(effect, &[]));
+        assert!(pictures(cx) == example, "{effect:?} in the new song");
+    }
 }
 
 struct Quiet;

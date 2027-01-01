@@ -235,6 +235,8 @@ impl Chords {
 impl Alive for Chords {
     fn forget(&mut self) {
         self.strikes.forget();
+        self.from = pictures::FROM;
+        self.of = None;
     }
 
     fn hear(&mut self, news: &News, open: Open) -> Wants {
