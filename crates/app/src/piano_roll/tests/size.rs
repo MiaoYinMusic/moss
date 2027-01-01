@@ -330,6 +330,38 @@ fn the_strip_refits_untouched_rows_and_keeps_the_middle_of_manual_rows(cx: &mut 
 }
 
 #[gpui::test]
+fn a_note_in_the_hand_stays_there_while_the_pane_changes(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 380.0);
+    let mut c = spanning();
+    // The lowest keys would also move as soon as there is room below them.
+    for (note, key) in Arc::make_mut(&mut c.notes).iter_mut().zip([0, 12, 24]) {
+        note.key = key;
+    }
+    r.set(Some(c.clone()));
+    let before = r.view();
+    let from = r.at(3 * BAR + 240 * T, 12);
+    let to = from + point(px(110.0), px(-40.0));
+    r.drag(from, to, NONE);
+    let wanted = r.edits();
+    assert_eq!(wanted.len(), 1);
+    r.cx.simulate_mouse_down(from, MouseButton::Left, NONE);
+    r.cx.simulate_mouse_move(to - point(px(9.0), px(0.0)), MouseButton::Left, NONE);
+    // Such as the key that closes the inspector.
+    resize(&mut r, WIDE + 225.0, 420.0);
+    assert_eq!(r.view(), before);
+    r.cx.simulate_mouse_move(to, MouseButton::Left, NONE);
+    r.cx.simulate_mouse_up(to, MouseButton::Left, NONE);
+    assert_eq!(r.edits(), wanted);
+    frames(&mut r);
+    let after = r.view();
+    c.id += 1;
+    r.set(Some(c));
+    assert_eq!(after, r.view());
+    assert_ne!(time(after), time(before));
+}
+
+#[gpui::test]
 fn no_notes_one_note_and_all_keys_fit_in_the_middle(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     let chrome = 320.0 - r.read(|roll| roll.extent().height);
@@ -411,6 +443,61 @@ fn the_key_and_slider_cannot_zoom_out_below_the_bottom_key(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn all_keys_stay_in_view_when_a_manual_view_grows_and_shrinks(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let chrome = 320.0 - r.read(|roll| roll.extent().height);
+    let high = chrome + 512.0;
+    let low = chrome + 204.0;
+    resize(&mut r, WIDE, high);
+    r.set(Some(spanning()));
+
+    // The smaller fit is 204 / 51, the same as the old minimum of 512 / 128.
+    let old_min = r.read(|roll| roll.key_heights().start);
+    resize(&mut r, WIDE, low);
+    assert_eq!(r.view().track_height(), old_min);
+
+    focus(&mut r);
+    for _ in 0..16 {
+        r.key("cmd-up");
+    }
+    floor(&r);
+    resize(&mut r, WIDE, high);
+    floor(&r);
+    resize(&mut r, WIDE, low);
+    floor(&r);
+    for _ in 0..2 {
+        r.widget("roll-velocity");
+        floor(&r);
+    }
+
+    let before = r.view();
+    let at = r.read(|roll| roll.areas.lanes.center());
+    zoom_tool(r.cx, at, at + point(px(250.0), px(40.0)), 0);
+    assert_ne!(r.view(), before);
+    resize(&mut r, WIDE, high);
+    resize(&mut r, WIDE, low);
+    let at = r.read(|roll| roll.areas.lanes.center());
+    zoom_tool(r.cx, at, at, 0);
+    assert_eq!(r.view(), before);
+}
+
+#[test]
+fn the_lowest_key_label_stays_above_its_bottom_and_tall_rows_keep_centered_labels() {
+    for height in [100.0_f32, 128.0, 129.0, 400.0, 700.0, 1200.0] {
+        let h = px((height / 128.0).max(KEY_HEIGHTS.start));
+        let top = h * 127.0;
+        let y = paint::key_label_y(0, top, h);
+        assert!(y + px(4.5) <= top + h, "{height}");
+        let next = paint::key_label_y(12, top - h * 12.0, h);
+        assert!(y - next >= px(8.0), "{height}");
+    }
+    for key in (0..=127).step_by(12) {
+        let top = px(row(key) as f32 * 16.0);
+        assert_eq!(paint::key_label_y(key, top, px(16.0)), top + px(8.0));
+    }
+}
+
+#[gpui::test]
 fn each_slider_keeps_the_selected_note_and_shows_the_zoom_after_redraw(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
     resize(&mut r, WIDE, 380.0);
@@ -437,6 +524,77 @@ fn each_slider_keeps_the_selected_note_and_shows_the_zoom_after_redraw(cx: &mut 
     let higher = knob(&mut r, VERTICAL);
     assert!(higher < before - px(0.1));
     assert!((higher - wanted).abs() <= px(0.5));
+}
+
+#[gpui::test]
+fn a_slider_leads_to_the_same_view_as_its_key(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 380.0);
+    r.set(Some(spanning()));
+    focus(&mut r);
+    for has_selection in [false, true] {
+        if has_selection {
+            r.cx.simulate_click(r.at(3 * BAR + 240 * T, 51), NONE);
+        }
+        for (key, axis) in [
+            ("cmd-right", Axis::Horizontal),
+            ("cmd-down", Axis::Vertical),
+            ("cmd-left", Axis::Horizontal),
+            ("cmd-up", Axis::Vertical),
+        ] {
+            let before = r.view();
+            r.key(key);
+            let by_key = r.view();
+            assert_ne!(by_key, before);
+            r.roll.update(r.cx, |roll, cx| {
+                let levels = roll.viewport.zoom_levels(roll.key_heights());
+                roll.viewport = before;
+                let level = match axis {
+                    Axis::Horizontal => levels.horizontal,
+                    Axis::Vertical => levels.vertical,
+                };
+                roll.set_zoom_level(axis, level, cx);
+            });
+            let by_slider = r.view();
+            let middle = (WIDE / 2.0, r.read(|roll| roll.extent().height) / 2.0);
+            let tick = by_key.tick_at(middle.0);
+            assert!((by_slider.x_of(tick) - middle.0).abs() < 0.1, "{key}");
+            assert!(
+                (by_slider.y_of_track(127) - by_key.y_of_track(127)).abs() < 0.1,
+                "{key}"
+            );
+            assert!((by_slider.track_height() - by_key.track_height()).abs() < 1e-3);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_keys_open_no_field_when_somebody_else_has_locked_the_region(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, 760.0, 360.0);
+    r.widget("roll-quantize");
+    frames(&mut r);
+    r.set(Some(RollContent {
+        locked_by: Some("Anna".into()),
+        ..content()
+    }));
+    for key in ["up", "up", "enter"] {
+        r.key(key);
+    }
+    assert!(r.read(|roll| roll.q_edit.is_none()));
+}
+
+#[gpui::test]
+fn a_number_that_is_being_typed_survives_a_narrower_bar(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 360.0);
+    r.widget("roll-Q-Strength");
+    frames(&mut r);
+    r.cx.simulate_keystrokes("7->7");
+    resize(&mut r, 760.0, 360.0);
+    r.cx.simulate_keystrokes("3->3 enter");
+    frames(&mut r);
+    assert_eq!(r.read(|roll| roll.q.strength), 0.73);
 }
 
 #[gpui::test]
@@ -472,7 +630,99 @@ fn the_zoom_sliders_leave_a_narrow_bar_first_and_then_the_fields(cx: &mut TestAp
             r.key("cmd-right");
             assert!(r.view().ticks_per_px() < before.ticks_per_px());
         }
+        r.widget("roll-quantize");
+        frames(&mut r);
+        assert!(r.cx.debug_bounds("roll-q-1/4").is_some());
+        for field in [
+            "roll-menu-Q-Swing",
+            "roll-menu-Q-Strength",
+            "roll-menu-Q-Range",
+        ] {
+            assert_eq!(
+                r.cx.debug_bounds(field).is_some(),
+                !has_fields,
+                "{field} at {width}"
+            );
+        }
+        r.key("escape");
+        frames(&mut r);
     }
+}
+
+fn edit_strength(r: &mut Rig, by_keys: bool) {
+    r.widget("roll-quantize");
+    frames(r);
+    if by_keys {
+        // Q-Strength is the second-to-last line.
+        for key in ["up", "up", "enter"] {
+            r.key(key);
+        }
+    } else {
+        r.widget("roll-menu-Q-Strength");
+    }
+    frames(r);
+    assert!(r.cx.debug_bounds("text-field").is_some());
+    assert!(r.cx.debug_bounds("roll-quantize").is_none());
+}
+
+fn quantize_with_strength_from_a_narrow_bar(cx: &mut TestAppContext, by_keys: bool) {
+    let mut r = Rig::new(cx);
+    // Only then does anything hear that it has lost the keys.
+    r.cx.update(|window, _| window.activate_window());
+    resize(&mut r, 760.0, 360.0);
+    let mut notes = content();
+    let note = &mut Arc::make_mut(&mut notes.notes)[1];
+    note.start += 60 * T;
+    let start = notes.offset + note.start;
+    r.set(Some(notes));
+    edit_strength(&mut r, by_keys);
+    r.cx.simulate_keystrokes("5->5 0->0 enter");
+    frames(&mut r);
+    assert!(r.cx.debug_bounds("roll-quantize").is_some());
+    // A key selects the first note, as a click would give the keys to the roll anyway.
+    r.key("right");
+    let quantize = |r: &mut Rig| {
+        r.key("q");
+        let edits = r.edits();
+        let [RollEvent::Quantize { ids, grid, options }] = edits.as_slice() else {
+            panic!("expected quantization, got {edits:?}");
+        };
+        assert_eq!(ids, &[1]);
+        assert_ne!(start % *grid, 0);
+        assert_eq!(options.strength, 0.5);
+    };
+    quantize(&mut r);
+
+    edit_strength(&mut r, by_keys);
+    r.cx.simulate_keystrokes("x->x enter");
+    assert!(r.cx.read(|cx| {
+        let (_, editor) = r.roll.read(cx).q_edit.as_ref().unwrap();
+        editor.field.read(cx).is_wrong
+    }));
+    r.cx.simulate_keystrokes("backspace 7->7 5->5 escape");
+    frames(&mut r);
+    assert!(r.cx.debug_bounds("roll-quantize").is_some());
+    let before = r.view();
+    r.key("cmd-right");
+    assert!(r.view().ticks_per_px() < before.ticks_per_px());
+    quantize(&mut r);
+
+    edit_strength(&mut r, by_keys);
+    r.cx.simulate_keystrokes("2->2 5->5");
+    r.widget("roll-pointer");
+    frames(&mut r);
+    assert!(r.cx.debug_bounds("roll-quantize").is_some());
+    quantize(&mut r);
+}
+
+#[gpui::test]
+fn the_mouse_can_edit_quantize_strength_in_a_narrow_bar(cx: &mut TestAppContext) {
+    quantize_with_strength_from_a_narrow_bar(cx, false);
+}
+
+#[gpui::test]
+fn the_menu_keys_can_edit_quantize_strength_in_a_narrow_bar(cx: &mut TestAppContext) {
+    quantize_with_strength_from_a_narrow_bar(cx, true);
 }
 
 #[gpui::test]
@@ -494,6 +744,7 @@ fn a_partners_notes_only_affect_the_fit_when_the_pane_changes(cx: &mut TestAppCo
 #[gpui::test]
 fn a_region_that_became_shorter_is_still_fitted_to_the_next_size(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 420.0);
     let mut c = spanning();
     r.set(Some(c.clone()));
     let before = r.view();
@@ -505,8 +756,42 @@ fn a_region_that_became_shorter_is_still_fitted_to_the_next_size(cx: &mut TestAp
         time(before),
         "the end of the song came nearer"
     );
-    resize(&mut r, WIDE, 700.0);
+    resize(&mut r, WIDE + 140.0, 700.0);
     let resized = r.view();
+    c.id += 1;
+    r.set(Some(c));
+    assert_eq!(resized, r.view());
+}
+
+#[gpui::test]
+fn a_resize_refits_only_the_direction_that_changed(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    resize(&mut r, WIDE, 420.0);
+    let mut c = spanning();
+    c.region.1 = c.region.0 + 4 * BAR;
+    c.notes = c.notes[..2].into();
+    r.set(Some(c.clone()));
+    let before = r.view();
+
+    c.region.1 = c.region.0 + 8 * BAR;
+    c.notes = spanning().notes;
+    r.set(Some(c.clone()));
+    r.widget("roll-velocity");
+    let taller = r.view();
+    assert_eq!(time(taller), time(before));
+    assert_ne!(rows(taller), rows(before));
+
+    Arc::make_mut(&mut c.notes)[2].key = 123;
+    r.set(Some(c.clone()));
+    resize(&mut r, WIDE + 140.0, 420.0);
+    let wider = r.view();
+    assert_eq!(rows(wider), rows(taller));
+    assert_ne!(time(wider), time(taller));
+
+    r.widget("roll-velocity");
+    let resized = r.view();
+    assert_eq!(time(resized), time(wider));
+    assert_ne!(rows(resized), rows(wider));
     c.id += 1;
     r.set(Some(c));
     assert_eq!(resized, r.view());

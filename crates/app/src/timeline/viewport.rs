@@ -61,12 +61,18 @@ impl Viewport {
         self.track_height == other.track_height && self.top == other.top
     }
 
-    /// What still is as in `was`, the time, the rows or both, becomes as in `now`.
-    pub fn go_along(&mut self, was: Self, now: Self) {
-        if self.has_rows_of(was) {
+    /// Rows that still are as in `was` become as in `now`. Returns whether they were.
+    pub fn rows_go_along(&mut self, was: Self, now: Self) -> bool {
+        let is_same = self.has_rows_of(was);
+        if is_same {
             self.track_height = now.track_height;
             self.top = now.top;
         }
+        is_same
+    }
+
+    /// The time that still is as in `was` becomes as in `now`.
+    pub fn time_goes_along(&mut self, was: Self, now: Self) {
         if self.ticks_per_px == was.ticks_per_px && self.left == was.left {
             self.ticks_per_px = now.ticks_per_px;
             self.left = now.left;

@@ -20,8 +20,8 @@ use gpui::{
 use moss_ui_kit::words;
 
 /// What the bar needs with all that can be in it, in English, which has the longest words. If it
-/// is narrower, the sliders for zoom go first, because there are keys for them, and then the
-/// fields beside Quantize. Otherwise the tools would be out of sight.
+/// is narrower, the sliders for zoom go first, because there are keys for them. Then the fields
+/// beside Quantize go into its menu. Otherwise the tools would be out of sight.
 pub(super) const ZOOM_ROOM: f32 = 1024.0;
 pub(super) const FIELDS_ROOM: f32 = 862.0;
 
@@ -43,6 +43,17 @@ pub fn key_name(key: u8) -> String {
     format!("{pitch}{}", i16::from(key) / 12 - 2)
 }
 
+/// The middle of a label, for a key from `top`. Below the lowest one there is no room for the part
+/// of the letters that does not fit into a low row. They need 4.5 points below the middle, and 8 in
+/// all, so they do not touch the next label either.
+pub(super) fn key_label_y(key: u8, top: Pixels, height: Pixels) -> Pixels {
+    let middle = top + height / 2.0;
+    match key {
+        0 => middle.min(top + height - px(4.5)),
+        _ => middle,
+    }
+}
+
 pub(super) fn color(velocity: u8) -> Hsla {
     let level = f32::from(velocity.min(127)) / 127.0;
     hsla((274.0 * (1.0 - level)) / 360.0, 0.77, 0.64, 1.0)
@@ -62,7 +73,7 @@ pub(super) fn note_action<A: gpui::Action + Default>(
 impl Menus for PianoRoll {
     fn menu_lines(&self, _: &App) -> Vec<MenuLine<Self>> {
         match &self.strip.menu {
-            _ if self.q_menu => self.quantize_lines(),
+            _ if self.q_menu && !self.is_locked() => self.quantize_lines(),
             _ if self.snap_menu => self.snap_lines(),
             Some(menu) => self.strip_lines(menu),
             None => Vec::new(),
@@ -310,10 +321,8 @@ impl PianoRoll {
         );
         let snap = self.grid.snap.label().look_up();
         let chosen = self.selected.len() + self.selected_in_strip();
-        let width = f32::from(self.areas.keys.size.width + self.areas.lanes.size.width);
-        // Before the first picture, the width is not known.
-        let [has_zoom, has_fields] =
-            [ZOOM_ROOM, FIELDS_ROOM].map(|room| width == 0.0 || width >= room);
+        let has_zoom = self.toolbar_has_room(ZOOM_ROOM);
+        let typed = self.field_in_narrow_bar();
         let tool = |id, label, shape, tip, pencil| {
             widgets::icon_button(id, label, shape, self.pencil == pencil)
                 .tooltip(widgets::tip(tip))
@@ -374,7 +383,7 @@ impl PianoRoll {
                         }),
                 )
             })
-            .when(chosen > 0 && locked.is_none(), |bar| {
+            .when(chosen > 0 && locked.is_none() && typed.is_none(), |bar| {
                 bar.child(
                     div()
                         .debug_selector(|| "roll-chosen".into())
@@ -384,9 +393,7 @@ impl PianoRoll {
                         .child(t!("{n} selected", n = chosen)),
                 )
             })
-            .when(locked.is_none(), |bar| {
-                bar.child(self.quantize_button(has_fields, cx))
-            })
+            .when(locked.is_none(), |bar| bar.child(self.quantize_button(cx)))
             .child(
                 widgets::group()
                     .child(tool(
@@ -445,52 +452,83 @@ impl PianoRoll {
             })
     }
 
-    fn quantize_button(&self, has_fields: bool, cx: &Context<Self>) -> Div {
-        let options = QField::ALL.map(|field| {
-            let mut row = div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(words::text("", field.label()));
-            if let Some((subject, editor)) = &self.q_edit
-                && *subject == field
-            {
-                return row.child(
-                    div()
-                        .w(px(56.))
-                        .child(editor.field.clone())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                );
-            }
-            let value = field.value(self.q);
-            let text = if field == QField::Range {
-                value.clone()
-            } else {
-                format!("{value}%")
-            };
-            row = row.child(
-                widgets::button(format!("roll-{}", field.label()), text)
-                    .w(px(52.))
-                    .justify_center()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, w, cx| {
-                            // The toolbar normally takes focus on a press.
-                            cx.stop_propagation();
-                            let editor = widgets::Editor::open(
-                                value.clone(),
-                                w,
-                                cx,
-                                move |p: &mut Self, text, _| field.set(&mut p.q, text),
-                                |p| p.q_edit = None,
-                            );
-                            p.q_edit = Some((field, editor));
-                            cx.notify();
-                        }),
-                    ),
+    /// By somebody else. Then there is no Quantize button, and so no menu.
+    fn is_locked(&self) -> bool {
+        (self.content.as_ref()).is_some_and(|c| c.locked_by.is_some())
+    }
+
+    fn toolbar_has_room(&self, room: f32) -> bool {
+        let width = f32::from(self.areas.keys.size.width + self.areas.lanes.size.width);
+        // Before the first picture, the width is not known.
+        width == 0.0 || width >= room
+    }
+
+    /// If not, they are in the Quantize menu.
+    fn has_quantize_fields(&self) -> bool {
+        self.toolbar_has_room(FIELDS_ROOM)
+    }
+
+    /// The one from the Quantize menu that somebody types into. It takes the place of the button
+    /// and of the number of selected notes.
+    fn field_in_narrow_bar(&self) -> Option<QField> {
+        let (field, _) = self.q_edit.as_ref()?;
+        (!self.has_quantize_fields()).then_some(*field)
+    }
+
+    fn quantize_text(&self, field: QField) -> String {
+        let value = field.value(self.q);
+        match field {
+            QField::Range => value,
+            _ => format!("{value}%"),
+        }
+    }
+
+    fn edit_quantize(&mut self, field: QField, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = widgets::Editor::open(
+            field.value(self.q),
+            window,
+            cx,
+            move |roll: &mut Self, text, _| field.set(&mut roll.q, text),
+            |roll| roll.q_edit = None,
+        );
+        self.q_edit = Some((field, editor));
+    }
+
+    fn quantize_field(&self, field: QField, cx: &Context<Self>) -> Div {
+        let row = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(words::text("", field.label()));
+        if let Some((subject, editor)) = &self.q_edit
+            && *subject == field
+        {
+            return row.debug_selector(|| "roll-quantize-field".into()).child(
+                div()
+                    .w(px(56.))
+                    .child(editor.field.clone())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
             );
-            row
-        });
+        }
+        row.child(
+            widgets::button(format!("roll-{}", field.label()), self.quantize_text(field))
+                .w(px(52.))
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |roll, _, window, cx| {
+                        // The toolbar normally takes focus on a press.
+                        cx.stop_propagation();
+                        roll.edit_quantize(field, window, cx);
+                    }),
+                ),
+        )
+    }
+
+    fn quantize_button(&self, cx: &Context<Self>) -> Div {
+        if let Some(field) = self.field_in_narrow_bar() {
+            return widgets::group().child(self.quantize_field(field, cx).pl_2());
+        }
         let menu = widgets::menu_button("roll-quantize", t!("Quantize"), self.q_menu).on_click(
             cx.listener(|p, _, _, cx| {
                 p.q_menu = !p.q_menu;
@@ -501,7 +539,10 @@ impl PianoRoll {
         if self.q_menu {
             button = button.child(self.menu_below(cx));
         }
-        let fields = options.into_iter().filter(|_| has_fields);
+        let fields = QField::ALL
+            .into_iter()
+            .filter(|_| self.has_quantize_fields());
+        let fields = fields.map(|field| self.quantize_field(field, cx));
         widgets::group().child(button).children(fields)
     }
 
@@ -532,7 +573,26 @@ impl PianoRoll {
                 },
             )
         });
-        values.collect()
+        let mut lines: Vec<_> = values.collect();
+        if !self.has_quantize_fields() {
+            lines.extend(QField::ALL.map(|field| {
+                let mut line = MenuLine::new(
+                    format!("roll-menu-{}", field.label()),
+                    words::text("", field.label()),
+                    false,
+                    move |roll: &mut Self, window, cx| {
+                        roll.q_menu = false;
+                        // The editor gives the keys back here on Return or Escape.
+                        roll.focus.focus(window, cx);
+                        roll.edit_quantize(field, window, cx);
+                    },
+                );
+                line.is_apart = field == QField::Swing;
+                line.end = Some(div().child(self.quantize_text(field)));
+                line
+            }));
+        }
+        lines
     }
 
     fn snap_lines(&self) -> Vec<MenuLine<Self>> {
@@ -752,14 +812,15 @@ impl PianoRoll {
             }
             // At a very small zoom the adjacent keys would cover the label.
             for key in (0..=127).step_by(12) {
-                let y = self.y(key) + h / 2.0;
-                if y >= rows.top() && y < rows.bottom() {
+                let top = self.y(key);
+                let center = top + h / 2.0;
+                if center >= rows.top() && center < rows.bottom() {
                     label(
                         window,
                         cx,
                         key_name(key),
                         a.keys.left() + px(5.0),
-                        y,
+                        key_label_y(key, top, h),
                         theme::window(),
                     );
                 }

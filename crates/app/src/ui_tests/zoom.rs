@@ -485,5 +485,24 @@ fn the_bar_of_the_piano_roll_fits_beside_each_panel(cx: &mut TestAppContext) {
             assert!(side.is_some() || all.contains(&more[0]), "{width}");
             assert_eq!(all.len() == 11, all.contains(&more[1]), "{width}");
         }
+        if side == Some(Side::Audio) {
+            r.cx.simulate_resize(MIN_WINDOW);
+            r.frames();
+            r.click_and_draw("roll-quantize");
+            let last = r.cx.debug_bounds("roll-menu-Q-Range").unwrap();
+            assert!(last.bottom() <= MIN_WINDOW.height);
+            r.click_and_draw("roll-menu-Q-Strength");
+            // While one types, the field also has the place of the number of selected notes.
+            let editing: Vec<_> = (["roll-close", "roll-quantize-field"].into_iter())
+                .chain(tools.into_iter().skip(3))
+                .collect();
+            assert!(r.is_shown("text-field"));
+            assert!(!r.is_shown("roll-quantize"));
+            let end = f32::from(MIN_WINDOW.width) - Side::Audio.width();
+            lie_apart(&mut r, end, &editing);
+            r.press("escape", false);
+            r.frames();
+            assert!(r.is_shown("roll-quantize"));
+        }
     }
 }

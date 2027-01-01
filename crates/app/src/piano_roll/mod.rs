@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use gpui::{
     App, Axis, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
     KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    ScrollEvent, TouchPhase, Window, point, prelude::*, px, size,
+    ScrollEvent, Size, TouchPhase, Window, point, prelude::*, px, size,
 };
 use moss_project_model::{
     Bars, Control, ControlId, ControlKind, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks,
@@ -243,6 +243,11 @@ const KEY_WIDTH: f32 = 76.0;
 const RULER: f32 = 32.0;
 const KEY_HEIGHTS: Range<f32> = 1.0..36.0;
 const STEM: f32 = 6.0;
+
+/// All 128 keys are at least as high as the lanes, so nothing is empty below the lowest one.
+fn lowest_rows(lanes: Pixels) -> f32 {
+    (f32::from(lanes) / 128.0).clamp(KEY_HEIGHTS.start, KEY_HEIGHTS.end)
+}
 
 #[derive(Default, Clone, Copy)]
 struct Areas {
@@ -489,8 +494,10 @@ pub struct PianoRoll {
     selected: Vec<u128>,
     viewport: Viewport,
     /// What fits the pane. As long as nobody has changed the time or the rows of `viewport`, they
-    /// are the same as here, and a new size of the pane changes both.
+    /// are the same as here. A new width of the pane changes the time of both, a new height the rows.
     fitted: Viewport,
+    /// The lanes that `fitted` is for.
+    fitted_to: Size<Pixels>,
     former: FormerViews,
     areas: Areas,
     fit_pending: bool,
@@ -533,6 +540,7 @@ impl PianoRoll {
             selected: Vec::new(),
             viewport: Viewport::default(),
             fitted: Viewport::default(),
+            fitted_to: Size::default(),
             former: FormerViews::default(),
             areas: Areas::default(),
             fit_pending: true,
@@ -735,11 +743,8 @@ impl PianoRoll {
         }
     }
 
-    /// All 128 keys are at least as high as the pane, so nothing is empty below the lowest one.
     fn key_heights(&self) -> Range<f32> {
-        let Extent { height, tracks, .. } = self.extent();
-        let Range { start, end } = KEY_HEIGHTS;
-        (height / tracks as f32).clamp(start, end)..end
+        lowest_rows(self.areas.lanes.size.height)..KEY_HEIGHTS.end
     }
 
     /// Returns whether the size or the view is another one, which the toolbar does not show yet.
@@ -752,26 +757,39 @@ impl PianoRoll {
         };
         self.areas = Areas::split(bounds, strip);
         let (extent, heights) = (self.extent(), self.key_heights());
-        let is_resized = old.lanes.size != self.areas.lanes.size;
-        if (self.fit_pending || is_resized)
+        let (fitted_to, lanes) = (self.fitted_to, self.areas.lanes.size);
+        let other_width = fitted_to.width != lanes.width;
+        let other_height = fitted_to.height != lanes.height;
+        // What somebody holds stays under the pointer. After the release, the view goes along.
+        let is_held = (self.gesture.as_ref()).is_some_and(|g| !matches!(g.drag, Drag::Height(_)));
+        if (self.fit_pending || !is_held && (other_width || other_height))
             && extent.width > 1.0
             && extent.height > 1.0
             && let Some(c) = &self.content
         {
             let (was, now) = (self.fitted, self.fit(c, extent));
-            self.fitted = now;
+            self.fitted_to = lanes;
             if self.fit_pending {
                 self.fit_pending = false;
+                self.fitted = now;
                 self.viewport = now;
                 self.former = FormerViews::default();
             } else {
-                // What a person has chosen only gets higher rows if it would end above the bottom.
+                let all_keys = lowest_rows(fitted_to.height);
                 let follow = |view: &mut Viewport| {
-                    view.go_along(was, now);
-                    if view.track_height() < heights.start {
+                    if other_width {
+                        view.time_goes_along(was, now);
+                    }
+                    // Rows that a person has chosen stay. But who sees all the keys goes on seeing
+                    // them all, and the lowest one never ends above the bottom.
+                    if other_height
+                        && !view.rows_go_along(was, now)
+                        && (view.track_height() == all_keys || view.track_height() < heights.start)
+                    {
                         view.zoom_rows_at(0.0, 0.0, extent, heights.clone());
                     }
                 };
+                follow(&mut self.fitted);
                 follow(&mut self.viewport);
                 self.former.for_each(follow);
                 let has_strip = |areas: Areas| areas.strip.size.height > px(0.0);
@@ -782,10 +800,12 @@ impl PianoRoll {
                 }
             }
         }
-        // A region that became shorter moves both, which is not the choice of a person.
-        self.viewport.clamp(extent);
-        self.fitted.clamp(extent);
-        is_resized || before != self.viewport
+        if !is_held {
+            // A region that became shorter moves both, which is not the choice of a person.
+            self.viewport.clamp(extent);
+            self.fitted.clamp(extent);
+        }
+        old.lanes.size != lanes || before != self.viewport
     }
 
     /// The view with the whole region and all of its notes.
