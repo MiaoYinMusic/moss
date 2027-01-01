@@ -595,8 +595,7 @@ impl Session {
     /// Refuses while files of the others are on their way, or disconnecting
     /// would interrupt work for the original on the sharing server.
     pub fn save_as(&mut self, path: &Path) -> Result<(), SessionError> {
-        self.check_incoming()?;
-        self.save_as_it_is(path)
+        self.save_as_protecting_outgoing(path, false)
     }
 
     /// Nothing that somebody plays may be missing in a copy.
@@ -616,9 +615,12 @@ impl Session {
         Ok(())
     }
 
-    fn check_incoming(&self) -> Result<(), SessionError> {
-        Err(SessionError::Say(match self.files_on_their_way() {
-            0 => return Ok(()),
+    fn check_incoming(&self, without: &BTreeSet<FileHash>) -> Result<(), SessionError> {
+        let missing = self.sharing.missing_in_all(&self.core);
+        if missing.is_subset(without) {
+            return Ok(());
+        }
+        Err(SessionError::Say(match missing.len() {
             1 => "One file of this project has not arrived from the others yet, and would be \
                   missing in the copy. Wait until everything is here, and save the copy then."
                 .to_owned(),
@@ -629,8 +631,8 @@ impl Session {
         }))
     }
 
-    /// How many recordings, renders and settings of a shared project, with all its
-    /// alternatives, are not on this computer yet. Reads the folder: do not ask in every frame.
+    /// How many recordings, renders and settings are missing across all alternatives of a
+    /// current or former share. Reads the folder: do not ask in every frame.
     pub fn files_on_their_way(&self) -> usize {
         self.sharing.missing_in_all(&self.core).len()
     }
@@ -640,23 +642,24 @@ impl Session {
         self.sharing.missing_files(&self.core)
     }
 
-    /// Those of these files that the project still needs and does not have, also if it is not
-    /// shared any more. Do not ask in every frame.
-    pub fn missing_of(&self, files: &BTreeSet<FileHash>) -> BTreeSet<FileHash> {
-        let missing = self.sharing.missing_to_move(&self.core, None);
-        missing.intersection(files).copied().collect()
-    }
-
     /// Like [`save_as`](Self::save_as), also if files have not arrived: their
     /// regions stay silent in the copy. For somebody who does not want to wait, or if
     /// nobody is there who has them. Still protects outgoing work.
     pub fn save_as_it_is(&mut self, path: &Path) -> Result<(), SessionError> {
+        self.save_as_protecting_outgoing(path, true)
+    }
+
+    fn save_as_protecting_outgoing(
+        &mut self,
+        path: &Path,
+        allow_missing: bool,
+    ) -> Result<(), SessionError> {
         if let Some(reason) = self.prepare_to_disconnect() {
             return Err(SessionError::say(format!(
                 "{reason} Wait for sharing to finish before saving a copy."
             )));
         }
-        self.save_as_confirmed(path, true)
+        self.save_as_confirmed(path, allow_missing)
     }
 
     /// Waits until the disk has the song. After its first save, that includes the audio files of
@@ -695,32 +698,31 @@ impl Session {
         path: &Path,
         allow_missing: bool,
     ) -> Result<(), SessionError> {
-        let plan = self.plan_save_as(path, allow_missing, false)?;
+        let without = BTreeSet::new();
+        let plan = self.plan_save_as(path, (!allow_missing).then_some(&without), false)?;
         let mut copy = plan.write()?;
         self.finish_save_as(&mut copy)
     }
 
     /// Prepares the same operation as [`save_as_confirmed`](Self::save_as_confirmed).
+    /// `without` lists the files the person has agreed to leave out if still missing.
     /// The returned work can run on another thread. The session stays in the source
     /// project until [`finish_save_as`](Self::finish_save_as) accepts the result.
     pub fn prepare_save_as(
         &mut self,
         path: &Path,
-        allow_missing: bool,
+        without: &BTreeSet<FileHash>,
     ) -> Result<impl FnOnce() -> Result<SavedProject, SessionError> + Send + use<>, SessionError> {
-        let plan = self.plan_save_as(path, allow_missing, true)?;
+        let plan = self.plan_save_as(path, Some(without), true)?;
         Ok(move || plan.write())
     }
 
     fn plan_save_as(
         &mut self,
         path: &Path,
-        allow_missing: bool,
+        without: Option<&BTreeSet<FileHash>>,
         background: bool,
     ) -> Result<SavingProject, SessionError> {
-        if !allow_missing {
-            self.check_incoming()?;
-        }
         self.check_recordings()?;
         if let Some(folder) = self.core.editor.folder() {
             if background {
@@ -729,7 +731,6 @@ impl Session {
                 check_media_tree(&folder.files())?;
             }
         }
-        self.stop_file();
         // The others get it with the original. In the copy, everything counts as done.
         let mut notices = CrossingNotices::default();
         self.settle_crossings(&mut notices);
@@ -743,6 +744,10 @@ impl Session {
         notices.show(&mut self.core);
         // This song stays behind, and nobody asks the disk for it any more.
         self.finish_copies();
+        // Settling can restore a region whose recording has not arrived.
+        if let Some(without) = without {
+            self.check_incoming(without)?;
+        }
         // If this fails, a take that the disk has refused must still wait here.
         self.core.editor.write_waiting();
         let source = self.path();

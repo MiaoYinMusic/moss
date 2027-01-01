@@ -4,6 +4,7 @@
 //! and the sound card before the next session starts.
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,7 +16,7 @@ use gpui::{
     TitlebarOptions, WindowBounds, WindowHandle, WindowOptions, div, point, prelude::*, px, size,
 };
 use moss_project_model::{
-    Alternative, ChangeId, Editor, ProjectFolder, demo, project_file::FileId,
+    Alternative, ChangeId, Editor, FileHash, ProjectFolder, demo, project_file::FileId,
 };
 use moss_project_session::{
     Keyboards, Others, Output, PersonState, PluginHost, Profile, Sent, Session, Setup, SharedCopy,
@@ -1003,12 +1004,17 @@ pub fn remember(session: &Session, cx: &App) {
     .detach();
 }
 
-pub fn save_project_as(document: Entity<Workspace>, path: &Path, allow_missing: bool, cx: &mut App) {
+pub fn save_project_as(
+    document: Entity<Workspace>,
+    path: &Path,
+    without: &BTreeSet<FileHash>,
+    cx: &mut App,
+) {
     if project(cx) != Some(&document) || cx.global::<Application>().is_opening() {
         return;
     }
     let write = document.update(cx, |w, cx| {
-        w.change(cx, |session| session.prepare_save_as(path, allow_missing))
+        w.change(cx, |session| session.prepare_save_as(path, without))
     });
     let Some(write) = write else { return };
     cx.global_mut::<Application>().copying = Some(SavingAs::default());
@@ -5060,7 +5066,7 @@ mod tests {
         let path = rig.folder().join("Copy.moss");
         cx.update(|cx| {
             let document = project(cx).unwrap().clone();
-            save_project_as(document.clone(), &path, false, cx);
+            save_project_as(document.clone(), &path, &BTreeSet::new(), cx);
             assert!(document.read(cx).saving_as);
             close_project(cx);
             assert!(!document.read(cx).is_closed());
@@ -5086,7 +5092,7 @@ mod tests {
         std::fs::write(&file, b"belongs to somebody else").unwrap();
         cx.update(|cx| {
             let document = project(cx).unwrap().clone();
-            save_project_as(document.clone(), &path, false, cx);
+            save_project_as(document.clone(), &path, &BTreeSet::new(), cx);
             assert!(document.read(cx).saving_as);
             close_project(cx);
             assert!(!document.read(cx).is_closed());

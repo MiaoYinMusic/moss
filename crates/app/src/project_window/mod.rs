@@ -50,8 +50,8 @@ use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, MissingFiles, Notice, Offer,
-    Session, SessionError, ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, Notice, Offer, Session, SessionError,
+    ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -1251,14 +1251,10 @@ impl ProjectWindow {
                     return;
                 }
                 application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
-                    let w = document.read(cx);
-                    if w.is_closed() {
+                    if document.read(cx).is_closed() {
                         return;
                     }
-                    // Another one can have gone missing while the question was open.
-                    let MissingFiles { coming, nobody, .. } = w.session().missing_files();
-                    let as_it_is = coming.union(&nobody).all(|file| without.contains(file));
-                    application::save_project_as(document, &path, as_it_is, cx);
+                    application::save_project_as(document, &path, &without, cx);
                 });
             });
         }));

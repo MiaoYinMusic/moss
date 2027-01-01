@@ -728,7 +728,7 @@ fn save_as_keeps_the_original_while_a_disk_retry_is_pending() {
     player.disk.answer(false);
     let original = player.rig.song();
     let path = player.rig.folder().join("Copy.moss");
-    let write = player.rig.prepare_save_as(&path, false).unwrap();
+    let write = player.rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
     let session = &mut *player.rig;

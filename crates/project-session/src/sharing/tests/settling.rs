@@ -4,12 +4,13 @@
 
 use std::sync::mpsc;
 
-use moss_project_model::{AllSongs, ChangeId, ClipId, Person, Ticks};
+use moss_project_model::{AllSongs, ChangeId, ClipId, FileHash, NewRecording, Person, Ticks};
 
 use super::super::settling::IN_VAIN;
 use super::super::{NOT_UP_TO_DATE, STILL_CROSSED};
 use super::alternatives::{BAR, agree, invite, names, note, send_as_newer, together};
 use super::*;
+use crate::sounds::Preview;
 use crate::support::LIMIT;
 
 pub(super) const SOON: Duration = Duration::from_millis(50);
@@ -477,6 +478,128 @@ fn save_as_names_the_closed_alternative_the_disk_refuses_while_the_open_one_is_l
     assert_eq!(told.len(), 1, "{notices:?}");
     assert!(told[0].contains("Moss could not put together"));
     assert!(told[0].contains("Check in the copy"));
+}
+
+/// Ben's removal hides Anna's recording until his edit is taken back.
+fn a_recording_hidden_by_a_crossing() -> (Rig, Rig, ChangeId, FileHash) {
+    let (mut a, mut b, voice) = together();
+    looks_after([&mut a, &mut b], Duration::MAX);
+    let file = FileHash([7; 32]);
+    let editor = &mut a.core.editor;
+    let slow = editor.new_alternative("Slow").unwrap();
+    let intro = editor.add_song_section("Intro", BAR).unwrap();
+    let verse = editor.add_song_section("Verse", BAR).unwrap();
+    let recording = NewRecording {
+        file,
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor.add_recording(voice, recording, 0, 0, "Take").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(b.files_on_their_way(), 1);
+
+    let editor = &mut a.core.editor;
+    editor.open_alternative(slow).unwrap();
+    editor.move_song_sections(&[verse], Some(intro)).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    let editor = &mut b.core.editor;
+    editor.open_alternative(slow).unwrap();
+    editor.remove_song_sections(&[intro]).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a]);
+    agree([&mut b]);
+    agree([&mut a, &mut b]);
+    assert!(spans(&b, slow).is_empty());
+    assert_eq!(b.files_on_their_way(), 0);
+    (a, b, slow, file)
+}
+
+#[test]
+fn save_as_refuses_a_missing_recording_that_returns_in_a_closed_alternative() {
+    let (mut a, mut b, slow, file) = a_recording_hidden_by_a_crossing();
+    b.sharing.files.pace.quiet = Duration::ZERO;
+    // Cache the file list while Ben's removal still hides the recording.
+    b.sharing.files.project_changed();
+    b.until("the file list is ready", |b| {
+        b.sharing.files.knows_elsewhere(ChangeId::MAIN)
+    });
+    assert_eq!(b.files_on_their_way(), 0);
+    let original = b.path();
+    let invite = b.sharing().invite.clone();
+    let main = b.project().clone();
+    let copy = b.folder().join("Copy.moss");
+    b.core.preview = Preview::File {
+        file: FileHash([8; 32]),
+        from: 0,
+        position: None,
+    };
+    let listening = b.listening().unwrap();
+    let why = b.save_as_confirmed(&copy, false).unwrap_err().to_string();
+    assert!(why.starts_with("One file of this project has not arrived from the others yet"));
+    assert!(!copy.exists());
+    assert_eq!(b.path(), original);
+    assert_eq!(b.sharing().invite, invite);
+    assert_eq!(b.listening(), Some(listening));
+    assert!(b.editor().alternative() == ChangeId::MAIN && *b.project() == main);
+    let restored = spans(&b, slow);
+    assert!(matches!(restored.as_slice(), [(BAR, _)]), "{restored:?}");
+    let missing = b.missing_files();
+    let missing: Vec<_> = missing.coming.union(&missing.nobody).copied().collect();
+    assert_eq!(missing, [file]);
+    agree([&mut a, &mut b]);
+    assert_eq!(spans(&a, slow), restored);
+}
+
+#[test]
+fn save_as_without_confirmation_checks_the_settled_song_too() {
+    let (_a, mut b, _, _) = a_recording_hidden_by_a_crossing();
+    let copy = b.folder().join("Copy.moss");
+    let why = b.save_as(&copy).unwrap_err().to_string();
+    assert!(why.starts_with("One file of this project has not arrived from the others yet"));
+    assert!(!copy.exists());
+}
+
+#[test]
+fn save_as_after_stop_sharing_still_checks_a_restored_recording() {
+    let (_a, mut b, slow, file) = a_recording_hidden_by_a_crossing();
+    b.stop_sharing().unwrap();
+    let original = b.path();
+    let copy = b.folder().join("Copy.moss");
+    let Err(why) = b.prepare_save_as(&copy, &Default::default()) else {
+        panic!("Save As accepted a recording without approval");
+    };
+    let why = why.to_string();
+    assert!(why.starts_with("One file of this project has not arrived"), "{why}");
+    assert!(!copy.exists());
+    assert_eq!(b.path(), original);
+    assert!(matches!(spans(&b, slow).as_slice(), [(BAR, _)]));
+    assert_eq!(b.missing_files().nobody, [file].into());
+
+    let write = b.prepare_save_as(&copy, &[file].into()).unwrap();
+    b.finish_save_as(&mut write().unwrap()).unwrap();
+    assert_eq!(b.path(), Some(copy));
+}
+
+#[test]
+fn save_as_only_goes_without_the_files_that_were_accepted() {
+    let (_a, mut b, slow, file) = a_recording_hidden_by_a_crossing();
+    let copy = b.folder().join("Copy.moss");
+    let mut without = [FileHash([8; 32])].into();
+    let Err(why) = b.prepare_save_as(&copy, &without) else {
+        panic!("Save As accepted a file that nobody approved");
+    };
+    let why = why.to_string();
+    assert!(why.starts_with("One file of this project has not arrived"), "{why}");
+    assert!(!copy.exists());
+
+    without.insert(file);
+    let write = b.prepare_save_as(&copy, &without).unwrap();
+    b.finish_save_as(&mut write().unwrap()).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    assert_eq!(spans(&b, slow)[0].0, BAR);
 }
 
 /// It is written from memory. That is the way out if the disk does not give the song any more.

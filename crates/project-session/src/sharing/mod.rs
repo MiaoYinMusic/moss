@@ -1420,7 +1420,7 @@ impl Sharing {
 
     /// The same for all alternatives: a copy has all of them.
     pub fn missing_in_all(&self, core: &Core) -> BTreeSet<FileHash> {
-        match self.is_shared() {
+        match self.is_shared() || self.previously_shared {
             true => self.missing_to_move(core, None),
             false => BTreeSet::new(),
         }
@@ -1430,11 +1430,11 @@ impl Sharing {
     /// file, but whoever is there can be sending it: all upload what they have, the small files
     /// first.
     pub fn missing_files(&self, core: &Core) -> MissingFiles {
-        // Without a connection, nobody knows.
+        // An offline share can still receive files after reconnecting.
         let is_alone = self.people.nobody_else_is_online();
         let missing = self.missing_in_all(core).into_iter();
-        let (nobody, coming): (_, BTreeSet<_>) =
-            missing.partition(|file| is_alone && self.files.is_absent(*file));
+        let (nobody, coming): (_, BTreeSet<_>) = missing
+            .partition(|file| !self.is_shared() || is_alone && self.files.is_absent(*file));
         let received = self
             .files
             .received()

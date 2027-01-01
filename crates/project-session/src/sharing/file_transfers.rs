@@ -81,6 +81,8 @@ pub(super) struct Files {
     read_here: RefCell<ReadHere>,
     /// The alternative that was open in the last tick.
     open: ChangeId,
+    /// How many changes the closed alternatives had in the last tick.
+    closed_changes: usize,
     /// When to ask the thread what the other alternatives need.
     pub(super) pace: Pace,
     /// What was not here to hear the open one, in the last tick. Unlike [`Self::wanted`], it has
@@ -174,10 +176,11 @@ impl Files {
     pub fn read_elsewhere(&self, core: &Core) -> Vec<FileHash> {
         let editor = &core.editor;
         let open = editor.alternative();
-        if self.knows_elsewhere(open) {
+        let closed_changes = editor.closed_changes();
+        if self.knows_elsewhere(open) && self.closed_changes == closed_changes {
             return self.all_elsewhere.clone();
         }
-        let now = Some((open, editor.closed_changes(), editor.alternatives().len()));
+        let now = Some((open, closed_changes, editor.alternatives().len()));
         let mut read = self.read_here.borrow_mut();
         if read.as_of != now {
             let songs = editor.closed_songs().filter_map(|(_, song)| song);
@@ -477,8 +480,10 @@ impl Files {
     /// somebody goes to another one meanwhile, the answer still counts until the next one.
     fn look_elsewhere(&mut self, core: &Core) {
         let open = core.editor.alternative();
-        if self.open != open {
+        let closed_changes = core.editor.closed_changes();
+        if self.open != open || self.closed_changes != closed_changes {
             self.open = open;
+            self.closed_changes = closed_changes;
             self.project_changed();
         }
         if self.is_looking_elsewhere || !self.pace.is_due() {

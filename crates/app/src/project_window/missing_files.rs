@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use gpui::{AsyncWindowContext, WeakEntity};
 use moss_project_model::FileHash;
+use moss_project_session::MissingFiles;
 
 use super::*;
 use crate::application::{self, FILES_EVERY};
@@ -79,7 +80,6 @@ pub(super) async fn wait(
     cx: &mut AsyncWindowContext,
 ) -> Option<BTreeSet<FileHash>> {
     let mut without = BTreeSet::new();
-    let mut awaited = BTreeSet::new();
     // Until the person has chosen to wait, they take the copy for made after each answer. So
     // Moss asks at once about what has gone missing while the question was open.
     let mut waits = false;
@@ -90,13 +90,8 @@ pub(super) async fn wait(
             // Nobody saves a project that is closed.
             (!w.is_closed()).then(|| {
                 let session = w.session();
-                let mut missing = session.missing_files();
-                if session.sharing().invite.is_none() {
-                    // Somebody has chosen Stop Sharing, and nobody sends anything any more.
-                    missing.nobody = session.missing_of(&awaited);
-                }
                 let is_recording = session.transport().recording;
-                (missing, is_recording, application::is_asking(cx))
+                (session.missing_files(), is_recording, application::is_asking(cx))
             })
         };
         let (mut missing, is_recording, is_asking) = window.read_with(cx, look).ok()??;
@@ -105,7 +100,6 @@ pub(super) async fn wait(
             cx.background_executor().timer(FILES_EVERY).await;
             continue;
         }
-        awaited.extend(missing.coming.union(&missing.nobody).copied());
         missing.coming.retain(|file| !without.contains(file));
         missing.nobody.retain(|file| !without.contains(file));
         let MissingFiles {

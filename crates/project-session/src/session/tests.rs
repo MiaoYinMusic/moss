@@ -1,5 +1,6 @@
 //! Check a session: opening, Save As, undo, transport, track settings, plug-ins and faders.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
@@ -97,7 +98,7 @@ fn a_written_copy_only_becomes_the_open_project_when_accepted() {
     let path = other.path().join("Copy.moss");
     let file = rig.core.store.put_bytes(b"sound", "wav").unwrap();
 
-    let write = rig.prepare_save_as(&path, false).unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     assert!(!path.exists());
     let mut copy = std::thread::spawn(write).join().unwrap().unwrap();
     assert_eq!(rig.path(), Some(old.clone()));
@@ -114,7 +115,7 @@ fn a_copy_cannot_replace_edits_made_while_it_was_written() {
     let old = rig.song();
     let other = TempFolder::new("copy");
     let path = other.path().join("Copy.moss");
-    let write = rig.prepare_save_as(&path, false).unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
 
     rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
     let mut copy = write().unwrap();
@@ -134,7 +135,7 @@ fn a_copy_cannot_switch_back_to_an_alternative_left_while_it_was_written() {
     let other = TempFolder::new("copy");
     let path = other.path().join("Copy.moss");
     let slow = rig.new_alternative("Slow").unwrap();
-    let write = rig.prepare_save_as(&path, false).unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
     rig.open_alternative(ChangeId::MAIN).unwrap();
@@ -152,7 +153,7 @@ fn a_first_save_copies_temporary_media_before_the_song_moves() {
     let song = rig.song();
     let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
     let temporary = rig.core.store.path(&media).unwrap();
-    let write = rig.prepare_save_as(&song, false).unwrap();
+    let write = rig.prepare_save_as(&song, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
     assert!(rig.path().is_none() && temporary.is_file());
@@ -170,7 +171,7 @@ fn a_first_save_keeps_the_song_open_if_temporary_media_cannot_be_copied_by_its_h
     let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
     let temporary = rig.core.store.path(&media).unwrap();
     std::fs::write(&temporary, b"damaged").unwrap();
-    let write = rig.prepare_save_as(&path, false).unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
 
     let Err(error) = write() else {
         panic!("accepted damaged media");
@@ -187,7 +188,7 @@ fn a_first_save_keeps_temporary_media_if_the_destination_media_folder_is_replace
     let song = rig.song();
     let media = rig.core.store.put_bytes(b"sound", "wav").unwrap();
     let temporary = rig.core.store.path(&media).unwrap();
-    let write = rig.prepare_save_as(&song, false).unwrap();
+    let write = rig.prepare_save_as(&song, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
     let files = song.join("files");
@@ -211,7 +212,7 @@ fn a_copy_of_one_untitled_song_cannot_replace_another() {
     rig.edit(|e| e.set_bpm(Bpm::new(90.0).unwrap())).unwrap();
     other.edit(|e| e.set_bpm(Bpm::new(100.0).unwrap())).unwrap();
     let path = rig.song();
-    let write = rig.prepare_save_as(&path, false).unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
     assert!(other.finish_save_as(&mut copy).is_err());
@@ -227,7 +228,7 @@ fn a_copy_is_refused_if_the_media_folder_was_replaced_while_it_was_written() {
     let old = rig.song();
     let other = TempFolder::new("copy");
     let path = other.path().join("Copy.moss");
-    let write = rig.prepare_save_as(&path, false).unwrap();
+    let write = rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
     let mut copy = write().unwrap();
 
     let files = old.join("files");
