@@ -19,14 +19,14 @@ use moss_midi_input::Message;
 use moss_project_model::demo::SplitMix64;
 use moss_project_model::{
     Automated, Bpm, ChangeId, Choice, Chord, Clip, ClipId, Control, ControlKind, Device, FileHash,
-    KeySignature, Loop, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
+    KeySignature, NewControl, NewNote, NewRecording, NewTake, NewTakes, PersonId, Section,
     SongSectionId, StackKind, Stroke, TICKS_PER_QUARTER, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
-    AutomationMode, Effect, EqBand, EqChannels, EqType, FactoryDevice, FileState, Format, JobKind,
-    MidiEffect, MidiEvent, PersonState, Preferences, RegionSound, Session, SharingStatus,
-    SlotStatus, TrackSetup, TracksToAdd, built_in_parameters, midi_parameters,
+    AutomationMode, Effect, EqBand, EqChannels, EqType, FactoryDevice, FileState, Format,
+    Instrument, JobKind, MidiEffect, MidiEvent, PersonState, Preferences, RegionSound, Session,
+    SharingStatus, SlotStatus, TrackSetup, TracksToAdd, built_in_parameters, midi_parameters,
 };
 use moss_sharing::Invite;
 use moss_sharing::test_relay::{Held, Relay};
@@ -3331,26 +3331,34 @@ fn a_listener_starts_in_step_even_when_the_first_clock_answer_is_late() {
 
 fn hear_at_start(latency: Duration, hold: bool) -> bool {
     let mut far = FarAway::delayed(latency, Duration::ZERO);
-    let frames = 48_000;
-    let file = add_file(&mut far.a, 1, frames);
+    let track = far
+        .a
+        .edit(|editor| editor.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let synth = far.a.insert_instrument(track, Instrument::Synth).unwrap();
+    // The note should sound as soon as Ben starts in the middle of it.
+    far.a.turn_knobs(synth, &[(2006, Some(0.0))]).unwrap();
     far.a
         .edit(|editor| {
-            let track = editor.add_track(TrackKind::Audio, "Voice", None)?;
-            let clip = editor.add_recording(track, recording(file, frames), 0, 0, "Take")?;
-            editor.loop_clips(&[clip], Loop::Until(64 * BAR))
+            let clip = editor.add_midi_clip(track, 0, 64 * BAR, "Note")?;
+            let source = editor.project().clip(clip).unwrap().source;
+            let note = NewNote {
+                hold: Default::default(),
+                start: 0,
+                length: 64 * BAR,
+                key: 69,
+                velocity: 100,
+            };
+            editor.add_notes(source, &[note])
         })
         .unwrap();
     let mut b = far.person("Ben");
     b.join(&invite(&far.a));
     agree(&mut far.a, &mut b);
-    until(
-        [&mut far.a, &mut b],
-        "both can play the recording",
-        |rigs| {
-            rigs.iter()
-                .all(|rig| rig.file_state(file) == FileState::Ready)
-        },
-    );
+    until([&mut far.a, &mut b], "both have the Synth", |rigs| {
+        rigs.iter()
+            .all(|rig| rig.slot_state(synth).status == SlotStatus::Ready)
+    });
     far.line.cut(true);
     until([&mut far.a, &mut b], "Ben is offline", |[_, b]| {
         is_offline(b)
@@ -3385,6 +3393,7 @@ fn hear_at_start(latency: Duration, hold: bool) -> bool {
     });
     assert_eq!(b.follow_state().leader, Some(far.a.editor().me()));
     let elapsed = start.elapsed();
+    // The meters detect onset regardless of phase. The playheads give the musical positions.
     let apart = distance(&[&mut far.a, &mut b]);
     eprintln!(
         "one way {latency:?}, held first answer {hold}: audio detected at {elapsed:?}, {apart:.1} ms apart"
