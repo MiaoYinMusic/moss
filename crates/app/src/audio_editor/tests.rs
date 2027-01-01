@@ -1042,7 +1042,7 @@ fn many_short_regions_beside_each_other_leave_no_gap(cx: &mut TestAppContext) {
 fn silence_is_a_line_on_every_display_and_at_every_height(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
     rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
-    for scale in [1., 1.25, 1.5, 2.] {
+    for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
         let window = rig.cx.window_handle();
         rig.cx.simulate_window_scale_factor_change(window, scale);
         for height in 200..360 {
