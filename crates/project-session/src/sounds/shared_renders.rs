@@ -20,7 +20,7 @@ use super::export::offline_plugins::{Ensemble, Part, Problem};
 use super::plugins::built_in_effects::{table_curves, unknown_in};
 use super::plugins::slots::{WhyNot, why_not_here};
 use super::temporary_file::TemporaryFile;
-use super::{Sounds, Surroundings};
+use super::{Sounds, Surroundings, render_memory_error};
 use crate::effects::{effect_of, knobs_of};
 use crate::playback_plan::{Need, PrintPlan, plan_controls, plan_notes, region_parameters};
 use crate::state::{Core, file_hash, key_of};
@@ -1002,9 +1002,8 @@ impl Render {
                 let processors = self.ensemble.take_processors();
                 Step::Rendering(Task::start(move |signals| {
                     let report = |progress| signals.report(progress);
-                    let sound =
-                        render_offline_with(&plan, processors, range, tail, 0, SAMPLE_RATE, report);
-                    Ok(sound)
+                    render_offline_with(&plan, processors, range, tail, 0, SAMPLE_RATE, report)
+                        .map_err(render_memory_error)
                 }))
             }
             Step::Rendering(task) => {

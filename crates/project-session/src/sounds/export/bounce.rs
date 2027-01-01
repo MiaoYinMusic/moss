@@ -7,12 +7,15 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, render_offline_with};
+use moss_audio_engine::{
+    FRAME_EPSILON, Plan, Rendered, SILENCE, Tail, offline_frames, render_offline_with,
+};
 use moss_media_files::{
     Format, LoopInfo, M4A_NOT_WRITTEN, MediaError, read_chunks, to_44100, write_m4a, write_wav_with,
 };
 use moss_project_model::{
-    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, TICKS_PER_QUARTER, Ticks, TrackId, project_file,
+    FreezeKey, LONGEST_TAIL_SECONDS, NewRecording, TICKS_PER_QUARTER, TempoMap, Ticks, TrackId,
+    project_file,
 };
 
 use super::bounce_in_place;
@@ -28,7 +31,7 @@ use crate::playback_plan::Need;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
 use crate::sounds::background_task::Task;
-use crate::sounds::freeze;
+use crate::sounds::{freeze, render_memory_error};
 use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
 use crate::state::{Core, file_hash};
@@ -522,6 +525,25 @@ impl Bouncing {
                 )?;
                 if self.request.is_reference(piece) {
                     remarks.clear();
+                } else if let Some(samples) = self.stem_samples {
+                    self.request
+                        .format
+                        .check_wav_frames((samples / 2) as u64, self.loop_info(piece).is_some())?;
+                } else if !measuring {
+                    // File fades can extend the required render. Rounding with a lead-in
+                    // can also leave one more frame than rounding the selection alone.
+                    let tempo = self.snapshot.project.tempo();
+                    let lead = lead_frames(piece, tempo);
+                    let frames = offline_frames(&plan.tempo, piece.lead.start..end, SAMPLE_RATE);
+                    let mut frames = (frames.round() as usize).saturating_sub(lead);
+                    // Tail trimming can leave just the selection.
+                    if !options.include_tail || !self.snapshot.frozen.is_empty() {
+                        let (start, end) = piece.range;
+                        frames = frames.min(tempo.frames_between(start, end).round() as usize);
+                    }
+                    self.request
+                        .format
+                        .check_wav_frames(frames as u64, self.loop_info(piece).is_some())?;
                 }
                 if let Purpose::Freeze(freeze) = &self.request.purpose
                     && let Some(why) = self.snapshot.lacks(freeze.track, &remarks)
@@ -574,9 +596,7 @@ impl Bouncing {
                 let range = piece.lead.start..*end;
                 let tempo = self.snapshot.project.tempo();
                 let length = tempo.frames_between(piece.range.0, *end).round() as usize;
-                // The frame in which the engine starts a region at this tick.
-                let lead = tempo.frames_between(piece.lead.start, piece.range.0);
-                let lead = (lead + FRAME_EPSILON).floor() as usize;
+                let lead = lead_frames(piece, tempo);
                 let tail = match self.request.purpose {
                     Purpose::Freeze(_) => Tail::Playing {
                         may_return: piece.lead.plays_on_to.is_some(),
@@ -595,7 +615,8 @@ impl Bouncing {
                         helpers(),
                         SAMPLE_RATE,
                         go_on,
-                    );
+                    )
+                    .map_err(render_memory_error)?;
                     if !rendered.is_cancelled {
                         if let Some(meter) = meter {
                             rendered.samples.truncate(2 * rendered.tail_start);
@@ -669,13 +690,8 @@ impl Bouncing {
                     self.begin_stems(sounds);
                     return Ok(false);
                 }
-                if let Some(length) = self.stem_samples {
-                    // A muted strip, or a fade on Stereo Out, can end the mix earlier.
-                    let heard = 2 * frames_above(STEM_END, &samples);
-                    samples.resize(length.max(heard), 0.);
-                } else if !options.include_tail {
-                    samples.truncate(2 * rendered.tail_start);
-                }
+                let stem_samples = self.stem_samples;
+                let tail_start = rendered.tail_start;
                 let tempo = self.loop_info(piece);
                 if self.request.include_tempo && tempo.is_none() {
                     self.unsteady.push(piece.output_name().to_owned());
@@ -683,6 +699,22 @@ impl Bouncing {
                 let folder = self.folder.clone();
                 let measured = matches!(self.request.purpose, Purpose::Mix | Purpose::Export);
                 Step::Writing(Task::start(move |signals| {
+                    if !signals.report(0.0) {
+                        return Err(MediaError::Cancelled.into());
+                    }
+                    let length = if let Some(length) = stem_samples {
+                        // A muted strip, or a fade on Stereo Out, can end the mix earlier.
+                        length.max(2 * frames_above(STEM_END, &samples))
+                    } else if options.include_tail {
+                        samples.len()
+                    } else {
+                        samples.len().min(2 * tail_start)
+                    };
+                    format.check_wav_frames((length / 2) as u64, tempo.is_some())?;
+                    samples
+                        .try_reserve_exact(length.saturating_sub(samples.len()))
+                        .map_err(render_memory_error)?;
+                    samples.resize(length, 0.);
                     let file = match &path {
                         Some(path) => TemporaryFile::beside(path)
                             .map_err(|e| SessionError::Io("Choose a writable folder", e))?,
@@ -949,6 +981,12 @@ impl Bouncing {
     }
 }
 
+/// The frame in which the engine starts the requested range.
+fn lead_frames(piece: &Piece, tempo: &TempoMap) -> usize {
+    let lead = tempo.frames_between(piece.lead.start, piece.range.0);
+    (lead + FRAME_EPSILON).floor() as usize
+}
+
 /// How many frames there are up to the last one that is louder than this.
 fn frames_above(level: f32, samples: &[f32]) -> usize {
     let last = samples.iter().rposition(|sample| sample.abs() > level);
@@ -1090,6 +1128,78 @@ fn normalize(samples: &mut [f32], mode: Normalize, (limit, target): (f64, f64)) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bounce_with_a_lead_in_refuses_a_range_one_frame_over_the_wav_limit() {
+        use moss_project_model::{NewNote, TrackKind};
+
+        let mut rig = crate::support::Rig::new("Anna");
+        rig.edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let clip = e.add_midi_clip(track, 0, TICKS_PER_QUARTER, "Notes")?;
+            let source = e.project().clip(clip).unwrap().source;
+            e.add_notes(
+                source,
+                &[NewNote {
+                    start: 0,
+                    length: TICKS_PER_QUARTER,
+                    key: 60,
+                    velocity: 100,
+                    hold: Default::default(),
+                }],
+            )
+        })
+        .unwrap();
+        // At 120 BPM the range alone rounds to 536,870,905 frames, the last
+        // size that fits. Including the attack and draining ten frames leaves one more.
+        let from = 7;
+        let path = rig.folder().join("Long.wav");
+        let range = crate::BounceRange::Ticks(from, from + 343_597_379);
+        rig.bounce(&path, range, Format::Float32).unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let mut job = session.sounds.bouncing.pop_front().unwrap();
+        assert_eq!(job.request.pieces[0].lead.start, 0);
+        job.step = Step::Reading(Vec::new());
+        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing);
+        assert!(result.unwrap_err().to_string().contains("4 GB"));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn a_stem_is_refused_before_rendering_if_the_mix_length_cannot_fit() {
+        use crate::{BounceRange, ExportOptions, RenderOptions};
+        use moss_project_model::TrackKind;
+
+        let mut rig = crate::support::Rig::new("Anna");
+        let tracks = rig
+            .edit(|e| {
+                let keys = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                let bass = e.add_track(TrackKind::Instrument, "Bass", None)?;
+                e.add_midi_clip(keys, 0, TICKS_PER_QUARTER, "Notes")?;
+                e.add_midi_clip(bass, 0, TICKS_PER_QUARTER, "Notes")?;
+                Ok([keys, bass])
+            })
+            .unwrap();
+        let folder = rig.folder().to_owned();
+        let options = ExportOptions {
+            range: BounceRange::Ticks(0, 458_129_840),
+            render: RenderOptions {
+                include_tail: true,
+                include_volume_pan: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        rig.export_tracks(&tracks, &folder, options).unwrap();
+        let session: &mut crate::Session = &mut rig;
+        let mut job = session.sounds.bouncing.pop_front().unwrap();
+        assert!(job.is_measuring_the_end());
+        job.stem_samples = Some(2 * 715_827_877);
+        job.begin_stems(&session.sounds);
+        let result = job.go_on(&mut session.core, &session.sounds, &session.sharing);
+        assert!(result.unwrap_err().to_string().contains("4 GB"));
+        assert!(!folder.join("Keys.wav").exists());
+    }
 
     #[test]
     fn a_loading_instrument_is_not_restarted_after_the_deadline() {

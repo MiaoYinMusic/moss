@@ -336,6 +336,27 @@ fn without_a_tempo_a_wav_file_is_the_same_as_before() {
     assert_eq!(fs::read(&path).unwrap(), float);
 }
 
+#[test]
+fn a_wav_at_the_riff_limit_has_room_for_its_header_and_padding() {
+    for (format, width, header) in [
+        (Format::Pcm16, 2, 36),
+        (Format::Pcm24, 3, 36),
+        (Format::Float32, 4, 50),
+    ] {
+        for tempo in [false, true] {
+            let header = header + if tempo { 32 } else { 0 };
+            let last = (u64::from(u32::MAX) - 1 - header) / width;
+            let bytes = last * width;
+            assert_eq!(
+                u64::from(format.wav_riff_size(last, tempo).unwrap()),
+                header + bytes + bytes % 2
+            );
+            assert!(format.wav_riff_size(last + 1, tempo).is_err());
+        }
+    }
+    assert!(Format::Float32.wav_riff_size(u64::MAX, false).is_err());
+}
+
 /// The names of the chunks and what is in them.
 fn chunks(wav: &[u8]) -> Vec<(&[u8], &[u8])> {
     assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));

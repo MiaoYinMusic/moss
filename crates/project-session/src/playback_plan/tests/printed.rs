@@ -165,7 +165,9 @@ fn a_side_chain_print_is_replaced_when_its_tail_hears_a_new_clock() {
                 1,
                 Box::new(ClockedTail) as Box<dyn AudioProcessor>,
             );
-            render_offline_with(&plan, vec![insert], range, tail, SAMPLE_RATE, |_| true).samples
+            render_offline_with(&plan, vec![insert], range, tail, 0, SAMPLE_RATE, |_| true)
+                .unwrap()
+                .samples
         };
         let before = job(e, false).unwrap();
         let old = play(e, &before);

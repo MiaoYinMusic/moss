@@ -136,6 +136,23 @@ impl FileFormat {
         }
     }
 
+    pub(super) fn check_wav_frames(
+        self,
+        frames: u64,
+        include_tempo: bool,
+    ) -> Result<(), SessionError> {
+        if let FileKind::Wav(format) = self.kind {
+            let frames = match self.rate {
+                FileRate::Hz48000 => frames,
+                FileRate::Hz44100 => (frames * 147).div_ceil(160),
+            };
+            format.wav_riff_size(2 * frames, include_tempo).map_err(|_| {
+                SessionError::say("This range exceeds the 4 GB WAV limit. Choose a shorter range.")
+            })?;
+        }
+        Ok(())
+    }
+
     /// The highest true peak that Overload Protection leaves alone. On brings it there, but for
     /// what rounding adds.
     pub fn highest_dbtp(self) -> f64 {

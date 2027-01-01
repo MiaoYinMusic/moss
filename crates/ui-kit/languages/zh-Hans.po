@@ -8999,6 +8999,9 @@ msgstr "“{name}”中没有声音。"
 msgid "There is no such knob."
 msgstr "没有这个旋钮。"
 
+msgid "There is not enough memory to render this range. Choose a shorter range."
+msgstr "内存不足，无法渲染此范围。请选择更短的范围。"
+
 msgid "There is not enough memory. Join fewer regions."
 msgstr "内存不足。请减少接合的片段。"
 
@@ -9206,6 +9209,9 @@ msgstr "这个项目以前在这台 {computer} 上共享过。到了服务器上
 
 msgid "This project was shared through {address} before. It goes back there, with the same people and the same invitation."
 msgstr "这个项目以前通过 {address} 共享过。它会回到那里，成员和邀请都不变。"
+
+msgid "This range exceeds the 4 GB WAV limit. Choose a shorter range."
+msgstr "此范围超出 WAV 的 4 GB 上限。请选择更短的范围。"
 
 msgid "This recording has only knob movements, and their plug-in is gone from the track or belongs to someone else. Put the plug-in back or take it over, then open the project again to recover the recording."
 msgstr "这个录音只有旋钮的移动，而对应的插件已不在轨道上，或属于其他人。请放回或接手这个插件，然后重新打开项目以恢复录音。"

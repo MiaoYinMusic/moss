@@ -144,6 +144,32 @@ pub enum Format {
     Pcm16,
 }
 
+const ACID_CHUNK_BYTES: usize = 32;
+
+impl Format {
+    fn wav_width(self) -> u16 {
+        match self {
+            Self::Float32 => 4,
+            Self::Pcm24 => 3,
+            Self::Pcm16 => 2,
+        }
+    }
+
+    /// The size stored in the RIFF header, for the total number of samples across all channels.
+    pub fn wav_riff_size(self, samples: u64, include_tempo: bool) -> Result<u32, MediaError> {
+        let data_size = samples.saturating_mul(u64::from(self.wav_width()));
+        let extra = if self == Self::Float32 { 14 } else { 0 };
+        let acid = if include_tempo {
+            ACID_CHUNK_BYTES as u64
+        } else {
+            0
+        };
+        let size = data_size.saturating_add(36 + extra + acid + data_size % 2);
+        u32::try_from(size)
+            .map_err(|_| MediaError::Invalid("WAV exceeds 4 GB. Export a shorter selection."))
+    }
+}
+
 /// What a loop says about itself, in the `acid` chunk. The makers of ACID thought it out, and other
 /// programs read it, too.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,11 +207,8 @@ pub fn write_wav_with(
 ) -> Result<usize, MediaError> {
     check_rate(sample_rate)?;
     validate(samples, channels)?;
-    let (tag, width, extra) = match format {
-        Format::Float32 => (3_u16, 4_u16, 14),
-        Format::Pcm24 => (1, 3, 0),
-        Format::Pcm16 => (1, 2, 0),
-    };
+    let tag = if format == Format::Float32 { 3_u16 } else { 1 };
+    let width = format.wav_width();
     let bad_format = MediaError::Invalid("Choose a whole sample rate and fewer channels for WAV.");
     if sample_rate.fract() != 0.0
         || sample_rate > u32::MAX as f64
@@ -196,6 +219,7 @@ pub fn write_wav_with(
     let rate = sample_rate as u32;
     let align = channels as u16 * width;
     let byte_rate = rate.checked_mul(align.into()).ok_or(bad_format)?;
+    let riff_size = format.wav_riff_size(samples.len() as u64, info.is_some())?;
     let data_size = samples.len() as u64 * u64::from(width);
     let pad = data_size % 2;
     let acid = info.map(|info| {
@@ -204,7 +228,7 @@ pub fn write_wav_with(
         // Who takes a file for a loop finds the tempo from its beats and its length. One with a
         // tail is a “one shot”. Two times rounding can make a difference of a frame and a half.
         let is_loop = (length - expected).abs() <= 1.5;
-        let mut acid = Vec::with_capacity(32);
+        let mut acid = Vec::with_capacity(ACID_CHUNK_BYTES);
         acid.extend_from_slice(b"acid\x18\0\0\0");
         acid.extend_from_slice(&u32::from(!is_loop).to_le_bytes());
         // No root note, and what others write into the next two fields.
@@ -217,8 +241,6 @@ pub fn write_wav_with(
         acid
     });
     let acid = acid.unwrap_or_default();
-    let riff_size = u32::try_from(36 + extra + acid.len() as u64 + data_size + pad)
-        .map_err(|_| MediaError::Invalid("WAV exceeds 4 GB. Export a shorter selection."))?;
 
     let path = path.as_ref();
     let temp = Pending::new(path.parent().unwrap_or(Path::new(".")))?;

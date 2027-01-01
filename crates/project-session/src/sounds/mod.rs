@@ -40,12 +40,13 @@ pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, TryReserveError};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use moss_audio_engine::offline_frames;
 use moss_media_files::Peaks;
 use moss_plugin_host::Timing;
 use moss_project_model::{
@@ -68,7 +69,7 @@ pub(crate) use preview::Preview;
 
 use crate::playback_plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
-use crate::{Job, SessionError};
+use crate::{Job, SAMPLE_RATE, SessionError};
 use audio_cache::Files;
 use controls::Import;
 use export::bounce::Bouncing;
@@ -81,6 +82,10 @@ use plugins::slots::Slots;
 pub(crate) use plugins::slots::still_looking_for;
 pub use sample_search::SampleSearch;
 use shared_renders::Renders;
+
+fn render_memory_error(_: TryReserveError) -> SessionError {
+    SessionError::say("There is not enough memory to render this range. Choose a shorter range.")
+}
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
 pub(crate) struct Surroundings<'a> {
@@ -469,6 +474,13 @@ impl Sounds {
     }
 
     fn enqueue(&mut self, core: &Core, request: Request) -> Result<JobId, SessionError> {
+        let tempo = core.editor.project().tempo();
+        for piece in &request.pieces {
+            let (start, end) = piece.range;
+            let frames = offline_frames(tempo, start..end, SAMPLE_RATE).round() as u64;
+            let has_tempo = request.include_tempo && tempo.steady(start, end).is_some();
+            request.format.check_wav_frames(frames, has_tempo)?;
+        }
         let reserved = self.reserved();
         let mut paths = request.pieces.iter().filter_map(|p| p.path.as_deref());
         if paths.any(|path| reserved.contains(&export::file_key(path))) {

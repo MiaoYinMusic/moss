@@ -286,7 +286,8 @@ fn a_bounce_sounds_as_it_is_played() {
                     }
                     let range = from..from + 2 * BEAT;
                     let file =
-                        render_offline_with(&plan, processors, range, tail, 0, RATE, |_| true);
+                        render_offline_with(&plan, processors, range, tail, 0, RATE, |_| true)
+                            .unwrap();
                     let name = name_of(target);
                     let rings = file.samples.len() / 2 - file.tail_start;
                     assert!(rings > 4000, "{name}");
@@ -329,7 +330,8 @@ fn a_new_time_signature_or_tempo_counts_from_its_frame() {
             0,
             RATE,
             |_| true,
-        );
+        )
+        .unwrap();
         let same = file.samples.iter().zip(&live).take_while(|(a, b)| a == b);
         assert_eq!(same.count(), live.len(), "{note}");
     }

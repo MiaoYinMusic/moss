@@ -281,6 +281,8 @@ Limiter 的“上限”是峰值上限。现在用八倍过采样。最高频率
   原位并轨用 `Session::bounce_in_place(source, options)`，`source` 与上面相同。
 - 这三种操作和 `Session::bounce` 提交成功都返回 `JobId`。`bounce_jobs()` 按排队顺序给出编号和进度，`cancel(id)` 只取消这一项。
 
+  WAV 任务排队前，Moss 按文件的位深度和采样率检查所选范围是否超出 4 GB。测量采用 48 kHz、32 位立体声的上限。渲染前，Moss 会检查已知的额外长度。尾音长度确定后，Moss 会在处理文件的采样数据前检查总长度。
+
   `tick()` 报告 `Changed.jobs` 时，用 `take_finished()` 一次取走所有完成的编号和结果，包括失败和取消。成功的结果列出新轨道、片段、文件路径、录音哈希和提示。
 
   渲染都用 48 kHz。并轨或导出时，后台随后测量响度，按需要转换成 44.1 kHz，正常化，再写文件。[resample.rs](../../../crates/media-files/src/resample.rs) 的滤波器完整保留 20 kHz 以下的声音，放不下的部分留在 -100 dB 以下。真峰值说的是写出的文件，所以 M4A 写完后再读回来测。`BounceResult::levels` 按文件给出这两个数。

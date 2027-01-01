@@ -282,6 +282,8 @@ A worker measures the in-memory render in blocks without writing a temporary fil
   For a bounce in place, call `Session::bounce_in_place(source, options)` with the same kind of `source`.
 - All three operations and `Session::bounce` return a `JobId` on successful submission. `bounce_jobs()` yields IDs and progress in queue order. `cancel(id)` cancels only that job.
 
+  Before queuing a WAV, Moss checks that the selected range fits the 4 GB limit at the file's bit depth and sample rate. Measurements use the limit for 32-bit stereo at 48 kHz. Moss checks any extra length it can determine before rendering. Once the tail is known, it checks the final length before preparing the samples for the file.
+
   When `tick()` reports `Changed.jobs`, call `take_finished()` once to drain all completed IDs and results, including failures and cancellations. Successful results list new tracks, regions, file paths, recording hashes and notices.
 
   Every render runs at 48 kHz. For a bounce or an export, the worker then measures loudness, converts to 44.1 kHz if chosen, normalizes and writes the file. The filter of [resample.rs](../../../crates/media-files/src/resample.rs) keeps everything up to 20 kHz and leaves less than -100 dB of what does not fit. True peak belongs to what is written, so Moss reads an M4A file back for it. `BounceResult::levels` has both numbers for each file.

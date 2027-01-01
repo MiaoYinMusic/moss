@@ -1,11 +1,12 @@
 //! Renders a part of the project as fast as possible, for a file.
 
+use std::collections::TryReserveError;
 use std::ops::Range;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use moss_project_model::{LONGEST_TAIL_SECONDS, MAX_TIME, Ticks};
+use moss_project_model::{LONGEST_TAIL_SECONDS, MAX_TIME, TempoMap, Ticks};
 use rtrb::RingBuffer;
 
 use crate::engine::playback_plan::{Compiled, Plan, TrackKey};
@@ -77,11 +78,25 @@ pub fn render_offline(
 ) -> Rendered {
     let tail = Tail::default();
     render_offline_with(plan, processors, range, tail, 0, sample_rate, progress)
+        .expect("offline render buffers")
+}
+
+/// The unrounded frame length of the clamped tick range.
+pub fn offline_frames(tempo: &TempoMap, range: Range<Ticks>, sample_rate: f64) -> f64 {
+    let start = range.start.clamp(0, MAX_TIME);
+    let end = range.end.clamp(0, MAX_TIME);
+    match tempo.constant() {
+        Some(bpm) => (end - start).max(0) as f64 * bpm.samples_per_tick(sample_rate),
+        None => {
+            (tempo.frames_at(end as f64) - tempo.frames_at(start as f64)) * sample_rate
+                / moss_project_model::SAMPLE_RATE
+        }
+    }
 }
 
 /// Like [`render_offline`], with another tail, and with so many threads that help. They play
 /// our own devices of several tracks at once, which changes no sample. A single track is never
-/// divided.
+/// divided. Returns an error if a sample buffer cannot be reserved.
 pub fn render_offline_with(
     plan: &Plan,
     processors: Vec<(TrackKey, usize, Box<dyn AudioProcessor>)>,
@@ -90,22 +105,22 @@ pub fn render_offline_with(
     helpers: usize,
     sample_rate: f64,
     mut progress: impl FnMut(f32) -> bool,
-) -> Rendered {
-    let range = range.start.clamp(0, MAX_TIME)..range.end.clamp(0, MAX_TIME);
-    let capture = plan.tracks.iter().find(|t| t.capture_outputs != 0);
-    let plan = Compiled::new(plan.clone(), sample_rate);
-    let keys: Vec<_> = plan.keys().collect();
-    let tempo = &plan.plan.tempo;
-    let length = match tempo.constant() {
-        Some(bpm) => (range.end - range.start).max(0) as f64 * bpm.samples_per_tick(sample_rate),
-        None => {
-            (tempo.frames_at(range.end as f64) - tempo.frames_at(range.start as f64)) * sample_rate
-                / moss_project_model::SAMPLE_RATE
-        }
-    };
+) -> Result<Rendered, TryReserveError> {
+    let start = range.start.clamp(0, MAX_TIME);
+    let length = offline_frames(&plan.tempo, range, sample_rate);
     // The frame that contains the end belongs to what begins there.
     let played = (length + FRAME_EPSILON).floor() as usize;
     let length = length.round() as usize;
+    let capacity = length
+        .saturating_add(sample_rate as usize)
+        .max(MAX_BLOCK)
+        .saturating_mul(2);
+    let mut samples = Vec::new();
+    samples.try_reserve_exact(capacity)?;
+
+    let capture = plan.tracks.iter().find(|t| t.capture_outputs != 0);
+    let plan = Compiled::new(plan.clone(), sample_rate);
+    let keys: Vec<_> = plan.keys().collect();
 
     let lead_in = processors.iter().map(|(.., processor)| processor.lead_in());
     let lead_in = lead_in.max().unwrap_or_default();
@@ -121,7 +136,7 @@ pub fn render_offline_with(
     });
     let inserts = (processors.into_iter())
         .map(|(track, slot, processor)| Message::Insert(track, slot, Some(processor)));
-    let start = [Message::Seek(range.start)];
+    let start = [Message::Seek(start)];
     for message in tracks.chain(inserts).chain(start) {
         // There is room for all of them.
         let _ = to_audio.push(message);
@@ -133,7 +148,7 @@ pub fn render_offline_with(
             .with_lead_in()
             .with_helpers(helpers),
         playhead: Playhead::default(),
-        samples: Vec::with_capacity(2 * (length + sample_rate as usize)),
+        samples,
         sample_rate,
         capture: capture.map(|t| t.key),
         outputs: (1..16)
@@ -146,7 +161,7 @@ pub fn render_offline_with(
             .collect(),
         lead_in: 0,
     };
-    job.lead_in(lead_in);
+    job.lead_in(lead_in)?;
     let _ = to_audio.push(Message::Play);
 
     // The first block tells the latency. The sound is that much later.
@@ -154,7 +169,7 @@ pub fn render_offline_with(
     let mut rendered = 0;
     while rendered < played && !is_cancelled {
         let frames = (played - rendered).min(MAX_BLOCK);
-        job.render(frames);
+        job.render(frames)?;
         rendered += frames;
         is_cancelled = !progress(rendered as f32 / length as f32);
     }
@@ -166,20 +181,21 @@ pub fn render_offline_with(
         Tail::Playing { may_return: true } => patience = f64::INFINITY,
     }
     if !is_cancelled {
-        is_cancelled = !job.render_tail(latency + length, patience, &mut progress);
+        is_cancelled = !job.render_tail(latency + length, patience, &mut progress)?;
     }
     job.samples.drain(..(2 * latency).min(job.samples.len()));
 
     for output in &mut job.outputs {
         let samples = &mut output.samples;
         samples.drain(..(2 * latency).min(samples.len()));
+        samples.try_reserve_exact(job.samples.len().saturating_sub(samples.len()))?;
         samples.resize(job.samples.len(), 0.);
     }
     let mut retired = job.renderer.into_processors();
     while let Ok(garbage) = garbage.pop() {
         retired.extend(garbage.into_processors());
     }
-    Rendered {
+    Ok(Rendered {
         tail_start: length.min(job.samples.len() / 2),
         samples: job.samples,
         outputs: job
@@ -190,7 +206,7 @@ pub fn render_offline_with(
         sample_rate,
         processors: retired,
         is_cancelled,
-    }
+    })
 }
 
 struct CapturedOutput {
@@ -213,11 +229,11 @@ struct Job {
 
 impl Job {
     /// Lets the processors run for so long without any notes.
-    fn lead_in(&mut self, time: Duration) {
+    fn lead_in(&mut self, time: Duration) -> Result<(), TryReserveError> {
         let began = Instant::now();
         let frames = (time.as_secs_f64() * self.sample_rate).ceil() as usize;
         while self.lead_in < frames {
-            self.render(MAX_BLOCK);
+            self.render(MAX_BLOCK)?;
             self.samples.clear();
             for output in &mut self.outputs {
                 output.samples.clear();
@@ -226,11 +242,12 @@ impl Job {
             let played = Duration::from_secs_f64(self.lead_in as f64 / self.sample_rate);
             thread::sleep(played.saturating_sub(began.elapsed()));
         }
+        Ok(())
     }
 
     /// Appends up to [`MAX_BLOCK`] frames, and returns the last one that is not
     /// silent.
-    fn render(&mut self, frames: usize) -> Option<usize> {
+    fn render(&mut self, frames: usize) -> Result<Option<usize>, TryReserveError> {
         let start = self.samples.len();
         self.samples.resize(start + 2 * frames, 0.0);
         let frame = self.lead_in + start / 2;
@@ -269,12 +286,12 @@ impl Job {
         if let Some(track) = key.and_then(|key| self.renderer.track(key)) {
             // Only the first pair went through the rest of the strip.
             let offset = latency.saturating_sub(track.before_slot(1));
+            let padding = if start == 0 { 2 * offset } else { 0 };
             for output in outputs {
                 let [left, right] = &output.block;
                 let samples = &mut output.samples;
-                if start == 0 {
-                    samples.resize(2 * offset, 0.);
-                }
+                samples.try_reserve(padding + 2 * frames)?;
+                samples.resize(samples.len() + padding, 0.);
                 for i in 0..frames {
                     if left[i].abs() > SILENCE || right[i].abs() > SILENCE {
                         loud = loud.max(Some(samples.len() / 2));
@@ -283,7 +300,7 @@ impl Job {
                 }
             }
         }
-        loud
+        Ok(loud)
     }
 
     /// Renders up to frame `end` in any case, and then until it is silent for `patience`
@@ -293,17 +310,22 @@ impl Job {
         end: usize,
         patience: f64,
         progress: &mut impl FnMut(f32) -> bool,
-    ) -> bool {
+    ) -> Result<bool, TryReserveError> {
         let frames_of = |seconds: f64| (seconds * self.sample_rate) as usize;
         let patience = frames_of(patience);
-        let longest = end + frames_of(LONGEST_TAIL_SECONDS);
+        let longest = end.saturating_add(frames_of(LONGEST_TAIL_SECONDS));
         let fade = frames_of(FADE_SECONDS);
         // The frame after the last loud one.
         let mut audible = end;
         let mut quiet_from = end;
         while self.samples.len() / 2 < longest {
             let frames = (longest - self.samples.len() / 2).min(MAX_BLOCK);
-            if let Some(loud) = self.render(frames) {
+            if self.samples.capacity() - self.samples.len() < 2 * frames {
+                // Leave room for the rest of the tail without doubling a long render.
+                let remaining = longest.saturating_mul(2) - self.samples.len();
+                self.samples.try_reserve_exact(remaining)?;
+            }
+            if let Some(loud) = self.render(frames)? {
                 audible = audible.max(loud + 1);
             }
             // An echo may still have to pass through downstream processors.
@@ -312,15 +334,15 @@ impl Job {
             }
             if self.samples.len() / 2 >= audible.max(quiet_from).saturating_add(patience) {
                 self.samples.truncate(2 * audible);
-                return true;
+                return Ok(true);
             }
             if !progress(1.0) {
-                return false;
+                return Ok(false);
             }
         }
         if audible <= longest - fade {
             self.samples.truncate(2 * audible);
-            return true;
+            return Ok(true);
         }
         let start = self.samples.len() - 2 * fade;
         let outputs = self.outputs.iter_mut().map(|output| &mut output.samples);
@@ -335,7 +357,7 @@ impl Job {
                 frame.iter_mut().for_each(|sample| *sample *= gain);
             }
         }
-        true
+        Ok(true)
     }
 }
 
@@ -397,7 +419,7 @@ mod tests {
         helpers: usize,
         failing: Option<TrackKey>,
         progress: impl FnMut(f32) -> bool,
-    ) -> Rendered {
+    ) -> Result<Rendered, TryReserveError> {
         let tracks = (0..8).map(|n| PlanTrack {
             key: n,
             is_instrument: true,
@@ -428,22 +450,22 @@ mod tests {
 
     #[test]
     fn a_panic_in_a_piece_fails_the_bounce() {
-        let expected = eight_tracks(0, None, go_on).samples;
+        let expected = eight_tracks(0, None, go_on).unwrap().samples;
         for helpers in [0, 1, 3] {
             for failing in [0, 7] {
                 let bounce = thread::spawn(move || eight_tracks(helpers, Some(failing), go_on));
                 assert!(bounce.join().is_err(), "{helpers} helpers, track {failing}");
             }
-            assert!(eight_tracks(helpers, None, go_on).samples == expected);
+            assert!(eight_tracks(helpers, None, go_on).unwrap().samples == expected);
         }
     }
 
     #[test]
     fn two_bounces_at_once_do_not_meet() {
-        let expected = eight_tracks(0, None, go_on).samples;
+        let expected = eight_tracks(0, None, go_on).unwrap().samples;
         assert!(expected.iter().any(|sample| sample.abs() > 0.01));
         thread::scope(|scope| {
-            let bounce = || eight_tracks(3, None, go_on).samples;
+            let bounce = || eight_tracks(3, None, go_on).unwrap().samples;
             let all = [(); 2].map(|()| scope.spawn(bounce));
             for bounced in all {
                 assert!(bounced.join().unwrap() == expected);
@@ -453,9 +475,9 @@ mod tests {
 
     #[test]
     fn a_bounce_that_is_cancelled_gives_all_devices_back() {
-        let whole = eight_tracks(0, None, go_on).samples;
+        let whole = eight_tracks(0, None, go_on).unwrap().samples;
         for helpers in [0, 3] {
-            let cancelled = eight_tracks(helpers, None, |done| done < 0.5);
+            let cancelled = eight_tracks(helpers, None, |done| done < 0.5).unwrap();
             assert!(cancelled.is_cancelled);
             assert_eq!(cancelled.processors.len(), 3 * 8);
             let samples = cancelled.samples;
@@ -626,7 +648,8 @@ mod tests {
                 let heard = Arc::default();
                 let clock: Box<dyn AudioProcessor> = Box::new(Clock(Arc::clone(&heard)));
                 let range = start..start + BEAT;
-                render_offline_with(song, vec![(2, 0, clock)], range, tail, 0, RATE, go_on);
+                render_offline_with(song, vec![(2, 0, clock)], range, tail, 0, RATE, go_on)
+                    .unwrap();
                 Arc::into_inner(heard).unwrap().into_inner().unwrap()
             };
             let played = render(Tail::Playing { may_return: false });
@@ -730,7 +753,8 @@ mod tests {
             for tail in [Tail::Stopped, Tail::Playing { may_return: false }] {
                 let synth: Box<dyn AudioProcessor> = Box::new(TestSynth::new(RATE));
                 let rendered =
-                    render_offline_with(&plan, vec![(2, 0, synth)], 0..end, tail, 0, RATE, go_on);
+                    render_offline_with(&plan, vec![(2, 0, synth)], 0..end, tail, 0, RATE, go_on)
+                        .unwrap();
                 let length = (bars as f64 * 4. * 60. / bpm * RATE).round() as usize;
                 assert_eq!(rendered.tail_start, length, "{bpm} BPM, {bars} bars");
                 let is_silent = rendered.samples.iter().all(|sample| *sample == 0.);
@@ -858,7 +882,8 @@ mod tests {
         engine.play();
         let live = engine.advance(Duration::from_secs_f64(10.0 * beat(RATE) / RATE));
         let render = |tail| {
-            let rendered = render_offline_with(&plan, processors(), 0..BEAT, tail, 0, RATE, go_on);
+            let rendered =
+                render_offline_with(&plan, processors(), 0..BEAT, tail, 0, RATE, go_on).unwrap();
             assert_eq!(rendered.tail_start, beat(RATE) as usize);
             rendered.samples
         };
@@ -934,6 +959,12 @@ mod tests {
         let length = 2 * beat(RATE) as usize;
         let left = rendered.samples[..length].iter().step_by(2);
         assert!(left.eq(&vec![0.5; length / 2]));
+    }
+
+    #[test]
+    fn a_render_whose_buffer_cannot_be_reserved_returns_an_error() {
+        let result = render_offline_with(&song(), vec![], 0..BEAT, Tail::Stopped, 0, f64::MAX, go_on);
+        assert!(result.is_err());
     }
 
     #[test]
