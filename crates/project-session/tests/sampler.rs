@@ -324,6 +324,51 @@ fn a_change_of_one_sample_leaves_the_notes_of_another() {
     assert!(peak(&heard[alone.clone()]) < 0.01 * peak(&whole[alone]));
 }
 
+// ---- a zone in the hand ------------------------------------------------------------
+// More of it is in `src/sounds/tests/held_zones.rs`.
+
+/// It is cut short and ten times as quiet.
+fn pulled(zone: Zone) -> Zone {
+    Zone {
+        end: zone.end / 4,
+        gain_db: -20.,
+        ..zone
+    }
+}
+
+#[test]
+fn a_bounce_does_not_know_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 2.);
+    let (_, slot) = play(&mut rig, path);
+    let before = bounce(&mut rig);
+    let (id, zone) = zones(&rig, slot)[0];
+    rig.hold_zone(id, pulled(zone)).unwrap();
+    rig.tick();
+    let held = bounce(&mut rig);
+    assert_eq!(difference(&before, &held), 0.);
+    // It is heard all the same, and a bounce has it as soon as it is written.
+    rig.change_zone(id, pulled(zone)).unwrap();
+    let written = bounce(&mut rig);
+    assert!(peak(&written) < 0.2 * peak(&before));
+}
+
+#[test]
+fn a_frozen_track_holds_nothing() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 2.);
+    let (track, slot) = play(&mut rig, path);
+    let (id, zone) = zones(&rig, slot)[0];
+    let before = listen(&mut rig, 1);
+    // Pulled when the freeze begins, and again afterwards.
+    rig.hold_zone(id, pulled(zone)).unwrap();
+    freeze(&mut rig, track).unwrap();
+    rig.hold_zone(id, pulled(zone)).unwrap();
+    unfreeze(&mut rig, track);
+    let after = listen(&mut rig, 1);
+    assert_eq!(difference(&before, &after), 0.);
+}
+
 #[test]
 fn the_window_sees_where_a_note_is() {
     let mut rig = Rig::new("Anna");

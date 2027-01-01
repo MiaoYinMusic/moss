@@ -30,6 +30,7 @@ mod export;
 mod file_overviews;
 pub(crate) mod freeze;
 mod frozen_tracks;
+mod held_zones;
 mod import;
 mod plugins;
 mod preview;

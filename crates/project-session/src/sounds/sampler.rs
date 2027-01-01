@@ -6,10 +6,10 @@ use super::{
 };
 use crate::{Instrument, LiveEvent, Session, SessionError, state::Core};
 use moss_project_model::{
-    ClipId, Device, EditError, Editor, NewNote, NewRecording, SlotId, SourceId, TrackId, TrackKind,
-    Zone, ZoneId,
+    ClipId, Device, EditError, Editor, NewNote, NewRecording, SliceEdit, SlotId, SourceId, TrackId,
+    TrackKind, Zone, ZoneId,
 };
-use std::path::Path;
+use std::{path::Path, time::Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SampleTarget {
@@ -53,8 +53,12 @@ impl Session {
             self.stop_sample(None);
             return;
         }
-        let project = self.project();
-        let (Some((slot, _)), Some(sound)) = (project.zone(id), project.sound(id)) else {
+        self.start_zone(id, false);
+    }
+
+    /// `follows` if a hand has pulled it while it was heard.
+    pub(super) fn start_zone(&mut self, id: ZoneId, follows: bool) {
+        let Some((slot, sound)) = self.zone_heard(id) else {
             return;
         };
         self.stop_file();
@@ -73,6 +77,9 @@ impl Session {
             slot,
             held: self.knob(slot, 2040).unwrap_or_default() == 0.,
             active,
+            sound,
+            since: Instant::now(),
+            follows,
         };
         self.core.engine.preview(Some(player));
     }
@@ -83,18 +90,27 @@ impl Session {
     pub fn add_zone(&mut self, slot: SlotId, zone: Zone) -> Result<ZoneId, SessionError> {
         Ok(self.core.editor.add_zone(slot, zone)?)
     }
+    /// A hand that held it lets go, also if this fails.
     pub fn change_zone(&mut self, id: ZoneId, zone: Zone) -> Result<(), SessionError> {
-        let slicing = self
-            .project()
-            .zone(id)
-            .and_then(|(slot, _)| self.knob(slot, 2040))
-            == Some(2.);
+        self.let_go_of_zones();
+        let slicing = self.is_slicing(id);
         Ok(Self::change_zone_in(
             &mut self.core.editor,
             id,
             zone,
             slicing,
         )?)
+    }
+
+    /// The same for the slices of a file.
+    pub fn edit_slices(&mut self, id: ZoneId, edit: SliceEdit) -> Result<(), SessionError> {
+        self.let_go_of_zones();
+        Ok(self.edit(|e| e.edit_slices(id, edit)).map(drop)?)
+    }
+
+    pub(super) fn is_slicing(&self, id: ZoneId) -> bool {
+        let slot = self.project().zone(id).map(|(slot, _)| slot);
+        slot.and_then(|slot| self.knob(slot, 2040)) == Some(2.)
     }
 
     pub fn change_zone_in(

@@ -1295,6 +1295,7 @@ fn a_side_chain_can_be_undone_and_redone_while_the_window_is_open() {
 }
 
 mod flex;
+mod held_zones;
 mod tempo;
 
 // ---- imports ------------------------------------------------------------------------
