@@ -37,6 +37,7 @@ fn listen(rig: &mut Rig, stopped_only: bool) -> monitor::Writer {
             stopped_only,
             since: 0,
         }),
+        Some(DelayLine::new()),
     ));
     writer
 }

@@ -121,7 +121,7 @@ fn a_drag_of_everything_looks_at_each_region_a_few_times(cx: &mut TestAppContext
         let fade = w
             .region_fade(incoming, incoming.start, true, preview)
             .unwrap();
-        assert!(fade.cross);
+        assert!(fade.is_crossfade());
     });
     PREVIEW_LOOKS.set(0);
     r.cx.update(|window, cx| window.draw(cx).clear(cx));

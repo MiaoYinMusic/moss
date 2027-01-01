@@ -583,7 +583,9 @@ impl AudioThread {
                         last_block = Some(Instant::now());
                     } else if last_block.is_none_or(|at| at.elapsed() >= 2 * period(current)) {
                         let _guard = AudioThreadGuard::enter();
+                        shared.flush.fetch_add(1, Ordering::Relaxed);
                         processor.flush();
+                        shared.flush.fetch_add(1, Ordering::Relaxed);
                     }
                 }
                 processor.stop();

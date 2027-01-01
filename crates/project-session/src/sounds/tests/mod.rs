@@ -4,9 +4,10 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::mpsc::Sender;
 
 use moss_audio_engine::AudioProcessor;
-use moss_media_files::{Format, write_wav};
+use moss_media_files::{Format, Hash, write_wav};
 use moss_plugin_host::{
     AudioConfig, Health, KeyPress,
     ParameterEdit::{Moved, Released, Touched},
@@ -16,6 +17,8 @@ use moss_project_model::{
     ChangeId, Device, NewNote, SourceId, TICKS_PER_QUARTER, Ticks, TrackKind, project_file,
 };
 
+use super::plugins::live_instance::Phase;
+use super::plugins::state_saver::PluginStateSaver;
 use super::*;
 use crate::links::symlink;
 use crate::state::{file_hash, media_hash};
@@ -1797,14 +1800,422 @@ fn a_copy_that_hangs_or_never_rests_does_not_keep_a_new_build_out() {
 }
 
 #[test]
+fn closing_reads_the_open_plugin_again_after_an_older_snapshot() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the settings are saved and the window is open", |session| {
+        state(session, slot).is_some() && session.slot_state(slot).window_is_open
+    });
+    let plugin = stage.rig.plugin();
+    plugin.turn_knob(5);
+    plugin.keeps_settings.set(true);
+    stage.rig.sounds.slots.hurry();
+    stage.tick(&[]);
+    assert!(!stage.rig.sounds.slots.is_saved());
+    plugin.turn_silently(9);
+    plugin.keeps_settings.set(false);
+    drop(plugin);
+    stage.rig.close();
+
+    stage.rig.open();
+    stage
+        .rig
+        .until("it has started again", |session| is_ready(session, slot));
+    assert_eq!(stage.rig.plugin().knob(), 9);
+}
+
+#[test]
+fn closing_can_save_settings_that_an_earlier_pair_did_not_confirm() {
+    use super::plugins::live_instance::Phase;
+
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the settings are saved and the window is open", |session| {
+        state(session, slot).is_some() && session.slot_state(slot).window_is_open
+    });
+    let plugin = stage.rig.plugin();
+    plugin.turn_silently(5);
+    plugin.keeps_settings.set(true);
+    let live = stage
+        .rig
+        .sounds
+        .slots
+        .live
+        .iter_mut()
+        .find(|live| live.slot == slot)
+        .unwrap();
+    let Phase::Running(running) = &mut live.phase else {
+        panic!("the plug-in is running");
+    };
+    running.keeper.as_mut().unwrap().look(&*running.plugin);
+    stage.tick(&[]);
+    plugin.turn_silently(9);
+    plugin.keeps_settings.set(false);
+    drop(plugin);
+    stage.rig.close();
+
+    stage.rig.open();
+    stage
+        .rig
+        .until("it has started again", |session| is_ready(session, slot));
+    assert_eq!(stage.rig.plugin().knob(), 9);
+}
+
+#[test]
+fn closing_after_undo_discards_a_pending_snapshot_of_the_previous_state() {
+    let mut stage = Stage::new();
+    let (_, slot, _) = stage.add_song("Keys", 1);
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until("the settings are saved and the window is open", |session| {
+        state(session, slot).is_some() && session.slot_state(slot).window_is_open
+    });
+    let original = state(&stage.rig, slot);
+    let plugin = stage.rig.plugin();
+    plugin.turn_knob(5);
+    stage.until("the knob is saved", |session| {
+        state(session, slot) != original
+    });
+    plugin.turn_knob(9);
+    plugin.keeps_settings.set(true);
+    stage.rig.sounds.slots.hurry();
+    stage.tick(&[]);
+    stage
+        .rig
+        .undo(moss_project_model::UndoScope::Everything)
+        .unwrap();
+    assert_eq!(state(&stage.rig, slot), original);
+    plugin.keeps_settings.set(false);
+    drop(plugin);
+    stage.rig.close();
+
+    stage.rig.open();
+    assert_eq!(state(&stage.rig, slot), original);
+}
+
+fn plugin_with_history() -> (Stage, SlotId, ChangeId, FileHash) {
+    let mut stage = Stage::new();
+    let (_, slot) = stage.rig.add_instrument("Keys");
+    stage.rig.open_plugin_window(slot).unwrap();
+    stage.until(
+        "the first settings are saved and the window is open",
+        |session| state(session, slot).is_some() && session.slot_state(slot).window_is_open,
+    );
+    let first = state(&stage.rig, slot);
+    stage.rig.plugin().turn_knob(5);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the first sound is saved in History", |session| {
+        state(session, slot) != first
+    });
+    let a = state(&stage.rig, slot).unwrap();
+    let at_a = stage.rig.history().last().unwrap().id;
+    stage.rig.plugin().turn_knob(7);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the second sound is saved in History", |session| {
+        state(session, slot) != Some(a)
+    });
+    (stage, slot, at_a, a)
+}
+
+/// `None` as long as the plug-in is being loaded.
+fn keeper(session: &mut Session, slot: SlotId) -> Option<&mut PluginStateSaver> {
+    let mut live = session.sounds.slots.live.iter_mut();
+    match &mut live.find(|live| live.slot == slot)?.phase {
+        Phase::Running(running) => running.keeper.as_mut(),
+        _ => None,
+    }
+}
+
+fn hold_knob_save(stage: &mut Stage, slot: SlotId) -> Sender<()> {
+    let keeper = keeper(&mut stage.rig, slot).expect("the plug-in is running");
+    let (snapshot, release) = keeper.hold_next_write();
+    stage.rig.plugin().turn_knob(9);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the snapshot has reached the file task", |_| {
+        snapshot.try_recv().is_ok()
+    });
+    assert!(!stage.rig.sounds.slots.is_saved());
+    release
+}
+
+fn wait_for_held_save(stage: &mut Stage, files: &[Hash]) {
+    stage.until(
+        "the held snapshot is written and the slot settles",
+        |session| {
+            session.core.store.list().unwrap().as_slice() != files
+                && session.sounds.slots.is_settled()
+                && session.sounds.slots.is_saved()
+        },
+    );
+}
+
+fn refusal_is_reported(session: &Session) -> bool {
+    session.core.changed.notices.iter().any(|notice| {
+        notice.text.contains("keeps the sound that it had")
+            && notice.text.contains("it has no sample")
+    })
+}
+
+#[test]
+fn a_refused_history_restore_keeps_its_choice_after_a_pending_save() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let files = stage.rig.core.store.list().unwrap();
+    let plugin = stage.rig.plugin();
+    let write = hold_knob_save(&mut stage, slot);
+    plugin.refuse_load.set(true);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+    stage.until("the refusal is reported", refusal_is_reported);
+    assert_eq!(plugin.knob(), 9);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+
+    drop(write);
+    wait_for_held_save(&mut stage, &files);
+    stage.rig.finish_open_plugin_settings(false);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+
+    plugin.turn_knob(11);
+    stage.rig.sounds.slots.hurry();
+    stage.until("the next deliberate edit is saved", |session| {
+        state(session, slot) != Some(a)
+    });
+    let saved = state(&stage.rig, slot).unwrap();
+    let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), [1, 11, 1]);
+
+    plugin.refuse_load.set(false);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    stage.until("the plug-in takes the old sound this time", |_| {
+        plugin.knob() == 5
+    });
+    assert_eq!(state(&stage.rig, slot), Some(a));
+}
+
+#[test]
+fn returning_to_the_last_sound_discards_the_save_from_before_a_restore() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let b = state(&stage.rig, slot);
+    let at_b = stage.rig.history().last().unwrap().id;
+    let path = stage.rig.core.store.path(&media_hash(a)).unwrap();
+    std::fs::rename(path, stage.rig.folder().join("A.state")).unwrap();
+    let files = stage.rig.core.store.list().unwrap();
+    let write = hold_knob_save(&mut stage, slot);
+    stage.is_shared = true;
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    stage.until("the requested settings are missing", |session| {
+        session.sounds.missing() == [a]
+    });
+
+    stage.rig.edit(|e| e.go_back_to(at_b)).unwrap();
+    let history = stage.rig.history();
+    drop(write);
+    wait_for_held_save(&mut stage, &files);
+    assert_eq!(state(&stage.rig, slot), b);
+    assert_eq!(stage.rig.history(), history);
+    assert_eq!(stage.rig.plugin().knob(), 7);
+}
+
+#[test]
+fn undoing_a_history_restore_before_the_next_tick_discards_the_older_save() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let b = state(&stage.rig, slot);
+    let files = stage.rig.core.store.list().unwrap();
+    let write = hold_knob_save(&mut stage, slot);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    let restore = stage.rig.history().last().unwrap().id;
+    stage.rig.undo_changes(&[restore]).unwrap();
+    assert_eq!(state(&stage.rig, slot), b);
+    let history = stage.rig.history();
+
+    drop(write);
+    wait_for_held_save(&mut stage, &files);
+    assert_eq!(state(&stage.rig, slot), b);
+    assert_eq!(stage.rig.history(), history);
+    assert_eq!(stage.rig.plugin().knob(), 7);
+}
+
+#[test]
+fn closing_before_the_next_tick_does_not_wait_for_the_superseded_save() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let files = stage.rig.core.store.list().unwrap();
+    let write = hold_knob_save(&mut stage, slot);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+
+    stage.rig.close();
+    drop(write);
+    stage.rig.open();
+    wait_for_held_save(&mut stage, &files);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+}
+
+#[test]
+fn closing_keeps_the_refused_history_choice_when_the_baseline_could_not_be_read() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    let plugin = stage.rig.plugin();
+    plugin.refuse_load.set(true);
+    plugin.saving.set(Saving::Refused);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+    stage.until("the refusal is reported", refusal_is_reported);
+    assert_eq!(plugin.knob(), 7);
+    plugin.saving.set(Saving::Works);
+    plugin.refuse_load.set(false);
+    stage.rig.close();
+
+    stage.rig.open();
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+}
+
+#[test]
+fn a_history_restore_discards_an_agent_snapshot_that_still_waits_for_its_turn() {
+    let (mut stage, slot, at_a, a) = plugin_with_history();
+    stage.until("its knobs are known", |session| {
+        session.plugin_parameters(slot).is_some()
+    });
+    let plugin = stage.rig.plugin();
+    plugin.delay_set.set(true);
+    let by = stage.rig.agent_edit("Helper", "Turn Knobs");
+    let task = by.agent.task;
+    stage
+        .rig
+        .set_plugin_parameters_for(slot, &[(7, 0.4)], by)
+        .unwrap();
+    assert!(stage.rig.parameter_edit_pending(slot, task));
+    plugin.refuse_load.set(true);
+    stage.rig.edit(|e| e.go_back_to(at_a)).unwrap();
+    let history = stage.rig.history();
+    stage.until("the refusal is reported", refusal_is_reported);
+    plugin.delay_set.set(false);
+    stage.until("the earlier turn is settled", |session| {
+        !session.parameter_edit_pending(slot, task)
+    });
+    assert_eq!(plugin.knob(), 7);
+    assert_eq!(state(&stage.rig, slot), Some(a));
+    assert_eq!(stage.rig.history(), history);
+}
+
+#[test]
+fn closing_an_open_plugin_without_a_reported_edit_checks_that_its_settings_match() {
+    for reports_late in [false, true] {
+        let (host, mut stage) = moody();
+        let (_, slot, _) = stage.add_song("Keys", 1);
+        stage.rig.open_plugin_window(slot).unwrap();
+        stage.until("the settings are saved and the window is open", |session| {
+            state(session, slot).is_some() && session.slot_state(slot).window_is_open
+        });
+        let started = state(&stage.rig, slot);
+        let changes = stage.rig.history().len();
+        host.mood.is_forgetful.set(true);
+        if reports_late {
+            let plugin = host.fakes.running().remove(0);
+            let weak = Rc::downgrade(&plugin);
+            plugin.meanwhile.set(Some(Box::new(move || {
+                let plugin = weak.upgrade().unwrap();
+                plugin.turn_knob(plugin.knob());
+            })));
+        }
+        let warning = stage.rig.try_to_close().unwrap();
+        if reports_late {
+            assert!(warning.unwrap().contains("last settings of “Fake Organ”"));
+        } else {
+            assert_eq!(warning, None);
+        }
+        assert_eq!(host.mood.count.get(), 2, "two different reads");
+
+        stage.rig.open();
+        assert_eq!(state(&stage.rig, slot), started);
+        assert_eq!(stage.rig.history().len(), changes);
+    }
+}
+
+/// The disk is busy for longer than a plug-in may take for an answer.
+fn release_late(write: Sender<()>) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        thread::sleep(LAST_WORDS + Duration::from_secs(1));
+        drop(write);
+    })
+}
+
+/// `wait` begins when the plug-in has answered and the disk has not.
+fn assert_a_slow_write_is_awaited(wait: impl FnOnce(&mut Stage)) {
+    let (mut stage, slot, _, _) = plugin_with_history();
+    let disk = release_late(hold_knob_save(&mut stage, slot));
+    wait(&mut stage);
+    assert_eq!(stage.rig.sounds.unsaved_plugins().next(), None);
+    let saved = state(&stage.rig, slot).unwrap();
+    let path = stage.rig.core.store.path(&media_hash(saved)).unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), [1, 9, 1]);
+    disk.join().unwrap();
+}
+
+#[test]
+fn closing_waits_until_a_busy_disk_has_the_last_settings() {
+    assert_a_slow_write_is_awaited(|stage| {
+        assert_eq!(stage.rig.try_to_close().unwrap(), None);
+        stage.rig.open();
+    });
+}
+
+/// Another alternative and Disconnect wait in this way.
+#[test]
+fn whatever_stands_still_for_the_settings_waits_for_a_busy_disk() {
+    assert_a_slow_write_is_awaited(|stage| {
+        stage.rig.finish_open_plugin_settings(false);
+    });
+}
+
+#[test]
+fn a_template_waits_for_a_busy_disk_while_the_window_goes_on() {
+    assert_a_slow_write_is_awaited(|stage| {
+        let mut wait = stage.rig.ask_for_settings().unwrap().expect("a wait");
+        while stage.rig.awaits_settings(&mut wait) {
+            stage.tick(&[]);
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+}
+
+#[test]
+fn closing_waits_until_a_busy_disk_has_the_first_settings() {
+    let mut stage = Stage::new();
+    let (_, slot) = stage.rig.add_instrument("Keys");
+    let start = Instant::now();
+    let (written, write) = loop {
+        assert!(start.elapsed() < LIMIT, "the plug-in runs");
+        stage.tick(&[]);
+        if let Some(keeper) = keeper(&mut stage.rig, slot) {
+            break keeper.hold_next_write();
+        }
+        thread::sleep(Duration::from_millis(2));
+    };
+    stage.until("its settings are at the disk", |_| {
+        written.try_recv().is_ok()
+    });
+    assert_eq!(state(&stage.rig, slot), None);
+    let disk = release_late(write);
+    assert_eq!(stage.rig.try_to_close().unwrap(), None);
+    disk.join().unwrap();
+    stage.rig.open();
+    assert!(state(&stage.rig, slot).is_some());
+}
+
+#[test]
 fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
-    // How long it waits, in tenths of a second, if so much is missing after each of them.
-    let waits = |left: fn(usize) -> [usize; 3]| {
+    // How long it waits, in tenths of a second, if so much is missing after each of them and the
+    // disk writes for so long.
+    let waits_with = |written: usize, left: fn(usize) -> [usize; 3]| {
         let start = Instant::now();
         let at = |tenth: usize| start + Duration::from_millis(100 * tenth as u64);
         let mut patience = Patience::new(left(0), start);
-        (1..1000).find(|&tenth| !patience.lasts(left(tenth), at(tenth)))
+        (1..1000).find(|&t| !patience.lasts(left(t), t < written, at(t)))
     };
+    let waits = |left| waits_with(0, left);
     assert_eq!(waits(|_| [0, 1, 3]), Some(20), "it hangs");
     assert_eq!(waits(|t| [0, 0, 2 + t % 2]), Some(20), "it is restless");
     assert_eq!(
@@ -1813,6 +2224,9 @@ fn closing_waits_for_plugins_that_get_on_and_not_for_ever() {
         "one answer"
     );
     assert_eq!(waits(|t| [100 - t / 10, 0, 3]), Some(100), "many answers");
+    let slow = waits_with(35, |t| [0, 0, 4 - t.min(35) / 35]);
+    assert_eq!(slow, Some(55), "a slow disk, and another plug-in hangs");
+    assert_eq!(waits_with(1000, |_| [0, 0, 1]), Some(100), "the disk hangs");
 }
 
 // ---- Linux and Windows, without decoder or plug-ins --------------------------------------------

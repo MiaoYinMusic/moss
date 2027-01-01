@@ -5,7 +5,7 @@ use super::automation::has_wave_synth;
 use super::question::release;
 use super::wave_synth::{is_in_view, opened, said};
 use super::*;
-use crate::commands::{Bounce, ExportTrack, Undo};
+use crate::commands::{Bounce, ExportTrack, SaveAsTemplate, Undo};
 use moss_project_model::{Automated, SlotId, UndoScope};
 use moss_project_session::instrument_presets::{InstrumentPreset, InstrumentPresets, Sound};
 use moss_project_session::{Changed, FactoryDevice, Instrument, wave_synth};
@@ -843,15 +843,15 @@ fn a_star_that_cannot_be_written_says_why_also_without_the_browser(cx: &mut Test
 }
 
 #[gpui::test]
-fn bounce_and_export_dialogs_keep_the_trial_before_rendering(cx: &mut TestAppContext) {
+fn bounce_export_and_template_dialogs_keep_the_trial(cx: &mut TestAppContext) {
     if !has_wave_synth(
-        "wave_presets::bounce_and_export_dialogs_keep_the_trial_before_rendering",
+        "wave_presets::bounce_export_and_template_dialogs_keep_the_trial",
         &["en"],
     ) {
         return;
     }
     let (mut r, slot) = opened(cx);
-    for name in ["Paper Kite", "Rubber Floor"] {
+    for name in ["Paper Kite", "Rubber Floor", "Thin Wire"] {
         let steps = steps_of(&mut r);
         click(&mut r, "preset-name");
         let row = line(&r, name);
@@ -859,10 +859,10 @@ fn bounce_and_export_dialogs_keep_the_trial_before_rendering(cx: &mut TestAppCon
         let tried = heard(&r, slot);
         assert_eq!(tried.name, name);
         assert_eq!(steps_of(&mut r), steps);
-        if name == "Paper Kite" {
-            r.cx.dispatch_action(Bounce);
-        } else {
-            r.cx.dispatch_action(ExportTrack);
+        match name {
+            "Paper Kite" => r.cx.dispatch_action(Bounce),
+            "Rubber Floor" => r.cx.dispatch_action(ExportTrack),
+            _ => r.cx.dispatch_action(SaveAsTemplate),
         }
         r.frames();
         assert!(r.shell(|shell| shell.bounce_dialog.is_some()));

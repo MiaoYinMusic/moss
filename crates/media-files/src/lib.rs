@@ -124,6 +124,29 @@ impl Pending {
         self.path.clear();
         Ok(())
     }
+
+    fn check_absent(path: &Path) -> io::Result<()> {
+        match path.symlink_metadata() {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn publish_new(self, path: &Path) -> io::Result<()> {
+        match fs::hard_link(&self.path, path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+            Err(_) => {
+                // Some removable volumes have no hard links. As with audio export,
+                // check again just before renaming the complete file.
+                static RENAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _renaming = RENAMING.lock().unwrap();
+                Self::check_absent(path)?;
+                self.publish(path)
+            }
+        }
+    }
 }
 
 impl Drop for Pending {

@@ -17,6 +17,13 @@ fn leaked(name: String) -> &'static str {
 }
 
 impl Stand {
+    /// The window hears of more than numbers: another preset, or a device that is gone.
+    fn tick(&mut self, cx: &mut VisualTestContext) {
+        let changed = self.desk.rig.tick();
+        cx.update(|_, cx| self.desk.effects.changed(&self.desk.rig, &changed, cx));
+        paint(cx);
+    }
+
     fn panel(&self, cx: &VisualTestContext) -> Entity<Panel> {
         cx.read(|cx| {
             self.panels
@@ -145,6 +152,70 @@ fn escape_brings_the_sound_back(cx: &mut TestAppContext) {
     assert_eq!((stand.pad(0), stand.steps()), (before, steps));
 }
 
+/// The preset of the song can be gone, and then nothing says what the pad had.
+#[gpui::test]
+fn reset_without_a_preset_leaves_what_one_tries(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let slot = stand.slot;
+    // No other preset has these knobs, either.
+    let turned = (knobs_of_pad(3)[Of::Tune as usize], Some(5.));
+    let gone = |e: &mut moss_project_model::Editor| {
+        e.set_preset_name(slot, "Gone")?;
+        e.turn_knobs(slot, &[turned])
+    };
+    stand.desk.rig.edit(gone).unwrap();
+    stand.tick(cx);
+    assert!(cx.read(|cx| {
+        let all = sounds::commands(stand.panel_ref(cx), 0, cx);
+        all.iter().all(|command| command.name != "Reset Pad")
+    }));
+    let (steps, before) = (stand.steps(), stand.pad(0));
+    stand.open_sounds(cx);
+    stand.press("down", cx);
+    click(cx, "reset-pad");
+    stand.settle(cx);
+    stand.escape(cx);
+    assert_eq!((stand.pad(0), stand.steps()), (before, steps));
+    assert_eq!(stand.desk.rig.held_knobs().count(), 0);
+}
+
+/// Every way out of the card ends what one tries, and says whether the song gets it.
+#[gpui::test]
+fn whatever_closes_the_card_ends_what_one_tries(cx: &mut TestAppContext) {
+    type Way = fn(&mut Stand, &mut VisualTestContext);
+    let ways: [(&str, bool, Way); 5] = [
+        ("another pad", true, |_, cx| click(cx, "pad-38")),
+        ("the page Mix", true, |_, cx| click(cx, "View-1")),
+        ("the presets", true, |_, cx| click(cx, "preset-name")),
+        ("the window closes", true, |stand, cx| {
+            let slot = stand.slot.raw();
+            let close = |panels: &mut Panels, cx: &mut Context<Panels>| panels.close(slot, cx);
+            stand.panels.update(cx, close);
+        }),
+        ("the Drums go", false, |stand, cx| {
+            stand.desk.rig.remove_plugin(stand.slot).unwrap();
+            stand.tick(cx);
+        }),
+    ];
+    for (name, is_kept, way) in ways {
+        let (mut stand, cx) = Stand::new(cx, LARGE);
+        let (steps, before) = (stand.steps(), stand.pad(0));
+        stand.open_sounds(cx);
+        stand.press("down", cx);
+        let tried = stand.pad(0);
+        assert_ne!(tried, before);
+        way(&mut stand, cx);
+        let steps = steps + usize::from(name == "the Drums go");
+        stand.settle(cx);
+        stand.settle(cx);
+        assert_eq!(stand.desk.rig.held_knobs().count(), 0, "{name}");
+        assert_eq!(stand.steps(), steps + usize::from(is_kept), "{name}");
+        if is_kept {
+            assert_eq!(stand.pad(0), tried, "{name}");
+        }
+    }
+}
+
 #[gpui::test]
 fn a_pad_of_a_kit_takes_all_twenty(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LOW);
@@ -238,6 +309,10 @@ fn one_copies_a_pad_with_the_keys_alone(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("right right");
     stand.settle(cx);
     let steps = stand.steps();
+    // With Shift it is another command.
+    cx.simulate_keystrokes(&keys.replace("-c", "-shift-v"));
+    stand.settle(cx);
+    assert_eq!(stand.steps(), steps);
     cx.simulate_keystrokes(&keys.replace("-c", "-v"));
     stand.settle(cx);
     assert_eq!(stand.pad(2), stand.pad(0));

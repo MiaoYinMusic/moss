@@ -36,7 +36,7 @@ mod error;
 mod match_loudness;
 pub use match_loudness::MatchLoudness;
 mod midi_files;
-pub use midi_files::MidiPreview;
+pub use midi_files::{MidiImport, MidiPreview};
 mod midi_pictures;
 mod playback_plan;
 mod plugin_favorites;
@@ -60,7 +60,9 @@ pub use moss_instruments::{Instrument, PADS, offer_wave_synth};
 pub use playback_plan::RegionSound;
 pub use plugin_favorites::{FavoritesFile, PluginFavorites, PluginGroup, catalog_key};
 pub use profile::{Profile, SavedServer};
-pub use recording::{InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview};
+pub use recording::{
+    InterruptedRecording, Keyboards, LiveEvent, PreviousPass, RecordingPreview, TestedInput,
+};
 pub use session::{AgentEdit, Session, StackView, TrackSetup, TracksToAdd};
 pub use sharing::{
     FollowState, Hand, MissingFiles, Others, PersonState, PreparedJoin, Sent, ShareTarget,
@@ -72,9 +74,9 @@ pub use sounds::{
     FilesPerBounce, FreezeState, GainMethod, GainProcess, GainTarget, InPlaceOptions, JobId,
     Joined, Late, LevelResult, Listening, LoadedPlugin, LoopWay, Meter as LevelMeter,
     NO_BOUNCE_IN_PLACE, NameTemplate, NamedRange, NamedRanges, Normalize, Pitches, PluginHost,
-    RegionLevels, RenderOptions, Reply, SampleSearch, SampleTarget, SampleUse, SliceAt, SliceBy,
-    SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio, has_regions,
-    range_of_regions, recorded_tempos, slice_tempo,
+    RegionLevels, RenderOptions, Reply, SampleSearch, SampleTarget, SampleUse, SettingsWait,
+    SliceAt, SliceBy, SlotState, SlotStatus, SourceAction, SystemPlugins, UnavailableAudio,
+    has_regions, range_of_regions, recorded_tempos, slice_tempo,
 };
 pub use state::{
     Changed, FinishedRecording, InputMonitoring, Job, JobKind, KEYBOARD_TRANSPOSE, Notice, Offer,

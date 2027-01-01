@@ -142,12 +142,17 @@ impl Processor {
 
     /// With no stream, use the VST3 parameter flush on the same audio
     /// thread. There are no audio buses, samples or transport to advance.
-    /// Knobs in the window count, too: the settings are saved without a block.
+    /// Knobs in the window count, too: the settings are saved without a block. One that was
+    /// refused comes again with each call, until a block or this has brought it.
     pub fn flush_if_idle(&mut self) {
-        if self.edits.is_empty() {
+        if self.edits.is_empty() && self.kept.is_empty() {
             return;
         }
         let from_app = self.receive_edits();
+        if !from_app && self.kept.is_empty() {
+            // It has got other settings meanwhile.
+            return;
+        }
         self.parameters.prepare();
         self.output_parameters.clear();
         self.notes.clear();
@@ -172,7 +177,10 @@ impl AudioProcessor for Processor {
         self.sent.as_slice()
     }
     fn output_pair(&self, pair: u8, l: &mut [f32], r: &mut [f32]) {
-        if let Some(range) = self.outputs.pairs.get(usize::from(pair)) {
+        if self.refused {
+            l.fill(0.0);
+            r.fill(0.0);
+        } else if let Some(range) = self.outputs.pairs.get(usize::from(pair)) {
             self.outputs.read(range.clone(), l, r);
         }
     }
@@ -574,9 +582,21 @@ pub(crate) mod tests {
         let mut fixture = Fixture::new(&[MAIN_STEREO], &[]);
         assert_eq!(fixture.process(&[]), (0.0, 0.0));
 
-        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
-        fixture.plugin.script().failing_call = Some("process");
-        assert_eq!(fixture.process(&[]), (0.0, 0.0));
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO, bus(2, false)]);
+        for (failing_call, (left, right)) in [(Some("process"), (0.0, 0.0)), (None, (1.0, 2.0))] {
+            fixture.plugin.script().failing_call = failing_call;
+            let expected = ([left; FRAMES], [right; FRAMES]);
+
+            let (mut l, mut r) = ([0.5; FRAMES], [1.0; FRAMES]);
+            fixture
+                .processor
+                .process(&TRANSPORT, &[], Instant::now(), &mut l, &mut r);
+            assert_eq!((l, r), expected);
+
+            let (mut l, mut r) = ([0.0; FRAMES], [0.0; FRAMES]);
+            fixture.processor.output_pair(1, &mut l, &mut r);
+            assert_eq!((l, r), expected);
+        }
     }
 
     #[test]
@@ -823,6 +843,39 @@ pub(crate) mod tests {
         fixture.process(&[]);
         let seen = &fixture.plugin.script().seen_points;
         assert!(seen.is_empty(), "it has other settings since then");
+    }
+
+    /// Nothing else may come after it while the plug-in is bypassed.
+    #[test]
+    fn a_refused_knob_of_the_window_comes_again_without_a_block_or_another_edit() {
+        let mut fixture = Fixture::new(&[MAIN_STEREO], &[MAIN_STEREO]);
+        let instance = fixture.instance.clone();
+        let edits = &instance.handler.edits;
+        let flush = |fixture: &mut Fixture| {
+            fixture.plugin.script().seen_points.clear();
+            let before = ALLOCATIONS.get();
+            fixture.processor.flush_if_idle();
+            assert_eq!(ALLOCATIONS.get(), before);
+            fixture.plugin.script().seen_points.clone()
+        };
+        for is_loaded_meanwhile in [false, true] {
+            fixture.plugin.script().failing_call = Some("process");
+            edits.record(1001, 0.25);
+            edits.send(&mut fixture.edits);
+            assert_eq!(flush(&mut fixture), [(1001, 0, 0.25)]);
+            assert_eq!(flush(&mut fixture), [(1001, 0, 0.25)], "refused again");
+            fixture.plugin.script().failing_call = None;
+            if is_loaded_meanwhile {
+                edits.discard();
+            } else {
+                assert_eq!(flush(&mut fixture), [(1001, 0, 0.25)]);
+            }
+            assert_eq!(
+                flush(&mut fixture),
+                [],
+                "it has the value, or other settings"
+            );
+        }
     }
 
     #[test]

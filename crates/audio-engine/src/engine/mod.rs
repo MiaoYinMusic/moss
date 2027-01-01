@@ -25,6 +25,7 @@ use crate::engine::playback_plan::{same_clips, same_curve};
 use crate::engine::playhead::Heard;
 use crate::processor::AudioProcessor;
 use crate::renderer::live_input::{Destinations, LiveInput, LiveReader};
+use crate::renderer::mixer::DelayLine;
 use crate::renderer::track::{PeakMeter, Track};
 use crate::renderer::{Garbage, Message, Renderer, count_in_start};
 use crate::voice_chat::{self, VoiceOut};
@@ -82,6 +83,7 @@ struct KnownTrack {
     meter: Arc<PeakMeter>,
     midi_lights: Arc<moss_project_model::MidiLights>,
     is_in_plan: bool,
+    has_detector_history: bool,
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
@@ -580,6 +582,7 @@ impl Engine {
                     meter,
                     midi_lights,
                     is_in_plan: false,
+                    has_detector_history: false,
                     clips: [].into(),
                     midi_fx: None,
                     controls: [].into(),
@@ -678,13 +681,19 @@ impl Engine {
         source: Option<(&AudioInput, moss_project_model::InputChannels)>,
         stopped_only: bool,
     ) {
-        self.know_track(track);
+        let known = self.know_track(track);
+        let history = if source.is_some() && !known.has_detector_history {
+            known.has_detector_history = true;
+            Some(DelayLine::new())
+        } else {
+            None
+        };
         let selection = source.map(|(input, channels)| crate::devices::monitor::Selection {
             channels,
             stopped_only,
             since: input.monitor.written.load(Relaxed),
         });
-        self.send(Message::Monitor(track, selection));
+        self.send(Message::Monitor(track, selection, history));
     }
 
     // ---- recording --------------------------------------------------------

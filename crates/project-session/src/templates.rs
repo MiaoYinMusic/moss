@@ -25,7 +25,7 @@ use moss_project_model::file_name;
 use moss_project_model::project_file::{FileId, id_at, rename_folder};
 
 use crate::session::{check_media_folder, settings_lost};
-use crate::sounds::Task;
+use crate::sounds::{SettingsWait, Task};
 use crate::state::media_hash;
 use crate::{Session, SessionError, SharingStatus};
 
@@ -152,8 +152,18 @@ impl Template {
     }
 
     /// Makes a new project at `path`, which gets its name from there. All of it belongs to
-    /// `me`. After an error, nothing is there. Blocks while somebody saves this template.
+    /// `me`. Once written, the project stays on disk even if opening it fails. Blocks while
+    /// somebody saves this template.
     pub fn begin(&self, path: &Path, me: Person) -> Result<Editor, SessionError> {
+        self.begin_with(path, me, |_| {})
+    }
+
+    fn begin_with(
+        &self,
+        path: &Path,
+        me: Person,
+        after_publish: impl FnOnce(&Path),
+    ) -> Result<Editor, SessionError> {
         let _turn = Turn::wait(self);
         // Otherwise another Moss could exchange it while this reads one file after the other.
         let _closed = self.keep_closed()?;
@@ -161,13 +171,8 @@ impl Template {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let files = self.path.join("files");
         snapshot.write(path, &name, "New from Template", &files, false)?;
-        match Session::prepare_open(path, me) {
-            Ok((editor, _)) => Ok(editor),
-            Err(error) => {
-                fs::remove_dir_all(path).ok();
-                Err(error)
-            }
-        }
+        after_publish(path);
+        Session::prepare_open(path, me).map(|(editor, _)| editor)
     }
 
     fn explain(&self, error: FolderError) -> SessionError {
@@ -301,14 +306,22 @@ impl TemplateCopy {
     }
 
     /// Blocks while it copies. A template of this name stays as it is unless `replace` is set,
-    /// and in any case after an error. An outdated copy leaves the place to the newer one.
-    pub fn write(mut self, replace: bool) -> Result<Template, SessionError> {
+    /// and in any case after an error. Returns `None` if a newer copy was chosen before its turn.
+    pub fn write(self, replace: bool) -> Result<Option<Template>, SessionError> {
+        self.write_if(replace, || true)
+    }
+
+    fn write_if(
+        mut self,
+        replace: bool,
+        publish: impl FnOnce() -> bool,
+    ) -> Result<Option<Template>, SessionError> {
         if self.number.is_none() {
             self.choose();
         }
         let _turn = Turn::wait(&self.template);
         if self.is_outdated() {
-            return Ok(self.template);
+            return Ok(None);
         }
         let Template { name, path } = &self.template;
         let folder = path.parent().unwrap_or(Path::new(""));
@@ -316,30 +329,77 @@ impl TemplateCopy {
             SessionError::Io("Moss could not make the folder for templates", error)
         })?;
         (self.snapshot)
-            .write(path, name, "Save as Template", &self.files, replace)
+            .write_if(
+                path,
+                name,
+                "Save as Template",
+                &self.files,
+                replace,
+                publish,
+            )
             .map_err(|error| self.template.explain(error))?;
-        Ok(self.template)
+        Ok(Some(self.template))
     }
 }
 
 /// A template that is being written while the project goes on.
 pub struct SavingTemplate {
-    task: Task<Template>,
+    task: Task<Option<Template>>,
     /// See [`TemplateCopy::lost_settings`].
     pub lost_settings: String,
+}
+
+#[cfg(debug_assertions)]
+type PublishHook = Box<dyn FnMut(bool) + Send>;
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static ON_PUBLISH: std::cell::RefCell<Option<PublishHook>> = const { std::cell::RefCell::new(None) };
 }
 
 impl SavingTemplate {
     pub fn start(mut copy: TemplateCopy, replace: bool) -> Self {
         copy.choose();
+        #[cfg(debug_assertions)]
+        let mut hook = ON_PUBLISH.with(|hook| hook.borrow_mut().take());
+        let lost_settings = copy.lost_settings.clone();
+        let task = Task::start(move |signals| {
+            copy.write_if(replace, || {
+                #[cfg(debug_assertions)]
+                if let Some(hook) = &mut hook {
+                    hook(false);
+                }
+                if !signals.begin_finishing() {
+                    return false;
+                }
+                #[cfg(debug_assertions)]
+                if let Some(hook) = &mut hook {
+                    hook(true);
+                }
+                true
+            })
+        });
         Self {
-            lost_settings: copy.lost_settings.clone(),
-            task: Task::start(move |_| copy.write(replace)),
+            task,
+            lost_settings,
         }
     }
 
+    /// Lets tests pause the next save's worker before publication (`false`) or just after
+    /// it has begun (`true`).
+    #[cfg(debug_assertions)]
+    #[doc(hidden)]
+    pub fn on_publish(hook: impl FnMut(bool) + Send + 'static) {
+        ON_PUBLISH.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    /// Returns whether cancellation won before the worker began publishing the folder.
+    pub fn cancel(&self) -> bool {
+        self.task.cancel()
+    }
+
     /// The result, once it is there. Do not ask again afterwards.
-    pub fn poll(&self) -> Option<Result<Template, SessionError>> {
+    pub fn poll(&self) -> Option<Result<Option<Template>, SessionError>> {
         self.task.poll()
     }
 }
@@ -355,16 +415,37 @@ impl Session {
         Template::named(self.core.profile.folder(), name)
     }
 
-    /// Takes the project as it is now for a template. Nothing in the project changes, except
-    /// that it gets the last settings of its plug-ins, which can take a moment.
-    ///
-    /// Refuses during a recording, and while Moss still writes one.
-    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+    fn check_copy(&self) -> Result<(), SessionError> {
         self.check_recordings()?;
         if self.recording.is_finishing() {
             return Err(SessionError::say(crate::session::STILL_WRITING));
         }
+        Ok(())
+    }
+
+    /// Asks the plug-ins for settings that the project does not have yet. Go on with the ticks
+    /// while [`awaits_settings`](Self::awaits_settings), and then call
+    /// [`copy_now`](Self::copy_now). There is nothing to wait for without a `SettingsWait`.
+    ///
+    /// Refuses what `copy_now` refuses.
+    pub fn ask_for_settings(&mut self) -> Result<Option<SettingsWait>, SessionError> {
+        self.check_copy()?;
+        Ok(self.request_settings())
+    }
+
+    /// Like [`copy_now`](Self::copy_now), but it stands still until the plug-ins have given
+    /// their last settings, for 10 seconds at most.
+    pub fn copy_for(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_copy()?;
         self.finish_settings(false);
+        self.copy_now(template)
+    }
+
+    /// Takes the project as it is now for a template. Nothing in the project changes.
+    ///
+    /// Refuses during a recording, and while Moss still writes one.
+    pub fn copy_now(&mut self, template: &Template) -> Result<TemplateCopy, SessionError> {
+        self.check_copy()?;
         let lost = self.sounds.unsaved_plugins();
         let lost: Vec<_> = lost
             .map(|(plugin, track)| settings_lost(plugin, track))
@@ -403,5 +484,58 @@ impl Session {
     fn files(&self) -> PathBuf {
         let folder = self.core.editor.folder().map(|folder| folder.files());
         folder.or(self.core.temporary.clone()).unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use moss_project_model::TrackKind;
+
+    use super::*;
+    use crate::support::{TempFolder, effect};
+
+    #[test]
+    fn a_song_stays_when_somebody_else_opens_it_first() {
+        let folder = TempFolder::new("begin-from-template");
+        let [anna, ben] = ["Anna", "Ben"].map(|name| Person {
+            id: PersonId::generate(),
+            name: name.to_owned(),
+            colour: None,
+        });
+        let mut source = Editor::in_memory(anna.clone());
+        let track = source.add_track(TrackKind::Audio, "Voice", None).unwrap();
+        let settings: &[u8] = b"Gain settings";
+        let files = folder.path().join("files");
+        let store = Store::open(&files).unwrap();
+        let state = FileHash(store.put_bytes(settings, "bin").unwrap().0);
+        source
+            .add_slot(track, effect().into(), None, Some(state))
+            .unwrap();
+        let rock = Template::named(folder.path(), "Rock").unwrap();
+        fs::create_dir(Template::folder(folder.path())).unwrap();
+        source
+            .snapshot()
+            .unwrap()
+            .write(&rock.path, &rock.name, "Save as Template", &files, false)
+            .unwrap();
+        let song = folder.path().join("New.moss");
+        let copied = song.join("files").join(format!("{state}.bin"));
+        let mut owner = None;
+        let begun = rock.begin_with(&song, anna, |path| {
+            assert_eq!(fs::read(&copied).unwrap().as_slice(), settings);
+            let (mut open, _) = Session::prepare_open(path, ben.clone()).unwrap();
+            open.rename_track(track, "Lead").unwrap();
+            open.save().unwrap();
+            owner = Some(open);
+        });
+
+        assert!(
+            matches!(begun, Err(SessionError::Folder(FolderError::InUse(path))) if path == song)
+        );
+        assert!(song.is_dir());
+        assert_eq!(fs::read(copied).unwrap().as_slice(), settings);
+        drop(owner.unwrap());
+        let (reopened, _) = Session::prepare_open(&song, ben).unwrap();
+        assert_eq!(reopened.project().track(track).unwrap().name, "Lead");
     }
 }

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use moss_audio_engine::{Engine, MAX_SLOTS};
 use moss_plugin_host::{AudioConfig, Health, Timing};
-use moss_project_model::{Automated, EditError, FileHash, Project, SlotId, TrackId};
+use moss_project_model::{Automated, EditError, FileHash, PluginFormat, Project, SlotId, TrackId};
 
 use super::built_in_effects::{SlotIndices, table_curves, unknown_in};
 use super::live_instance::{Event, Leaving, Live, Phase};
@@ -148,10 +148,11 @@ impl Slots {
                 0
             };
             let rebuild = live.build != build;
-            let is_other = matches!(
-                live.device.plugin_key(),
-                Some(moss_project_model::PluginKey::Vst3(_))
-            ) && (connected != live.side_chain || outputs != live.outputs);
+            let is_other = match live.device.plugin().map(|plugin| &plugin.format) {
+                Some(PluginFormat::Vst3) => connected != live.side_chain || outputs != live.outputs,
+                Some(PluginFormat::Clap) => outputs != live.outputs,
+                _ => false,
+            };
             if !is_other {
                 live.saving_route = None;
             }
@@ -290,7 +291,7 @@ impl Slots {
                 live.bypassed = slot.bypassed;
                 live.is_in_files =
                     in_files.contains(&slot.id) || needs_file && slot.device.is_instrument();
-                live.settings = slot.state;
+                live.request_settings(slot.state, core.editor.slot_state_revision(slot.id), now);
                 live.first_is_due |= plugin.is_some()
                     && slot.state.is_none()
                     && !self.unset_at_open.contains(&slot.id)
@@ -637,6 +638,24 @@ impl Slots {
 
     // ---- settings -------------------------------------------------------------
 
+    pub fn look_in_open_editors(&mut self, core: &Core) {
+        for live in &mut self.live {
+            if live.request_is_current(&core.editor) {
+                live.look_in_open_editor();
+            }
+        }
+    }
+
+    /// Closing can save settings before a normal tick has followed the latest edits.
+    pub fn discard_superseded_saves(&mut self, core: &Core) {
+        let now = Instant::now();
+        for live in &mut self.live {
+            if live.is_mine && !live.request_is_current(&core.editor) {
+                live.discard_save(now);
+            }
+        }
+    }
+
     /// Puts changed settings into the project without waiting for a rest. See
     /// [`is_saved`](Self::is_saved).
     pub fn hurry(&mut self) {
@@ -684,6 +703,12 @@ impl Slots {
                 .for_each(|(all, more)| *all += more);
         }
         left
+    }
+
+    /// Whether the disk is what [`is_saved`](Self::is_saved) waits for.
+    pub fn is_writing(&self) -> bool {
+        let mut keepers = self.live.iter().filter_map(Live::keeper);
+        keepers.any(PluginStateSaver::is_writing)
     }
 
     /// Whether every plugin plays with the settings of the project, or never will.
@@ -821,12 +846,15 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             return live.stop(Phase::Failed(why));
         }
         Event::First(settings) => {
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             match core.editor.set_first_state(live.slot, settings) {
                 Ok(()) => {
                     // It may have been removed meanwhile.
                     let slot = core.editor.project().slot(live.slot);
                     if slot.is_some_and(|slot| slot.state == Some(settings)) {
-                        live.saved(settings);
+                        live.saved(settings, &core.editor);
                         core.profile.plugin_saved(&core.editor, live.slot);
                     }
                 }
@@ -834,6 +862,10 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             }
         }
         Event::Changed(settings, by) => {
+            // Undo or a collaborator can change the slot before the next normal tick.
+            if !live.request_is_current(&core.editor) {
+                return None;
+            }
             let save = |e: &mut moss_project_model::Editor| e.set_slot_state(live.slot, settings);
             let result = if by.is_some() {
                 crate::session::job_edit(&mut core.editor, by.as_ref(), "Change Plug-in", save)
@@ -842,7 +874,7 @@ fn carry_out(event: Event, live: &mut Live, core: &mut Core) -> Option<Leaving> 
             };
             match result {
                 Ok(()) => {
-                    live.saved(settings);
+                    live.saved(settings, &core.editor);
                     core.profile.plugin_saved(&core.editor, live.slot);
                 }
                 Err(error @ EditError::Disk(_)) => {

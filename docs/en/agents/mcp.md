@@ -137,6 +137,8 @@ Clients often time out after about a minute (60 seconds by default in Codex). Bo
 
 Jobs continue after an ordinary connection loss. An authorized agent with the same name working for the same person can check or cancel them. Disconnecting a client in Settings cancels jobs for that name. Closing the project or turning off agent access cancels all agent jobs. Queued jobs return `queued:true`. A failed job gives a tool error. For an unknown number, Moss lists only your own active job numbers.
 
+Cancelling a template save while it copies leaves the old template in place. Once Moss starts putting the new folder in place, the job reports the result of the save.
+
 ## Permission limits
 
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
