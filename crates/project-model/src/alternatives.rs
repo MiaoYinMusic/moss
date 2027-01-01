@@ -738,7 +738,7 @@ impl Editor {
             ));
         }
         let id = begin.id;
-        self.store_in_main(&begin)?;
+        self.store_in_main(&begin, true)?;
         // From here on, everybody gets it.
         self.go_on_in(id);
         self.add(begin, &mut Vec::new());
@@ -910,7 +910,7 @@ impl Editor {
     fn edit_list(&mut self, label: &str, edit: ListEdit) -> Result<(), EditError> {
         self.between_gestures()?;
         let change = self.new_list_edit(label, edit)?;
-        self.store_in_main(&change)?;
+        self.store_in_main(&change, false)?;
         self.add(change, &mut Vec::new());
         Ok(())
     }

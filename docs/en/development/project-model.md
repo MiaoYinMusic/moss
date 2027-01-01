@@ -391,7 +391,7 @@ Some rare faults remain, as in 0.2.8. If A splits a region, deletes the second p
 
 - Ordinary undo applies only to your own operations and handles each group as a whole. Moss refuses if someone later changes, moves or deletes an affected value or any region the step split or created. It also refuses if a surviving region needs a track, source, take or comp the step created, or if a region would return to a track that has been deleted since. Moss explains who changed what.
 
-  Redo uses the same checks. Redoing a join restores only the notes copied at the time, so new notes from someone else after undo block redo. Press ⌘Z again to leave a blocked step alone and undo your preceding step. A partial reversal could lose audio. If A splits a region and B trims the first half, a partial undo by A could remove the second half from the song.
+  Redo uses the same checks. Redoing a join restores only the notes copied at the time, so new notes from someone else after undo block redo. If you press ⌘Z again and the same step is still blocked in this alternative, Moss leaves it in place and tries to undo your preceding step. Moss remembers the skip when you reopen the project or return to the alternative. A partial reversal could lose audio. If A splits a region and B trims the first half, a partial undo by A could remove the second half from the song.
 - Undoing a deletion puts the object where it would be today if it had stayed in the song. It follows its section to the same relative position. A step that has been undone since, or an undo that has been redone, does not move it, unless somebody has moved sections in between. If the section is gone, it returns to the original time and the window explains why. Key and time signatures stay at their original times, also with an explanation.
 - If both people delete the same region, note, plug-in or send, both must undo to bring it back. Undoing creation counts as deletion. An undo or redo that Moss takes back counts as if it never happened.
 - Someone else may use an object just as its creator undoes creation, for example by sending to a bus, turning a knob or adding a sample zone. Moss tells that person. Redo restores both people’s work.
@@ -503,6 +503,8 @@ After a power cut, the server must not have more of what was made here than the 
 Versions up to 0.2.13 write an edit and the record 3 or 6 behind it one after the other. If one of them stops in between, nobody is told of some of what has come, and after a recording Moss can leave out what it would have done for it, such as bringing back the region that somebody else has deleted meanwhile.
 
 Versions up to 0.2.13 skip record 8 and read the others as before. A later version must never give it another meaning, and it must not hold back anything that is not written in the same moment.
+
+**A step skipped by Undo** is record 9 with a 32-byte payload. It holds the alternative ID and then the step’s change ID, both as in record 5. It removes that step from keyboard Undo when read in log order. A later Redo can put it back. When a new alternative starts here and the log has skips, record 9 with a 16-byte payload names the new alternative. It goes in the same group as the change that starts it, so it inherits the parent’s skips up to that point. Save As keeps these records in order with the edits. They stay in the local log. Versions 0.2.10 through 0.2.14 skip them and read the rest.
 
 ### Opening, copying and sharing
 

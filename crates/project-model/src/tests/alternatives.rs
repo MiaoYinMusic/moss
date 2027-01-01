@@ -8,7 +8,7 @@ use super::project_folder::{Scratch, without_records};
 use super::*;
 use crate::alternatives::with_largest;
 use crate::change::MixEdit;
-use crate::project_folder::{ProjectFolder, read_log};
+use crate::project_folder::{ProjectFolder, REFUSED, read_log};
 use crate::{
     Agent, AllSongs, Alternative, ChangeId, ChangeKind, ClipTarget, ControlKind, Document,
     EditError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
@@ -102,6 +102,87 @@ fn undo_and_redo_are_about_the_open_alternative() {
     e.open_alternative(ChangeId::MAIN).unwrap();
     assert_eq!(e.redo(UndoScope::Edits).unwrap(), "Rename Region");
     check(&e);
+}
+
+#[test]
+fn an_alternative_inherits_only_the_skips_before_its_beginning() {
+    let scratch = Scratch::new("alternative-skip-undo");
+    let mut e = create(&scratch.project(), 0);
+    let scope = UndoScope::Edits;
+    let track = plain_track(&mut e);
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+    let slow = e.new_alternative("Slow").unwrap();
+
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.skip_undo(scope).unwrap();
+    let fast = e.new_alternative("Fast").unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+
+    e.open_alternative(slow).unwrap();
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+    e.open_alternative(fast).unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+
+    e.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    let before_skip = e.read_alternative(fast).unwrap();
+    e.skip_undo(scope).unwrap();
+    e.go_to(before_skip).unwrap();
+    assert_eq!(e.next_undo(scope), None);
+    let (e, repaired) = reopen(e, 1);
+    assert_eq!(repaired, None);
+    assert_eq!((e.alternative(), e.next_undo(scope)), (fast, None));
+}
+
+#[test]
+fn a_fork_received_late_does_not_inherit_a_local_skip() {
+    let scratch = Scratch::new("received-alternative-skip-undo");
+    let mut band = band(&scratch, 2);
+    let scope = UndoScope::Edits;
+    let anna = &mut band.editors[0];
+    let track = plain_track(anna);
+    let added = anna.next_undo(scope).unwrap();
+    anna.rename_track(track, "Lead").unwrap();
+    let renamed = anna.next_undo(scope).unwrap();
+    band.sync_all();
+
+    let slow = band.editors[1].new_alternative("Slow").unwrap();
+    band.editors[0].skip_undo(scope).unwrap();
+    band.sync_all_in_main();
+
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.next_undo(scope), Some(added));
+    anna.open_alternative(slow).unwrap();
+    assert_eq!(anna.next_undo(scope), Some(renamed));
+    let fast = anna.new_alternative("Fast").unwrap();
+    let (anna, repaired) = reopen(band.editors.remove(0), 1);
+    assert_eq!(repaired, None);
+    assert_eq!(anna.alternative(), fast);
+    assert_eq!(anna.next_undo(scope), Some(renamed));
+}
+
+#[test]
+fn a_fork_whose_undo_record_is_refused_is_not_made() {
+    let scratch = Scratch::new("refused-alternative-skip-undo");
+    let mut e = create(&scratch.project(), 0);
+    let scope = UndoScope::Edits;
+    plain_track(&mut e);
+    e.skip_undo(scope).unwrap();
+    let outgoing = e.outgoing().len();
+
+    REFUSED.set(Some(9));
+    let result = e.new_alternative("Slow");
+    REFUSED.set(None);
+    assert!(matches!(result, Err(EditError::Disk(_))));
+    assert_eq!(e.outgoing().len(), outgoing);
+    assert_eq!(e.alternative(), ChangeId::MAIN);
+    let (e, repaired) = reopen(e, 1);
+    assert_eq!(repaired, None);
+    assert_eq!(e.alternatives().len(), 1);
+    assert_eq!(e.next_undo(scope), None);
 }
 
 #[test]

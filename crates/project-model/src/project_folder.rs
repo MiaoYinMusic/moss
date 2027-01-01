@@ -380,6 +380,26 @@ pub(crate) enum Logged {
     /// This alternative was open from here on. Versions up to 0.2.11 skip this, too, and work
     /// on in Main.
     Open(ChangeId),
+    Undo(UndoRecord),
+}
+
+/// Local Undo records. Older versions skip them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum UndoRecord {
+    Skip(ChangeId, ChangeId),
+    /// A fork made here keeps the Undo state of its parent at that point.
+    Fork(ChangeId),
+}
+
+impl UndoRecord {
+    fn bytes(self) -> io::Result<Vec<u8>> {
+        match self {
+            Self::Skip(alternative, step) => {
+                record(9, &[alternative.to_bytes(), step.to_bytes()].concat())
+            }
+            Self::Fork(alternative) => record(9, &alternative.to_bytes()),
+        }
+    }
 }
 
 /// A project as it is in its folder, which nobody has to open.
@@ -727,7 +747,7 @@ impl ProjectFolder {
         source: Option<(&Path, &Local)>,
         path: &Path,
         person: PersonId,
-        changes: impl Iterator<Item = &'a Change>,
+        (changes, undo_log): (impl Iterator<Item = &'a Change>, &[(usize, UndoRecord)]),
         open: ChangeId,
         has_extra: bool,
         prepare: impl FnOnce(&mut Self) -> Result<T, E>,
@@ -743,7 +763,7 @@ impl ProjectFolder {
                 copy.update_local(|local| local.set_settings(original.settings()))
                     .map_err(error)?;
             }
-            let mut copy = copy.with_changes(changes, open)?;
+            let mut copy = copy.with_changes(changes, open, undo_log)?;
             if source.is_some() || (has_extra && open != ChangeId::MAIN) {
                 copy.flush().map_err(error)?;
             }
@@ -785,11 +805,22 @@ impl ProjectFolder {
         mut self,
         mut changes: impl Iterator<Item = &'a Change>,
         open: ChangeId,
+        undo_log: &[(usize, UndoRecord)],
     ) -> Result<Self, FolderError> {
-        let mut written = changes.try_for_each(|change| self.append(change, false));
-        if open != ChangeId::MAIN {
-            written = written.and_then(|()| self.append_open(open));
-        }
+        let mut at = 0;
+        let written = undo_log
+            .iter()
+            .try_for_each(|&(after, undo)| {
+                let mut before = changes.by_ref().take(after - at);
+                before.try_for_each(|change| self.append(change, false))?;
+                at = after;
+                self.append_undo(undo)
+            })
+            .and_then(|()| changes.try_for_each(|change| self.append(change, false)))
+            .and_then(|()| match open {
+                ChangeId::MAIN => Ok(()),
+                _ => self.append_open(open),
+            });
         match written {
             Ok(()) => Ok(self),
             Err(error) => Err(FolderError::Io(self.path.clone(), error)),
@@ -988,6 +1019,17 @@ impl ProjectFolder {
 
     pub(crate) fn append_open(&mut self, alternative: ChangeId) -> io::Result<()> {
         self.append_record(5, &alternative.to_bytes())
+    }
+
+    pub(crate) fn append_undo(&mut self, undo: UndoRecord) -> io::Result<()> {
+        self.append_records(vec![undo.bytes()?])
+    }
+
+    /// The fork and its local Undo state have to survive a crash together.
+    pub(crate) fn append_undo_fork(&mut self, begin: &Change) -> io::Result<()> {
+        self.append_session(begin)?;
+        let fork = UndoRecord::Fork(begin.id).bytes()?;
+        self.append_records(vec![fork, record(0, &begin.to_bytes())?])
     }
 
     /// Grows with everything that is written, or still has to be.
@@ -1327,6 +1369,17 @@ pub(crate) fn read_log(bytes: &[u8]) -> Result<ReadLog, FolderError> {
                     records.push(Logged::Going(*alternative, going));
                 }
             }
+            [9, ids @ ..] => match ids.as_chunks::<16>() {
+                ([alternative, step], []) => records.push(Logged::Undo(UndoRecord::Skip(
+                    ChangeId::from_bytes(*alternative),
+                    ChangeId::from_bytes(*step),
+                ))),
+                ([alternative], []) => {
+                    let alternative = ChangeId::from_bytes(*alternative);
+                    records.push(Logged::Undo(UndoRecord::Fork(alternative)));
+                }
+                _ => {}
+            },
             // A kind of record that a newer version has added. It stays.
             _ => {}
         }

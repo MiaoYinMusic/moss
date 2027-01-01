@@ -942,10 +942,9 @@ impl Workspace {
                 |result: &Result<_, _>| matches!(result, Err(EditError::UndoBlocked { .. }));
             let mut result = session.undo(SCOPE);
             if is_blocked(&result) && refused.is_some() && refused == next(session) {
-                session.edit(|e| {
-                    e.skip_undo(SCOPE);
-                    Ok(())
-                })?;
+                session
+                    .edit(|e| e.skip_undo(SCOPE))
+                    .inspect_err(|_| blocked = refused)?;
                 result = session.undo(SCOPE);
             }
             if is_blocked(&result) {

@@ -127,6 +127,58 @@ fn a_project_is_there_again_with_its_undo_history() {
 }
 
 #[test]
+fn save_as_keeps_a_skip_and_a_later_redo_in_order() {
+    let scratch = Scratch::new("save-as-undo-skip");
+    let scope = UndoScope::Edits;
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+    e.skip_undo(scope).unwrap();
+
+    let path = scratch.project();
+    e.save_as(&path).unwrap();
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(e.next_undo(scope), Some(added));
+    e.undo_changes(&[renamed]).unwrap();
+    assert_eq!(e.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.rename_track(track, "Solo").unwrap();
+    e.skip_undo(scope).unwrap();
+
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    drop(e);
+    assert_eq!(open(&copy).next_undo(scope), Some(renamed));
+}
+
+#[test]
+fn a_skip_makes_a_pending_save_as_stale() {
+    let scratch = Scratch::new("save-as-stale-undo");
+    let original = scratch.project();
+    let mut e = Editor::create(&original, person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+
+    let path = scratch.0.join("Copy.moss");
+    let pending = e.prepare_copy(&path).unwrap();
+    e.skip_undo(scope).unwrap();
+    let mut copy = pending.write(false, |_| Ok::<_, FolderError>(())).unwrap();
+
+    assert!(e.keep_copy(&mut copy).is_err());
+    assert_eq!(e.folder().unwrap().path(), original);
+    assert_eq!(e.next_undo(scope), Some(added));
+    drop(copy);
+    e.save_as(&path).unwrap();
+    drop(e);
+    assert_eq!(open(&path).next_undo(scope), Some(added));
+}
+
+#[test]
 fn the_inputs_of_tracks_stay_on_this_computer() {
     let scratch = Scratch::new("inputs");
     let path = scratch.project();
