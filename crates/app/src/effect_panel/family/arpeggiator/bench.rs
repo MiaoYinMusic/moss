@@ -70,6 +70,7 @@ impl Bench {
     }
 
     /// The song stands at once where it is.
+    #[cfg(test)]
     pub fn stop(&mut self) {
         let score = self.score();
         self.player.reset();

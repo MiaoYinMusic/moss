@@ -408,9 +408,11 @@ impl Alive for Arpeggio {
             ((12., y - 8., 42., 16.), label(name))
         }));
         if self.pass.bars.is_empty() && !self.pass.lines.is_empty() {
-            let word = look::word(t!("No Notes")).text_center();
+            // On a ground of its own, because a line of the grid goes through the middle.
+            let word = look::word(t!("No Notes")).px(px(6.)).bg(rgb(tags::GROUND));
+            let word = word.debug_selector(|| "no-notes".into());
             let at = (LEFT, (TOP + BASE) * 0.5 - 8., RIGHT - LEFT, 16.);
-            words.push((at, word.debug_selector(|| "no-notes".into())));
+            words.push((at, div().flex().justify_center().child(word)));
         }
         let width = shown.scale(COLUMN);
         words.extend(self.touch.map(|touch| {
