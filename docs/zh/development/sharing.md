@@ -128,7 +128,7 @@
 
 ```text
 AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say ═══► 服务器的 Hub ═══► VoiceConnection::hear
-  （录音用的同一个输入）                                                                          │
+  （通常与录音共用输入）                                                                          │
   输出回调的最后一步 ◄─ VoiceOut ◄─ 混合 ◄─ RemoteVoice（每条连接一个抖动缓冲和解码器）◄──────────┘
 ```
 

@@ -128,7 +128,7 @@ Whoever changes the tempo or the cycle without a connection plays on where they 
 
 ```text
 AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say ═══► Server Hub ═══► VoiceConnection::hear
-  (same input as recording)                                                                       │
+  (usually shared with recording)                                                                │
   End of output callback ◄─ VoiceOut ◄─ Mix ◄─ RemoteVoice (jitter buffer and decoder per link) ◄─┘
 ```
 

@@ -1812,6 +1812,9 @@ impl Session {
                 if closed.is_some() {
                     self.recording.reopen_closed(&mut self.core);
                 }
+                if has_new_size {
+                    self.recording.reopen_call_input(&self.core);
+                }
                 return Err(error.into());
             }
         }
@@ -1826,6 +1829,9 @@ impl Session {
             if closed.is_some() {
                 self.recording.reopen_closed(&mut self.core);
             }
+        }
+        if has_new_size {
+            self.recording.reopen_call_input(&self.core);
         }
         self.set_keyboard_transpose(self.core.preferences.keyboard_transpose);
         self.core.update_metronome();

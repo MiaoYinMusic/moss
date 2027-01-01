@@ -119,7 +119,7 @@ Calls need a project shared through a server. A project shared with **This Mac o
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 
-Choose Call Input in Settings → Audio. Calls and recording share an input device but can use different channels. When listening through Bluetooth headphones, choose a separate microphone to avoid a drop in sound quality and volume.
+Choose Call Input in Settings → Audio. Calls and recording usually share an input device and can use different channels. If the device selected through System Setting goes away, the call microphone button can open the current system input while no audio track is armed, monitored or recording. That input is only for the call. An input test can keep waiting for the original device. When listening through Bluetooth headphones, choose a separate microphone to avoid a drop in sound quality and volume.
 
 **Only you can turn on your microphone.** It starts off whenever you open a project. Moss forgets its previous state. If the computer sleeps, the connection drops for more than 10 seconds or you unplug the microphone, Moss turns it off and explains why.
 
