@@ -257,16 +257,17 @@ pub(in crate::effect_panel) fn mix(frame: i64) -> [f32; 2] {
     ];
     let (since, level) = last(&HITS, beat_of(frame));
     let time = frame as f64 / RATE;
-    let drum = 51. * since + 2. * (1. - (-since * 48.).exp());
-    // The sides are a quarter of a wave apart, so one of them is always near its peak.
+    let drum = 190. * since + 2. * (1. - (-since * 48.).exp());
+    // The sides are a quarter of a wave apart, and no wave is longer than a slice, so the line of
+    // the peaks has no ripple.
     let tone = |turns: f64, gain: f64| {
         let (sin, cos) = (std::f64::consts::TAU * turns).sin_cos();
         [sin * gain, cos * gain]
     };
     let parts = [
         tone(drum, fall(since, level - 1.5, 61.)),
-        tone(110. * time, 0.06),
-        tone(164.81 * time, 0.03),
+        tone(440. * time, 0.06),
+        tone(660. * time, 0.03),
     ];
     let room = fall(since, level - 26., 44.);
     std::array::from_fn(|side| {
