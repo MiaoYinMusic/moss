@@ -406,7 +406,7 @@ impl Panel {
             .map(|line| match is_chosen {
                 true => line
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(look::HELD_TEXT))
+                    .text_color(look::signal(!self.data.bypassed, look::HELD_TEXT))
                     .bg(look::power(!self.data.bypassed).1),
                 false => line.hover(|s| s.bg(rgba(0xffffff0b))),
             })

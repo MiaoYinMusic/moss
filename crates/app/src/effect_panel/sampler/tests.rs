@@ -956,24 +956,23 @@ fn no_button_is_green_while_the_sampler_is_off(cx: &mut TestAppContext) {
         },
         ..Look::default()
     }));
-    let of_samples = Look {
+    looks.push(Look {
+        open: example::open(5),
+        data: Some(example::slices),
+        then: Some(|panel, _| panel.selection.learn = Some(ZoneId::from_raw(5))),
+        ..Look::default()
+    });
+    looks.push(Look {
         open: second(None),
         data: Some(samples),
-        ..Look::default()
-    };
-    let runs: [fn(&mut Panel, &mut Context<Panel>); 2] = [
-        |panel, _| panel.selection.learn = Some(ZoneId::from_raw(2)),
-        |panel, _| {
+        then: Some(|panel, _| {
             panel.running = Some(Running {
                 event: PanelEvent::FindLoop(ZoneId::from_raw(2)),
                 percent: 40,
             })
-        },
-    ];
-    looks.extend(runs.map(|then| Look {
-        then: Some(then),
-        ..of_samples
-    }));
+        }),
+        ..Look::default()
+    });
     homes::no_button_is_green_while_off(FACE, &SAMPLER, &looks, cx);
 }
 
