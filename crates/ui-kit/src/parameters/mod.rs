@@ -320,7 +320,12 @@ impl Parameters {
 
     fn reset(&mut self, ids: Vec<u16>, cx: &mut Context<Self>) {
         for &id in &ids {
-            self.put(id, self.rounded(id, self.parameter(id).default));
+            let own = self.note(id).and_then(|note| note.usual);
+            let p = self.parameter(id);
+            self.put(
+                id,
+                self.rounded(id, own.map_or(p.default, |own| p.clamp(own))),
+            );
         }
         cx.emit(Edit::Reset(ids));
         cx.notify();
@@ -348,15 +353,31 @@ impl Parameters {
     }
 
     fn moved(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.follow(Some(e), cx);
+    }
+
+    /// The picture below the hand has moved and the hand has not, as when what it pulls goes on
+    /// at the edge. The grip asks again what it stands for.
+    pub fn ask_grip(&mut self, cx: &mut Context<Self>) {
+        self.follow(None, cx);
+    }
+
+    fn follow(&mut self, e: Option<&MouseMoveEvent>, cx: &mut Context<Self>) {
         let Some(mut d) = self.drag.take() else {
             return;
         };
+        let again = MouseMoveEvent {
+            position: d.last,
+            ..MouseMoveEvent::default()
+        };
+        let is_again = e.is_none();
+        let e = e.unwrap_or(&again);
         let scale = if e.modifiers.shift { 0.1 } else { 1. };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
         d.distance += delta;
         let near_start = d.ring_start.is_some_and(|start| near(start, e.position));
-        if delta != Pos::default() && !near_start {
+        if (is_again || delta != Pos::default()) && !near_start {
             let mut turns = (d.movement)(self, delta, d.distance, &d.turns);
             for (id, value) in &mut turns {
                 *value = self.rounded(*id, *value);
@@ -719,6 +740,13 @@ impl Parameters {
         if p.items().is_some() {
             let next = item_beside(p, value, f64::from(dy / px(1.)).signum());
             self.turn_once(id, next, cx);
+        } else if let Some(own) = self.note(id).and_then(|note| note.step) {
+            let step = if e.modifiers.shift {
+                own.fine
+            } else {
+                own.plain
+            };
+            self.turn_once(id, p.clamp(value + f64::from(dy / px(1.)) * step), cx);
         } else {
             let travel = px(if e.modifiers.shift { 6000. } else { 600. });
             let unit = self
@@ -830,7 +858,7 @@ mod keys;
 pub use keys::Press;
 
 mod notes;
-pub use notes::Note;
+pub use notes::{Note, OwnStep};
 
 mod text;
 pub use text::{ms, read_ms, value_of};

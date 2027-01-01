@@ -39,6 +39,9 @@ pub(super) fn item_of(p: &Parameter, item: &'static str) -> &'static str {
         () if is_voicing && item == "Open" => crate::t!("Open" as voicing),
         // Where a loop goes, and not the button that brings the song forward.
         () if p.name == "Loop" && item == "Forward" => crate::t!("Forward" as direction),
+        // Those of a piano, and no colors.
+        () if p.name == "Keys" && item == "White" => crate::t!("White" as piano),
+        () if p.name == "Keys" && item == "Black" => crate::t!("Black" as piano),
         // The notes one after the other, or a line that does not bend.
         () if p.name == "Variation" && item == "Straight" => crate::t!("Straight" as arpeggiator),
         () => words::text("", item),
