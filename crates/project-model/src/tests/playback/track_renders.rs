@@ -755,10 +755,11 @@ fn a_later_effect_waits_if_a_compatible_print_used_the_replaced_notes_file() {
     publish(ben, &old, 100);
     band.sync_all();
     assert_eq!(
-        jobs(&band.editors[2]).len(),
+        print(&mut band.editors[2], 101),
         1,
         "the old print can still go in"
     );
+    band.sync_all();
 
     version.file = hash(2);
     band.editors[0].publish_version(version).unwrap();
@@ -770,6 +771,39 @@ fn a_later_effect_waits_if_a_compatible_print_used_the_replaced_notes_file() {
     let job = jobs(carla).remove(0);
     let input = carla.project().print(job.input.unwrap()).unwrap();
     assert_eq!(input.file, hash(102));
+}
+
+/// Ben may be away for days, or have an older Moss that does not make his print again.
+#[test]
+fn a_new_setting_is_heard_although_an_earlier_effect_has_not_had_the_new_notes() {
+    let (mut band, track, _, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[2], 101), 1);
+    band.sync_all();
+    version.file = hash(2);
+    band.editors[0].publish_version(version).unwrap();
+    band.sync_all();
+
+    let carla = &mut band.editors[2];
+    let tape = carla.project().slots(track).last().unwrap().id;
+    carla.set_slot_state(tape, hash(50)).unwrap();
+    let job = jobs(carla).remove(0);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(100));
+    publish(carla, &job, 102);
+    assert_eq!(exact(carla, track), [102]);
+    assert!(jobs(carla).is_empty(), "the rest waits for Ben");
+    band.sync_all();
+
+    assert_eq!(print(&mut band.editors[1], 103), 1);
+    band.sync_all();
+    let carla = &mut band.editors[2];
+    assert_eq!(print(carla, 104), 1);
+    assert_eq!(exact(carla, track), [104]);
+    assert!(jobs(carla).is_empty());
 }
 
 #[test]

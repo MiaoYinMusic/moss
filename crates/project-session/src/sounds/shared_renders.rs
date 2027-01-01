@@ -641,8 +641,14 @@ impl Renders {
         let current = self.current.iter().map(|render| &render.work);
         let open = self.queue.iter().chain(current);
         let open: BTreeSet<_> = open.flat_map(|work| &work.tracks).collect();
-        let is_done = |track: &TrackId| !open.contains(track);
-        let done: Vec<_> = self.asked.keys().copied().filter(is_done).collect();
+        // What steers it may still be in the making. Then it has its turn afterwards.
+        let is_done = |(track, asked): &(&TrackId, &Asked)| {
+            !open.contains(track)
+                && asked
+                    .waiting_for
+                    .is_none_or(|source| !open.contains(&source))
+        };
+        let done: Vec<_> = self.asked.iter().filter(is_done).map(|it| *it.0).collect();
         for track in done {
             let asked = self.asked.remove(&track).unwrap_or_default();
             let project = core.editor.project();

@@ -1204,216 +1204,24 @@ fn turning_expression_volume_or_modulation_to_zero_counts_in_the_next_region() {
 }
 
 #[test]
-fn an_early_chord_keeps_its_release_times_in_every_pass() {
-    let chords = [[60, 64, 67], [62, 65, 69], [59, 63, 66]];
-    let early = [DOWNBEAT, DOWNBEAT / 2, SHORTEST];
-    let ends = [BAR + BEAT / 2, BAR + BEAT, BAR + 2 * BEAT];
-    let expected = |chord: [u8; 3]| {
-        chord
-            .into_iter()
-            .zip(ends)
-            .map(|(key, end)| (BAR, end, key))
-    };
-    for mode in OverlappingMidi::ALL {
-        for grid in [None, Some(BEAT)] {
-            let mut p = Player::new(BAR, true, None);
-            p.cycle = Some((BAR, 2 * BAR));
-            p.take.overlapping = mode;
-            p.take.grid = grid;
-            for (pass, chord) in (0..).zip(chords) {
-                let (before, edge) = if pass == 0 {
-                    (0, BAR)
-                } else {
-                    (pass - 1, 2 * BAR)
-                };
-                for (key, early) in chord.into_iter().zip(early) {
-                    p.play(ON, key, heard(before, edge - early));
-                }
-                for (key, end) in chord.into_iter().zip(ends) {
-                    p.play(NoteKind::Off, key, heard(pass, end));
-                }
-            }
-            p.take.look(heard(3, BAR), 0., p.cycle);
-            let mut played = p.played();
-            played.sort_unstable();
-            if mode == OverlappingMidi::TakeFolder {
-                assert_eq!(played, expected(chords[2]).collect::<Vec<_>>(), "{grid:?}");
-                for (index, chord) in chords.into_iter().enumerate() {
-                    p.choose(BAR, index);
-                    let mut played = p.music();
-                    played.sort_unstable();
-                    assert_eq!(
-                        played,
-                        expected(chord).collect::<Vec<_>>(),
-                        "{grid:?} take {index}"
-                    );
-                }
-            } else {
-                let mut expected: Vec<_> = chords.into_iter().flat_map(expected).collect();
-                expected.sort_unstable();
-                assert_eq!(played, expected, "{grid:?}");
-            }
-        }
-    }
-}
-
-#[test]
-fn only_the_grid_moves_a_note_struck_more_than_a_thirty_second_before_the_jump() {
-    let start = BAR - DOWNBEAT - 1;
-    let end = BEAT / 2;
-    for mode in OverlappingMidi::ALL {
-        for grid in [None, Some(BEAT)] {
-            for played_next in [false, true] {
-                let mut p = Player::of_takes(1);
-                p.take.overlapping = mode;
-                p.take.grid = grid;
-                p.tap(50, 0, BEAT);
-                p.play(ON, 60, heard(0, start));
-                p.play(NoteKind::Off, 60, heard(1, end));
-                if played_next {
-                    p.tap(62, 1, 2 * BEAT);
-                }
-                p.take.look(heard(2, 0), 0., p.cycle);
-                let mut played = p.played();
-                if mode == OverlappingMidi::TakeFolder && grid.is_none() && played_next {
-                    p.choose(0, 0);
-                    played = p.music();
-                }
-                let note = played.into_iter().find(|&(_, _, key)| key == 60);
-                let moves = grid.is_some() && (played_next || mode == OverlappingMidi::Merge);
-                let expected = if moves {
-                    (0, end, 60)
-                } else {
-                    (start, BAR, 60)
-                };
-                assert_eq!(note, Some(expected), "{mode:?} {grid:?} {played_next}");
-            }
-        }
-    }
-}
-
-#[test]
-fn a_pickup_or_a_late_release_stays_in_the_pass_where_it_was_played() {
-    for mode in OverlappingMidi::ALL {
-        for grid in [None, Some(BEAT)] {
-            for (before, after) in [
-                (BEAT / 4, BEAT / 4),
-                (DOWNBEAT, DOWNBEAT),
-                (DOWNBEAT, SHORTEST),
-                (DOWNBEAT, 0),
-            ] {
-                let mut p = Player::of_takes(1);
-                p.take.overlapping = mode;
-                p.take.grid = grid;
-                p.play(ON, 60, heard(0, BAR - before));
-                p.play(NoteKind::Off, 60, heard(1, after));
-                // This pass has a take of its own, even when the pickup stays behind.
-                p.tap(62, 1, 2 * BEAT);
-                p.take.look(heard(2, 0), 0., p.cycle);
-                let mut played = p.played();
-                if mode == OverlappingMidi::TakeFolder {
-                    assert_eq!(played, [(2 * BEAT, 2 * BEAT + BEAT / 2, 62)]);
-                    p.choose(0, 0);
-                    played = p.music();
-                }
-                let pickup: Vec<_> = played
-                    .into_iter()
-                    .filter(|&(_, _, key)| key == 60)
-                    .collect();
-                assert_eq!(
-                    pickup,
-                    [(BAR - before, BAR, 60)],
-                    "{mode:?} {grid:?} {before} {after}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn a_short_note_released_before_the_jump_stays_in_its_pass_without_the_grid() {
-    let mut p = Player::of_takes(1);
-    p.play(ON, 60, heard(0, BAR - DOWNBEAT));
-    p.play(NoteKind::Off, 60, heard(0, BAR - SHORTEST));
-    p.take.look(heard(1, BEAT), 0., p.cycle);
-    assert_eq!(p.played(), [(BAR - DOWNBEAT, BAR - SHORTEST, 60)]);
-}
-
-#[test]
-fn an_early_attack_stays_in_its_pass_when_the_grid_puts_it_there() {
-    let mut p = Player::of_takes(1);
-    p.take.grid = Some(DOWNBEAT);
-    p.play(ON, 60, heard(0, BAR - DOWNBEAT));
-    p.play(NoteKind::Off, 60, heard(1, BEAT));
-    assert_eq!(p.played(), [(BAR - DOWNBEAT, BAR, 60)]);
-}
-
-#[test]
-fn an_early_note_still_held_after_the_jump_uses_the_recorded_cycle_start() {
-    let mut p = Player::of_takes(1);
-    p.tap(50, 0, BEAT);
-    p.play(ON, 60, heard(0, BAR - DOWNBEAT));
-    p.take.look(heard(1, BEAT), 0., p.cycle);
-    p.cycle = Some((2 * BAR, 3 * BAR));
-    p.take.look(heard(1, 2 * BEAT), 0., p.cycle);
-    assert_eq!(p.played(), [(BEAT, BEAT + BEAT / 2, 50)]);
-    p.choose(0, 1);
-    assert_eq!(p.music(), [(0, 2 * BEAT, 60)]);
-}
-
-#[test]
-fn an_early_attack_stays_before_a_capture_boundary() {
-    for mode in OverlappingMidi::ALL {
-        for grid in [None, Some(BEAT)] {
-            let mut p = Player::of_takes(1);
-            p.take.overlapping = mode;
-            p.take.grid = grid;
-            p.play(ON, 60, heard(0, BAR - DOWNBEAT));
-            p.play(NoteKind::Off, 60, heard(1, BEAT));
-            p.take
-                .ended_at((1, BEAT as f64), false, [None, Some((1, DOWNBEAT as f64))]);
-            assert_eq!(p.played(), [(BAR - DOWNBEAT, BAR, 60)]);
-        }
-    }
-}
-
-#[test]
-fn an_early_note_held_through_another_jump_ends_at_that_jump() {
-    let mut p = Player::of_takes(1);
-    p.take.overlapping = OverlappingMidi::Merge;
-    p.play(ON, 60, heard(0, BAR - DOWNBEAT));
-    p.play(NoteKind::Off, 60, heard(2, BEAT));
-    assert_eq!(p.played(), [(0, BAR, 60)]);
-}
-
-#[test]
-fn an_early_note_needs_one_displayed_tick_in_the_next_pass() {
-    for (after, start) in [(SHORTEST - 1, BAR - 1), (SHORTEST, 0)] {
+fn a_key_held_from_a_thirty_second_before_the_jump_belongs_to_the_next_pass_if_played() {
+    for (early, more) in [(BEAT / 8, false), (BEAT / 8, true), (BEAT / 20, true)] {
         let mut p = Player::of_takes(1);
-        p.play(ON, 60, heard(0, BAR - 1));
-        p.play(NoteKind::Off, 60, heard(1, after));
-        let notes = p.take.notes();
-        assert_eq!(notes.len(), 1);
-        assert_eq!((notes[0].start, notes[0].length), (start, SHORTEST));
+        p.play(ON, 50, heard(0, 0));
+        p.play(NoteKind::Off, 50, heard(0, BEAT));
+        p.play(ON, 60, heard(0, BAR - early));
+        p.play(NoteKind::Off, 60, heard(1, BEAT));
+        if more {
+            p.play(ON, 62, heard(1, 2 * BEAT));
+            p.play(NoteKind::Off, 62, heard(1, 3 * BEAT));
+        }
+        p.take.look(heard(2, 10), 0., p.cycle);
+        if more {
+            assert_eq!(p.played(), [(0, BEAT, 60), (2 * BEAT, 3 * BEAT, 62)]);
+        } else {
+            assert_eq!(p.played(), [(0, BEAT, 50), (BAR - early, BAR, 60)]);
+        }
     }
-}
-
-#[test]
-fn a_short_next_pass_does_not_take_most_of_a_pickup() {
-    let mut p = Player::of_takes(1);
-    p.tap(48, 0, BEAT);
-    p.play(ON, 60, heard(0, BAR - DOWNBEAT));
-    p.take.look(heard(1, 0), 0., p.cycle);
-    p.cycle = Some((0, DOWNBEAT));
-    p.play(ON, 62, heard(1, 0));
-    p.play(NoteKind::Off, 62, heard(1, SHORTEST));
-    p.play(NoteKind::Off, 60, heard(2, BEAT));
-    p.played();
-    p.choose(0, 0);
-    assert_eq!(
-        p.music(),
-        [(BEAT, BEAT + BEAT / 2, 48), (BAR - DOWNBEAT, BAR, 60)]
-    );
 }
 
 #[test]

@@ -1779,6 +1779,8 @@ impl Project {
                 };
                 let mut origin = Origin::new();
                 let mut hashes = EffectHashes::new(true);
+                // A new file of the same notes goes through one segment after the other.
+                let mut waits_for_notes = false;
                 for (index, segment) in segments.iter().enumerate() {
                     origin.extend(self, &passage, segment);
                     let with = PrintLogarithms::SameEverywhere;
@@ -1814,7 +1816,7 @@ impl Project {
                         None
                     };
                     let current = exact.map(|(print, _)| print).or(found);
-                    let needs_new_input = current.is_some_and(used_older_notes);
+                    let needs_new_input = !waits_for_notes && current.is_some_and(used_older_notes);
                     if is_mine
                         && (current.is_none()
                             || needs_new_input
@@ -1832,16 +1834,15 @@ impl Project {
                         }
                         break;
                     }
-                    if needs_new_input {
-                        break;
-                    }
                     // Whoever comes later in the strip waits for this one. But its owner may have
-                    // an older Moss, which does not make it again for what is behind the end.
+                    // an older Moss, which does not make it again for what is behind the end, or
+                    // for another file of the same notes.
                     if has_next {
                         self.keep_input(&passage, segment, &mut origin, exact, &mut hashes);
-                        if origin.input.map_or(current.is_none(), used_older_notes) {
+                        if current.is_none() && origin.input.is_none() {
                             break;
                         }
+                        waits_for_notes = origin.input.is_some_and(used_older_notes);
                     }
                 }
             }
