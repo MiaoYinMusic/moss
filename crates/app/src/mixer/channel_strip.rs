@@ -29,9 +29,9 @@ const ROW: f32 = 21.;
 const PAN_HEIGHT: f32 = 44.;
 const ROUTING: f32 = ROW * 3.;
 const MIN_FADER: f32 = 120.;
-const MIN_RACK: f32 = 49.;
 const FOOT: f32 = 84.;
 const CAP: f32 = 11.;
+const MIN_BELOW_RACK: f32 = ROUTING + PAN_HEIGHT + MIN_FADER + FOOT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StripData {
@@ -344,24 +344,32 @@ impl RackRows {
         7. + ROW * (1 + self.midi + self.effects + self.sends) as f32 + 16.
     }
 
-    /// Leave room for the instrument and one audio insert even when all
-    /// eight MIDI inserts are in use. Longer audio racks scroll as usual.
-    pub(crate) fn preferred_height(self) -> f32 {
-        let rows = Self {
-            midi: self.midi,
+    fn first_slots(midi: usize) -> Self {
+        Self {
+            midi,
             effects: 1,
             sends: 0,
-        };
-        min_height() - MIN_RACK + rows.height() + 1.
+        }
+    }
+
+    pub(crate) fn minimum_height(self) -> f32 {
+        MIN_BELOW_RACK + self.minimum_rack_height()
+    }
+
+    fn minimum_rack_height(self) -> f32 {
+        Self::first_slots(self.midi.min(1)).height()
+    }
+
+    /// Leave room for all MIDI inserts when opening the mixer, if the window fits them.
+    pub(crate) fn preferred_height(self) -> f32 {
+        MIN_BELOW_RACK + Self::first_slots(self.midi).height() + 1.
     }
 
     fn space(self) -> Div {
-        div().h(px(self.height())).min_h(px(MIN_RACK))
+        div()
+            .h(px(self.height()))
+            .min_h(px(self.minimum_rack_height()))
     }
-}
-
-pub(crate) fn min_height() -> f32 {
-    MIN_RACK + ROUTING + PAN_HEIGHT + MIN_FADER + FOOT
 }
 
 /// Keep the expensive controls and the small meter in separate cache entries.
@@ -519,7 +527,7 @@ impl Render for ChannelStrip {
             .flex_none()
             .w(px(WIDTH))
             .h_full()
-            .min_h(px(min_height()))
+            .min_h(px(self.rows.minimum_height()))
             .child(self.controls.clone().cached(full.clone()))
             // The meter and the fader must gain height together when the rack fits.
             .child(

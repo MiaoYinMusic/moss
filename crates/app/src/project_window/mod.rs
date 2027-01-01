@@ -2023,7 +2023,7 @@ impl ProjectWindow {
         // Only grow the default mixer. A musician who moved the splitter
         // keeps that size and can scroll the rack above the faders.
         if lower == Lower::Mixer && height == Layout::default().lower_height(lower, room) {
-            let wanted = px(self.mixing.mixer.read(cx).preferred_height);
+            let wanted = px(self.mixing.mixer.read(cx).preferred_height());
             if wanted > height {
                 let mut layout = self.layout.clone();
                 layout.set_lower_height(lower, wanted, room);
