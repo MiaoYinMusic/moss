@@ -1046,4 +1046,14 @@ fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut Tes
             assert!(panel.read(cx).is_browsing());
         });
     }
+    // Nor are they for a list.
+    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(0) {
+        cx.simulate_keystrokes("tab");
+    }
+    let space = cx.read(|cx| params.read(cx).value(0));
+    cx.simulate_keystrokes("right enter");
+    cx.read(|cx| {
+        assert_eq!(params.read(cx).value(0), space + 1.);
+        assert!(params.read(cx).has_menu() && panel.read(cx).is_browsing());
+    });
 }

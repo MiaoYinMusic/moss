@@ -205,7 +205,7 @@ fn whatever_closes_the_card_ends_what_one_tries(cx: &mut TestAppContext) {
     ];
     for (name, is_kept, way) in ways {
         let (mut stand, cx) = Stand::new(cx, LARGE);
-        let (steps, before) = (stand.steps(), stand.pad(0));
+        let (steps, before, other) = (stand.steps(), stand.pad(0), stand.pad(SNARE));
         stand.open_sounds(cx);
         stand.press("down", cx);
         let tried = stand.pad(0);
@@ -216,6 +216,10 @@ fn whatever_closes_the_card_ends_what_one_tries(cx: &mut TestAppContext) {
         stand.settle(cx);
         assert_eq!(stand.desk.rig.held_knobs().count(), 0, "{name}");
         assert_eq!(stand.steps(), steps + usize::from(is_kept), "{name}");
+        assert!(cx.debug_bounds("card-over-the-stage").is_none(), "{name}");
+        if name != "the Drums go" {
+            assert_eq!(stand.pad(SNARE), other, "{name}");
+        }
         if is_kept {
             assert_eq!(stand.pad(0), tried, "{name}");
         } else if name == "another song" {
@@ -458,6 +462,16 @@ fn the_keys_go_back_to_the_button(cx: &mut TestAppContext) {
             ["Reset Pad", "Close", "Sounds", "Kick"],
             "{passed:?}"
         );
+        let mut passed = Vec::new();
+        for _ in 0..4 {
+            stand.press("shift-tab", cx);
+            passed.push(name_in_focus(cx));
+        }
+        assert_eq!(
+            passed,
+            ["Sounds", "Close", "Reset Pad", "Kick"],
+            "{passed:?}"
+        );
         stand.press("enter", cx);
         assert!(!stand.has_card(&SOUNDS, cx));
         assert_eq!(name_in_focus(cx), "Sound");
@@ -485,13 +499,13 @@ fn the_chosen_sound_is_not_green_while_the_drums_are_off(cx: &mut TestAppContext
 #[gpui::test]
 fn a_press_leaves_the_keys_with_the_tracks(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
-    click(cx, "part-0");
-    stand.settle(cx);
     let tracks = cx.update(|w, cx| {
         let tracks = cx.focus_handle();
         tracks.focus(w, cx);
         tracks
     });
+    click(cx, "part-0");
+    stand.settle(cx);
     let press = |cx: &mut VisualTestContext, at| {
         cx.simulate_click(at, Modifiers::none());
         paint(cx);
@@ -506,6 +520,11 @@ fn a_press_leaves_the_keys_with_the_tracks(cx: &mut TestAppContext) {
     let card = cx.debug_bounds("card-over-the-stage").unwrap();
     press(cx, card.origin + point(px(4.), px(4.)));
     assert!(stand.has_card(&SOUNDS, cx));
+    // Who tries sounds goes on when he starts the song in the bars above.
+    press(cx, point(px(2.), px(2.)));
+    assert!(stand.has_card(&SOUNDS, cx));
+    press(cx, point(px(2.), px(BARS_HEIGHT + 2.)));
+    assert!(!stand.has_card(&SOUNDS, cx));
 }
 
 #[gpui::test]
@@ -527,6 +546,29 @@ fn a_pad_menu_opens_without_striking_the_pad(cx: &mut TestAppContext) {
         stand.escape(cx);
     }
 
+    // The last command is Choose Sound…, and it is for the pad under the pointer.
+    let choose_sound = |stand: &mut Stand, cx: &mut VisualTestContext| {
+        for name in ["down", "down", "down", "enter"] {
+            let handled = |w: &mut Window, cx: &mut App| {
+                let menu = |panels: &mut Panels, cx: &mut Context<Panels>| {
+                    panels.menu_key(&key(name), w, cx)
+                };
+                stand.panels.update(cx, menu)
+            };
+            assert!(cx.update(handled), "{name}");
+            stand.settle(cx);
+        }
+        stand.settle(cx);
+        assert!(stand.has_card(&SOUNDS, cx));
+        cx.read(|cx| chosen(stand.panel_ref(cx).open))
+    };
+    assert_eq!(cx.read(|cx| chosen(stand.panel_ref(cx).open)), 0);
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    stand.settle(cx);
+    assert_eq!(choose_sound(&mut stand, cx), SNARE);
+    stand.escape(cx);
+
     while name_in_focus(cx) != "Kit" {
         stand.press("tab", cx);
     }
@@ -539,18 +581,7 @@ fn a_pad_menu_opens_without_striking_the_pad(cx: &mut TestAppContext) {
     assert!(has_menu(&stand, cx));
     assert_eq!(name_in_focus(cx), "Kit");
 
-    // The last command is Choose Sound…, and it is for the pad that is chosen.
+    // With the keys it is for the pad that is chosen.
     let pad = cx.read(|cx| chosen(stand.panel_ref(cx).open));
-    for name in ["down", "down", "down", "enter"] {
-        let handled = |w: &mut Window, cx: &mut App| {
-            let menu =
-                |panels: &mut Panels, cx: &mut Context<Panels>| panels.menu_key(&key(name), w, cx);
-            stand.panels.update(cx, menu)
-        };
-        assert!(cx.update(handled), "{name}");
-        stand.settle(cx);
-    }
-    stand.settle(cx);
-    assert!(stand.has_card(&SOUNDS, cx));
-    assert_eq!(cx.read(|cx| chosen(stand.panel_ref(cx).open)), pad);
+    assert_eq!(choose_sound(&mut stand, cx), pad);
 }

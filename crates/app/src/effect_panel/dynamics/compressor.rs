@@ -1749,7 +1749,10 @@ mod tests {
         cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
         paint(cx);
         assert!(cx.read(|cx| panel.read(cx).is_browsing()));
-        assert!(cx.debug_bounds("reduction").is_some());
+        let reduction = cx.debug_bounds("reduction").unwrap();
+        let browser = cx.debug_bounds("search-presets").unwrap();
+        // The browser begins eight points above its search.
+        assert!(reduction.bottom() <= browser.top() - px(8.));
     }
 
     #[gpui::test]

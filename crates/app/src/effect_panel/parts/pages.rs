@@ -166,7 +166,7 @@ mod tests {
     use crate::effect_panel::family::stand::open_window;
     use crate::effect_panel::family::tests::{key, page_key};
     use crate::effect_panel::tests::{click, name_in_focus};
-    use crate::effect_panel::{Face, Panels, drums::DRUMS};
+    use crate::effect_panel::{Face, Panels, drums::DRUMS, sampler::SAMPLER};
     use gpui::{Entity, TestAppContext, VisualTestContext};
     use moss_project_session::Instrument;
     use std::time::Duration;
@@ -232,28 +232,33 @@ mod tests {
 
     #[gpui::test]
     fn left_and_right_go_round_the_pages_from_one_stop(cx: &mut TestAppContext) {
-        let (panels, cx) = open(cx);
+        // Three pages, because with two both keys go to the same one.
+        let sampler = Face::Instrument(Instrument::Sampler);
+        let (panels, cx) = open_window(cx, sampler, &SAMPLER);
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
         for _ in 0..20 {
             assert!(page_key(cx, &panels, &key("tab")));
-            if name_in_focus(cx) == "Pads" {
+            if name_in_focus(cx) == "Sample" {
                 break;
             }
         }
-        assert_eq!(name_in_focus(cx), "Pads");
+        assert_eq!(name_in_focus(cx), "Sample");
         for (press, page) in [
-            ("right", "Mix"),
-            ("right", "Pads"),
-            ("left", "Mix"),
-            ("left", "Pads"),
+            ("right", "Mapping"),
+            ("left", "Sample"),
+            ("left", "Modulation"),
+            ("right", "Sample"),
         ] {
             cx.simulate_keystrokes(press);
             assert_eq!(name_in_focus(cx), page, "{press}");
         }
         for press in ["alt-right", "shift-right"] {
             cx.simulate_keystrokes(press);
-            assert_eq!(name_in_focus(cx), "Pads", "{press}");
+            assert_eq!(name_in_focus(cx), "Sample", "{press}");
         }
         assert!(page_key(cx, &panels, &key("tab")));
-        assert!(!matches!(name_in_focus(cx).as_str(), "Pads" | "Mix"));
+        let next = name_in_focus(cx);
+        assert!(!["Sample", "Mapping", "Modulation"].contains(&next.as_str()));
     }
 }
