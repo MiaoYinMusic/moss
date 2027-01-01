@@ -2,9 +2,9 @@
 
 use super::*;
 use family::{homes, homes::Look};
-use gpui::{Modifiers, Pixels, TestAppContext};
-use midi::bench::Bench;
-use moss_project_model::Performance;
+use gpui::{Modifiers, MouseButton, Pixels, TestAppContext};
+use midi::bench::{Bench, held};
+use moss_project_model::{Performance, UndoScope};
 
 const DEVICE: Face = Face::Midi(EFFECT);
 const FRESH: Look = Look {
@@ -17,8 +17,12 @@ const FRESH: Look = Look {
     data: None,
     then: None,
 };
-const LOOKS: [Look; 5] = [
+const LOOKS: [Look; 6] = [
     FRESH,
+    Look {
+        values: &[(INTERVAL, 3.), (REPEATS, 4.), (RATIO, 70.), (STEP, 0.)],
+        ..FRESH
+    },
     Look {
         values: &[(PITCH, 12.)],
         ..FRESH
@@ -38,6 +42,13 @@ const LOOKS: [Look; 5] = [
 ];
 
 type Desk<'a> = midi::desk::Desk<'a, Repeater>;
+type Hands<'a> = midi::desk::Hands<'a, Repeater>;
+const GRIPS: [(u16, &str); 4] = [
+    (INTERVAL, "interval"),
+    (RATIO, "velocity-ratio"),
+    (REPEATS, "repeats"),
+    (PITCH, "pitch"),
+];
 
 fn open(cx: &mut TestAppContext) -> Desk<'_> {
     Desk::open(cx, (EFFECT, &REPEATER), &[])
@@ -62,8 +73,9 @@ fn nothing_of_the_repeater_vanishes_without_retina(cx: &mut TestAppContext) {
         desk.bench.values.clone_from(&defaults);
         desk.set(look.values);
         desk.rest();
+        stage_controls(&mut desk);
         desk.with_shown(|own, shown| {
-            for picture in own.pictures(shown, LAYOUT) {
+            for picture in own.pictures(shown, LAYOUT).into_iter().take(3) {
                 let shapes = drawing::made_for(1., || (picture.draw)(live::bounds(picture.at)));
                 assert!(!shapes.is_empty());
                 for shape in shapes {
@@ -77,6 +89,41 @@ fn nothing_of_the_repeater_vanishes_without_retina(cx: &mut TestAppContext) {
                 }
             }
         });
+    }
+}
+
+fn stage_controls(desk: &mut Desk<'_>) {
+    let stage = live::bounds(LAYOUT.stage());
+    let (inside, origin) = desk.cx.read(|cx| {
+        let panel = desk.panel.read(cx);
+        let own = panel.own::<Repeater>(cx);
+        let origin = desk.panels.read(cx).get(7).unwrap().origin.unwrap();
+        (own.row(State::Example).inside, origin)
+    });
+    let pitched = desk.own(|own| own.pitched);
+    let room_at_rest = desk.with_shown(|own, shown| {
+        let plot = own.plot(&own.example, shown.scale("beats"));
+        plot.x(own.example.at[0]) - plot.x(0) >= 88. && inside && !pitched
+    });
+    for (id, grip) in GRIPS {
+        let tag = desk
+            .cx
+            .read(|cx| format!("tag-{}", desk.panel.read(cx).parameters.read(cx).name(id)));
+        let grip = desk.cx.debug_bounds(grip);
+        assert_eq!(grip.is_some(), inside && (id != PITCH || pitched));
+        let tag = desk.cx.debug_bounds(tag.leak());
+        assert_eq!(
+            tag.is_some(),
+            room_at_rest && [RATIO, REPEATS].contains(&id)
+        );
+        for bounds in grip.into_iter().chain(tag) {
+            let at = bounds - origin;
+            assert!(
+                stage.contains(&at.origin) && stage.contains(&at.bottom_right()),
+                "{id}"
+            );
+            assert!(at.size.width >= px(1.) && at.size.height >= px(1.), "{id}");
+        }
     }
 }
 
@@ -302,10 +349,12 @@ fn all_numbers_at_both_ends_stay_in_the_stage(cx: &mut TestAppContext) {
         vec![(REPEATS, 16.), (INTERVAL, 0.), (SPACING, 150.)],
         vec![(REPEATS, 16.), (PITCH, 24.)],
         vec![(REPEATS, 16.), (PITCH, -24.)],
+        vec![(INTERVAL, 3.), (REPEATS, 4.), (RATIO, 70.), (STEP, 0.)],
     ] {
         desk.bench.values.clone_from(&usual);
         desk.set(&settings);
         desk.rest();
+        stage_controls(&mut desk);
         let (echoes, beats) = desk.with_shown(|own, shown| {
             let stage = live::bounds(LAYOUT.stage());
             for (frame, _) in own.words(shown, LAYOUT) {
@@ -359,7 +408,8 @@ fn all_numbers_at_both_ends_stay_in_the_stage(cx: &mut TestAppContext) {
 fn the_window_says_why_a_knob_is_quiet(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     let usual = desk.bench.values.clone();
-    let cases: &[(&[(u16, f64)], &[u16], Option<&str>)] = &[
+    type Case<'a> = (&'a [(u16, f64)], &'a [u16], Option<&'a str>);
+    let cases: &[Case<'_>] = &[
         (&[], &[SEED], Some(t!("Works when Chance is below 100 %"))),
         (&[(CHANCE, 40.)], &[], None),
         (
@@ -443,4 +493,452 @@ fn at_rest_it_draws_nothing(cx: &mut TestAppContext) {
         );
         assert_eq!(own.row(State::Example).echoes.as_ptr(), echoes);
     }
+
+    desk.bench.notes = vec![held(64, 0.5, 0.75)];
+    desk.play_to(1.);
+    desk.bench.stop();
+    desk.hear();
+    desk.rest();
+    assert_eq!(desk.own(|own| own.state(true)), State::LastPlayed);
+    let after = desk.made();
+    let row = desk.own(|own| own.row(State::LastPlayed).echoes.as_ptr());
+    for _ in 0..10 {
+        desk.hear();
+        assert_eq!(desk.made(), after);
+        assert_eq!(
+            desk.own(|own| own.row(State::LastPlayed).echoes.as_ptr()),
+            row
+        );
+    }
+}
+
+fn hands<'a>(cx: &'a mut TestAppContext, settings: &[(u16, f64)]) -> Hands<'a> {
+    Hands::open(cx, (EFFECT, &REPEATER), |song, slot| {
+        let turns: Vec<_> = settings
+            .iter()
+            .map(|&(id, value)| (id, Some(value)))
+            .collect();
+        song.rig.turn_knobs(slot, &turns).unwrap();
+    })
+}
+
+fn in_song(hands: &Hands<'_>, id: u16) -> f64 {
+    hands.desk.rig.project().slot(hands.slot).unwrap().knobs[&id]
+}
+
+fn set_in_song(hands: &mut Hands<'_>, id: u16, value: f64) {
+    hands
+        .desk
+        .rig
+        .turn_knobs(hands.slot, &[(id, Some(value))])
+        .unwrap();
+    hands.settle();
+    for _ in 0..3 {
+        hands
+            .cx
+            .executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        hands.cx.update(|w, cx| w.simulate_next_frame(cx));
+        hands.settle();
+    }
+}
+
+fn pull_to(hands: &mut Hands<'_>, grip: &'static str, dx: f32, dy: f32) {
+    let from = hands.cx.debug_bounds(grip).unwrap().center();
+    let to = from + point(px(dx), px(dy));
+    hands.down(from, Modifiers::none());
+    hands.move_to(to);
+    hands.up(to);
+}
+
+#[gpui::test]
+fn each_repeat_can_be_pulled_to(cx: &mut TestAppContext) {
+    for (interval, spacing) in [(4., 100.), (11., 50.)] {
+        let mut hands = hands(
+            cx,
+            &[
+                (INTERVAL, interval),
+                (SPACING, spacing),
+                (STEP, 0.),
+                (REPEATS, 16.),
+            ],
+        );
+        let places =
+            hands.with_shown(|own, shown| echo_row(shown.heard, own.example.strike.velocity).at);
+        let mut reached = Vec::new();
+        for (n, tick) in places.into_iter().enumerate() {
+            if n > 0 && tick == places[n - 1] {
+                continue;
+            }
+            set_in_song(&mut hands, REPEATS, if n == 15 { 15. } else { 16. });
+            let dx = hands.with_shown(|own, shown| {
+                let row = &own.example;
+                let plot = own.plot(row, shown.scale("beats"));
+                let edge = plot.x(row.offset() + row.length());
+                assert!(plot.x(places[15] + row.length()) < pictures::RIGHT);
+                // Stay just to the left of a shared end, inside this repeat's nearest place.
+                let end = plot.x(tick + row.length());
+                let spare = if n == 0 {
+                    0.
+                } else {
+                    (end - plot.x(places[n - 1] + row.length())) * 0.25
+                };
+                end - spare - edge
+            });
+            let scale = |hands: &Hands<'_>| hands.with_shown(|_, shown| shown.scale("beats"));
+            let before = scale(&hands);
+            let from = hands.cx.debug_bounds("repeats").unwrap().center();
+            let to = from + point(px(dx), px(0.));
+            hands.down(from, Modifiers::none());
+            hands.move_to(to);
+            assert_eq!(scale(&hands), before);
+            hands.up(to);
+            assert_eq!(
+                in_song(&hands, REPEATS),
+                (n + 1) as f64,
+                "{interval} at {tick}"
+            );
+            reached.push(n);
+        }
+        assert_eq!(reached.len(), if interval == 4. { 16 } else { 11 });
+        if spacing == 50. {
+            pull_to(&mut hands, "repeats", 100., 0.);
+            assert_eq!(in_song(&hands, REPEATS), 16.);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_ratio_follows_the_head_of_the_first_echo(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(RATIO, 70.), (STEP, 0.)]);
+    for (ratio, step, wanted) in [(70., 0., 90), (70., -15., 45), (0., -15., 55)] {
+        set_in_song(&mut hands, STEP, step);
+        set_in_song(&mut hands, RATIO, ratio);
+        let (strike, dy) = hands.with_shown(|own, shown| {
+            let row = &own.example;
+            let plot = own.plot(row, shown.scale("beats"));
+            let head = pictures::guides(row, plot, shown.heard)[1].1;
+            (row.strike, plot.y(wanted) - head)
+        });
+        pull_to(&mut hands, "velocity-ratio", 0., dy);
+        let mut bench = Bench::new(EFFECT, &[(RATIO, in_song(&hands, RATIO)), (STEP, step)]);
+        bench.notes = vec![strike];
+        let first = bench.sounds()[1];
+        assert!(
+            first.velocity.abs_diff(wanted) <= 1,
+            "from {ratio}, step {step}: {first:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_interval_jumps_to_the_nearest_note_value(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(INTERVAL, 0.), (REPEATS, 16.)]);
+    for n in 0..12 {
+        set_in_song(&mut hands, INTERVAL, if n == 0 { 1. } else { 0. });
+        let dx = hands.with_shown(|own, shown| {
+            let row = &own.example;
+            let plot = own.plot(row, shown.scale("beats"));
+            let mut values = shown.heard.clone();
+            values.insert(INTERVAL, f64::from(n));
+            let gap = echo_row(&values, row.strike.velocity).at[0];
+            plot.x(gap) - plot.x(row.at[0])
+        });
+        pull_to(&mut hands, "interval", dx, 0.);
+        assert_eq!(in_song(&hands, INTERVAL), f64::from(n));
+    }
+    set_in_song(&mut hands, INTERVAL, 0.);
+    let from = hands.cx.debug_bounds("interval").unwrap().center();
+    hands.down(from, Modifiers::none());
+    hands.move_to(from + point(px(2.), px(0.)));
+    let at = hands.cx.debug_bounds("interval").unwrap().center();
+    assert!((at.x - from.x - px(2.)).abs() < px(1.));
+    hands.up(at);
+    assert_eq!(in_song(&hands, INTERVAL), 0.);
+}
+
+#[gpui::test]
+fn the_staircase_stays_until_the_hand_lets_go(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(PITCH, 12.), (REPEATS, 4.), (STEP, 0.)]);
+    let from = hands.cx.debug_bounds("pitch").unwrap().center();
+    let zero = from + point(px(0.), px(19. * 12. / 48.));
+    hands.down(from, Modifiers::none());
+    hands.move_to(zero);
+    assert_eq!(hands.with_shown(|_, shown| number(shown.heard, PITCH)), 0);
+    assert!(hands.cx.debug_bounds("pitch").is_some());
+    assert_eq!(
+        hands.with_shown(|own, shown| own.plot(&own.example, shown.scale("beats")).top),
+        145.
+    );
+
+    // On the other side of zero, the scale is still the one at the press.
+    let below = zero + point(px(0.), px(19. * 6. / 48.));
+    hands.move_to(below);
+    assert_eq!(hands.with_shown(|_, shown| number(shown.heard, PITCH)), -6);
+    hands.move_to(zero);
+    hands.up(zero);
+    assert_eq!(in_song(&hands, PITCH), 0.);
+    assert!(hands.cx.debug_bounds("pitch").is_none());
+    assert_eq!(
+        hands.with_shown(|own, shown| own.plot(&own.example, shown.scale("beats")).top),
+        92.
+    );
+}
+
+#[gpui::test]
+fn an_echo_lights_up_when_its_time_has_come(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    let strike = held(60, 0.5, 0.775);
+    desk.bench.notes = vec![strike];
+    desk.set(&[(CHANCE, 50.), (REPEATS, 4.), (STEP, 0.)]);
+    let seed = (1..=64)
+        .find(|&seed| {
+            desk.bench.values.insert(SEED, f64::from(seed));
+            let sounds = desk.bench.sounds();
+            let at = |offset| {
+                sounds
+                    .iter()
+                    .any(|note| note.start == strike.start + offset)
+            };
+            at(BEAT / 2) && !at(BEAT) && at(3 * BEAT / 2)
+        })
+        .unwrap();
+    desk.set(&[(SEED, f64::from(seed))]);
+    let sounds = desk.bench.sounds();
+    let first = sounds[1];
+    let play = |desk: &mut Desk<'_>, tick| desk.play_to(tick as f64 / BEAT as f64);
+    let lit =
+        |desk: &Desk<'_>| desk.with_shown(|own, shown| own.pictures(shown, LAYOUT)[3].of.len());
+    let rail = desk.made();
+    play(&mut desk, first.start - 1);
+    assert_eq!(lit(&desk), 0);
+    let before = desk.made();
+    assert!(before[0] > rail[0]);
+    play(&mut desk, first.start);
+    assert_eq!(lit(&desk), 4);
+    let active = desk.made();
+    // Only the echo and its key light up.
+    assert_eq!([active[0], active[2]], [before[0], before[2]]);
+    assert_eq!(active[1], before[1] + 1);
+    assert_eq!(active[3], before[3] + 1);
+    desk.with_shown(|own, shown| {
+        let picture = &own.pictures(shown, LAYOUT)[3];
+        let bars = drawing::made_for(1., || (picture.draw)(live::bounds(picture.at)));
+        assert_eq!(bars.len(), 1);
+        assert!(
+            drawing::places(&bars[0])
+                .iter()
+                .all(|p| live::bounds(LAYOUT.stage()).contains(p))
+        );
+    });
+    let power = |desk: &mut Desk<'_>, bypassed| {
+        let mut data = desk.cx.read(|cx| desk.panel.read(cx).data.clone());
+        data.bypassed = bypassed;
+        desk.panels
+            .update(desk.cx, |panels, cx| panels.answered(data, cx));
+        desk.paint();
+    };
+    power(&mut desk, true);
+    assert_eq!(lit(&desk), 0);
+    assert_eq!(
+        desk.with_shown(|own, shown| own.state(shown.is_on)),
+        State::Example
+    );
+    power(&mut desk, false);
+    assert_eq!(lit(&desk), 4);
+
+    play(&mut desk, first.end);
+    assert_eq!(lit(&desk), 0);
+    play(&mut desk, strike.start + BEAT);
+    assert_eq!(lit(&desk), 0);
+}
+
+#[gpui::test]
+fn the_row_of_a_strike_is_what_the_player_plays(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(CHANCE, 50.), (REPEATS, 16.), (STEP, 0.), (SEED, 42.)]);
+    let strike = PlayNote {
+        velocity: 64,
+        end: 61 * BEAT / 40,
+        ..held(64, 1.25, 2.)
+    };
+    desk.bench.notes = vec![strike];
+    desk.play_to(1.25);
+    for settings in [&[][..], &[(RATIO, 60.), (PITCH, 2.)][..]] {
+        desk.set(settings);
+        assert_eq!(desk.own(|own| own.row(State::Playing).strike), strike);
+        assert_eq!(
+            desk.own(|own| played(own.row(State::Playing))),
+            notes(desk.bench.sounds()),
+        );
+    }
+
+    desk.set(&[(HIGH, 60.)]);
+    assert_eq!(
+        desk.own(|own| own.row(State::Playing).notice().unwrap().0),
+        t!("Pass Through")
+    );
+    assert!(desk.cx.debug_bounds("interval").is_none());
+    assert_eq!(
+        desk.own(|own| played(own.row(State::Playing))),
+        notes(vec![strike])
+    );
+}
+
+#[gpui::test]
+fn one_pull_is_one_step_to_undo_and_escape_none(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(RATIO, 70.), (STEP, 0.)]);
+    let history = hands.history();
+    let from = hands.cx.debug_bounds("velocity-ratio").unwrap().center();
+    let to = from - point(px(0.), px(20.));
+    hands.down(from, Modifiers::none());
+    hands.move_to(from - point(px(0.), px(10.)));
+    hands.move_to(to);
+    hands.up(to);
+    assert!(in_song(&hands, RATIO) > 70.);
+    assert_eq!(hands.history(), history + 1);
+    hands.undo(UndoScope::Everything);
+    assert_eq!(in_song(&hands, RATIO), 70.);
+
+    let history = hands.history();
+    let from = hands.cx.debug_bounds("velocity-ratio").unwrap().center();
+    let to = from - point(px(0.), px(20.));
+    hands.down(from, Modifiers::none());
+    hands.move_to(to);
+    assert!(hands.with_shown(|_, shown| number(shown.values, RATIO)) > 70);
+    let panels = hands.desk.effects.panels.clone();
+    panels.update(hands.cx, |panels, cx| assert!(panels.escape(cx)));
+    hands.settle();
+    hands.up(to);
+    assert_eq!(hands.with_shown(|_, shown| number(shown.values, RATIO)), 70);
+    assert_eq!(in_song(&hands, RATIO), 70.);
+    assert_eq!(hands.history(), history);
+}
+
+#[gpui::test]
+fn the_measures_show_only_while_spacing_is_held(cx: &mut TestAppContext) {
+    let mut hands = hands(
+        cx,
+        &[(INTERVAL, 3.), (SPACING, 110.), (REPEATS, 4.), (STEP, 0.)],
+    );
+    let spacings = |hands: &mut Hands<'_>| {
+        ["repeater-measure-0", "repeater-measure-1"].map(|id| hands.cx.debug_bounds(id))
+    };
+    assert_eq!(spacings(&mut hands), [None; 2]);
+    let knob = hands.cx.debug_bounds("knob-4353").unwrap().center();
+    hands.down(knob, Modifiers::none());
+    let [Some(first), Some(second)] = spacings(&mut hands) else {
+        panic!("two gaps have room for their times");
+    };
+    assert!(!first.intersects(&second));
+    hands.up(knob);
+    assert_eq!(spacings(&mut hands), [None; 2]);
+
+    // Also of echoes that are silent.
+    set_in_song(&mut hands, RATIO, 0.);
+    hands.down(knob, Modifiers::none());
+    // The axis ends before the third one.
+    assert!(spacings(&mut hands)[0].is_some());
+    hands.up(knob);
+
+    let grip = hands.cx.debug_bounds("repeats").unwrap().center();
+    hands.down(grip, Modifiers::none());
+    assert_eq!(spacings(&mut hands), [None; 2]);
+    hands.up(grip);
+}
+
+#[gpui::test]
+fn every_number_and_grip_shows_whose_hand_it_is_in(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(PITCH, 3.)]);
+    for knob in EFFECT.knobs() {
+        let id = knob.id;
+        desk.panels.update(desk.cx, |panels, cx| {
+            panels.set_hands([((7, id), "Ben".into())].into(), cx);
+        });
+        desk.paint();
+        assert!(desk.cx.debug_bounds(format!("hand-{id}").leak()).is_some());
+        if let Some((_, grip)) = GRIPS.iter().find(|(number, _)| *number == id) {
+            assert!(
+                desk.cx
+                    .debug_bounds(format!("hand-on-{grip}").leak())
+                    .is_some()
+            );
+            let tag = desk
+                .cx
+                .read(|cx| format!("tag-{}", desk.panel.read(cx).parameters.read(cx).name(id)));
+            assert!(desk.cx.debug_bounds(tag.leak()).is_some());
+        }
+        if RANGE.contains(&id) {
+            assert!(
+                desk.cx
+                    .debug_bounds(format!("hand-on-range-grip-{id}").leak())
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn what_chance_leaves_out_is_what_would_have_sounded(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    // With shrinking gaps, each echo cuts off the one before it.
+    desk.set(&[(CHANCE, 0.), (REPEATS, 6.), (SPACING, 50.), (STEP, 0.)]);
+    let (strike, left_out) = desk.own(|own| {
+        let row = own.row(State::Example);
+        let all = row.echoes.iter().map(|echo| Echo {
+            sounds: true,
+            ..*echo
+        });
+        let all = Row {
+            echoes: all.collect(),
+            ..row.clone()
+        };
+        (row.strike, played(&all))
+    });
+    desk.bench.values.insert(CHANCE, 100.);
+    desk.bench.notes = vec![strike];
+    assert_eq!(left_out[1..], notes(desk.bench.sounds())[1..]);
+}
+
+#[gpui::test]
+fn the_grips_stay_under_the_hand_while_other_keys_are_played(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.set(&[(PITCH, 12.)]);
+    let places = |desk: &mut Desk<'_>| GRIPS.map(|(_, grip)| desk.cx.debug_bounds(grip).unwrap());
+    let before = places(&mut desk);
+    let ratio = before[1].center();
+    desk.cx
+        .simulate_mouse_down(ratio, MouseButton::Left, Modifiers::none());
+    let soft = PlayNote {
+        velocity: 20,
+        ..held(64, 0.5, 2.)
+    };
+    desk.bench.notes = vec![soft];
+    desk.play_to(0.6);
+    assert_eq!(places(&mut desk), before);
+    assert_eq!(desk.own(|own| own.state(true)), State::Example);
+    desk.cx
+        .simulate_mouse_up(ratio, MouseButton::Left, Modifiers::none());
+    desk.bench.notes.push(PlayNote {
+        start: 5 * BEAT / 2,
+        end: 3 * BEAT,
+        ..soft
+    });
+    desk.play_to(2.6);
+    assert_eq!(desk.own(|own| own.state(true)), State::Playing);
+    assert_ne!(places(&mut desk)[1], before[1]);
+}
+
+#[gpui::test]
+fn the_first_echo_has_its_place_also_in_silence(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(INTERVAL, 0.), (RATIO, 0.), (STEP, 0.)]);
+    hands.with_shown(|own, shown| {
+        let row = own.row(State::Example);
+        assert_eq!(row.count, 0);
+        assert!(own.plot(row, shown.scale("beats")).x(row.at[0]) < pictures::RIGHT - 24.);
+    });
+    // One point to the left is still the same note value.
+    pull_to(&mut hands, "interval", -1., 0.);
+    assert_eq!(in_song(&hands, INTERVAL), 0.);
 }

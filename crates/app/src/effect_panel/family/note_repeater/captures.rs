@@ -1,14 +1,44 @@
-//! The resting states of the Note Repeater for `--capture`.
+//! The resting, playing and editing states of the Note Repeater for `--capture`.
 
 use super::*;
 use crate::effect_panel::capture::{FamilyCapture, Prepare};
-use midi::bench::Bench;
+use midi::bench::{Bench, drag, held};
 
 const DEVICE: Face = Face::Midi(EFFECT);
 const MAIN: FamilyCapture = prepared(|p, d, cx| show(p, d, ("Dotted Echo", &[]), cx));
 
 pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
     ("effect-repeater", MAIN),
+    (
+        "effect-repeater-playing",
+        prepared(|p, d, cx| {
+            let slot = d.slot;
+            let mut bench = Bench::show(EFFECT, p, d, ("Dotted Echo", &[]), cx);
+            bench.notes = vec![PlayNote {
+                velocity: 108,
+                ..held(60, 0., 0.4125)
+            }];
+            bench.play_to(0.8);
+            p.hear(slot, &bench.news(), cx);
+        }),
+    ),
+    (
+        "effect-repeater-pulled",
+        FamilyCapture {
+            input: Some(pull_ratio),
+            ..MAIN
+        },
+    ),
+    (
+        "effect-repeater-spacing",
+        FamilyCapture {
+            input: Some(|p, w, cx| {
+                let (x, y, width, height) = LAYOUT.knobs();
+                drag(p, &[(x + width * 0.7, y + height * 0.5)], w, cx);
+            }),
+            ..prepared(|p, d, cx| show(p, d, ("Dotted Echo", &[(SPACING, 110.)]), cx))
+        },
+    ),
     (
         "effect-repeater-new",
         prepared(|p, d, cx| show(p, d, ("", &[]), cx)),
@@ -59,7 +89,7 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
         "effect-repeater-others",
         FamilyCapture {
             family: &OTHERS,
-            ..MAIN
+            ..prepared(|p, d, cx| show(p, d, ("Dotted Echo", &[(PITCH, 12.)]), cx))
         },
     ),
     ("effect-repeater-widest", prepared(widest)),
@@ -92,6 +122,29 @@ fn show(
     cx: &mut Context<Panels>,
 ) {
     Bench::show(EFFECT, panels, data, numbers, cx);
+}
+
+fn pull_ratio(panels: &Entity<Panels>, w: &mut Window, cx: &mut App) {
+    let panel = panels.read(cx).get(1).unwrap().panel.read(cx);
+    let (_, live) = panel.family.as_ref().unwrap();
+    let shown = live.read(cx).shown();
+    let own = shown.own::<Repeater>();
+    let row = own.row(State::Example);
+    let plot = own.plot(row, shown.scale("beats"));
+    let from = pictures::guides(row, plot, shown.heard)[1];
+    let mut values = shown.heard.clone();
+    values.insert(RATIO, 85.);
+    let to = pictures::guides(row, plot, &values)[1];
+    let mut bench = Bench::new(EFFECT, &[]);
+    bench.values.clone_from(shown.heard);
+    cx.subscribe(panels, move |panels, event, cx| {
+        if let PanelEvent::Turn { knobs, .. } = event {
+            bench.values.extend(knobs.iter().copied());
+            panels.update(cx, |panels, cx| panels.hear(1, &bench.news(), cx));
+        }
+    })
+    .detach();
+    drag(panels, &[from, to], w, cx);
 }
 
 fn widest(panels: &mut Panels, mut data: PanelData, cx: &mut Context<Panels>) {

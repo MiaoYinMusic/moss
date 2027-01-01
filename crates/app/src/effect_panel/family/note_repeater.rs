@@ -1,4 +1,4 @@
-//! The Note Repeater's example, its ten numbers and the preset sketches.
+//! The Note Repeater's numbers and the row of its example or latest strike.
 
 use super::*;
 use live::{Picture, Wants};
@@ -8,7 +8,7 @@ use moss_project_model::{
     EchoEnd, MidiChain, MidiEffect, PlayNote, TICKS_PER_QUARTER, Ticks, TimeSignature, echo_row,
 };
 use parts::notes::{example_key, range_card, range_picture};
-use parts::strikes::State;
+use parts::strikes::{Down, State, Strikes};
 use parts::{Frame, heading, placed};
 use sketch::{Ink, Sketch};
 
@@ -46,13 +46,7 @@ pub(super) const REPEATER: Family = Family {
 };
 
 fn number(values: &BTreeMap<u16, f64>, id: u16) -> i32 {
-    let knob = EFFECT
-        .knobs()
-        .iter()
-        .find(|knob| knob.id == id)
-        .expect("one of the Note Repeater's numbers");
-    let value = values.get(&id).copied().unwrap_or(f64::from(knob.default));
-    (value.round() as i32).clamp(knob.min, knob.max)
+    midi::number(EFFECT, values, id)
 }
 
 fn key_range(values: &BTreeMap<u16, f64>) -> [u8; 2] {
@@ -87,7 +81,7 @@ struct Row {
 }
 
 impl Row {
-    // The example's length depends on the first gap. A held note supplies its own length.
+    // The example's length depends on the first gap.
     fn new(
         chain: &MidiChain,
         heard: &BTreeMap<u16, f64>,
@@ -128,7 +122,7 @@ impl Row {
                 Echo {
                     n,
                     start,
-                    end: sounding.map_or(start + length, |note| note.end),
+                    end: possible.map_or(start + length, |note| note.end),
                     // The engine omits pitches with no MIDI key. They only get a cell.
                     key: possible.map_or(i16::from(key) + i16::from(n) * pitch, |note| {
                         i16::from(note.key)
@@ -161,6 +155,10 @@ impl Row {
         last_offset(self.last(), &self.at)
     }
 
+    fn length(&self) -> Ticks {
+        self.strike.end - self.strike.start
+    }
+
     fn release(&self) -> Ticks {
         self.echoes
             .iter()
@@ -169,8 +167,28 @@ impl Row {
             .unwrap_or(self.strike.end)
     }
 
+    /// What the picture has to show. The grip of the first echo needs its place also in silence.
+    fn span(&self) -> Ticks {
+        let first = if self.inside {
+            self.at[0] + self.length()
+        } else {
+            0
+        };
+        (self.release() - self.strike.start).max(first)
+    }
+
     fn last(&self) -> u8 {
         self.echoes.last().map_or(0, |echo| echo.n)
+    }
+
+    fn pitch_range(&self) -> i16 {
+        let key = i16::from(self.strike.key);
+        self.echoes
+            .iter()
+            .map(|echo| (echo.key - key).abs())
+            .max()
+            .unwrap_or(0)
+            .max(24)
     }
 
     fn cells(&self) -> [Cell; 16] {
@@ -212,9 +230,15 @@ fn beats_for(end: Ticks) -> f32 {
 struct Repeater {
     chain: MidiChain,
     example: Row,
-    range: [u8; 2],
+    strikes: Strikes,
+    played: Option<Row>,
     pitched: bool,
+    /// A grip is in the hand.
+    is_held: bool,
+    interval_in_hand: Option<Ticks>,
+    pitch_in_hand: Option<i16>,
     meter: TimeSignature,
+    bpm: f64,
 }
 
 impl Default for Repeater {
@@ -225,55 +249,118 @@ impl Default for Repeater {
         Self {
             chain,
             example,
-            range: key_range(&heard),
+            strikes: Strikes::new(0),
+            played: None,
             pitched: false,
+            is_held: false,
+            interval_in_hand: None,
+            pitch_in_hand: None,
             meter: TimeSignature::default(),
+            bpm: 0.,
         }
     }
 }
 
 impl Repeater {
-    fn state(&self, _on: bool) -> State {
-        State::Example
+    fn state(&self, on: bool) -> State {
+        if on && self.played.is_some() {
+            self.strikes.state()
+        } else {
+            State::Example
+        }
     }
 
-    fn row(&self, _state: State) -> &Row {
-        &self.example
+    fn row(&self, state: State) -> &Row {
+        match state {
+            State::Example => &self.example,
+            _ => self.played.as_ref().unwrap_or(&self.example),
+        }
+    }
+
+    fn lit(&self, on: bool) -> u32 {
+        let mut lit = 0;
+        if on && let Some(row) = &self.played {
+            for echo in row.echoes.iter().skip(1).filter(|echo| echo.sounds) {
+                if self
+                    .strikes
+                    .sounds
+                    .iter()
+                    .any(|note| echo.start == note.tick && echo.key == i16::from(note.key))
+                {
+                    lit |= 1 << echo.n;
+                }
+            }
+        }
+        lit
+    }
+
+    fn plot(&self, row: &Row, beats: f32) -> pictures::Plot {
+        // A pull can go through 0 and back.
+        let pitched = self.pitched || self.pitch_in_hand.is_some();
+        pictures::Plot::new(row, beats, pitched).with_pitch_range(self.pitch_in_hand)
     }
 }
 
 impl Alive for Repeater {
+    fn holding(&mut self, grip: Option<u16>, on: bool) {
+        self.is_held = grip.is_some();
+        self.interval_in_hand = (grip == Some(INTERVAL)).then(|| {
+            self.interval_in_hand
+                .unwrap_or_else(|| self.row(self.state(on)).at[0])
+        });
+        self.pitch_in_hand = (grip == Some(PITCH)).then(|| {
+            self.pitch_in_hand
+                .unwrap_or_else(|| self.row(self.state(on)).pitch_range())
+        });
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let chain = news
             .ask
             .chain()
             .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard))
             .with_knobs(news.heard);
-        let mut changed = false;
-        if self.chain != chain {
-            let row = Row::example(&chain, news.heard);
-            changed = row.echoes != self.example.echoes
-                || row.inside != self.example.inside
-                || row.end != self.example.end
-                || (row.end.is_some() && row.asked != self.example.asked);
-            self.example = row;
+        let mut newest = None;
+        let moved = self
+            .strikes
+            .hear_each(news, |strike, _| newest = Some(strike.note));
+        let changed = self.chain != chain;
+        if changed {
+            self.example = Row::example(&chain, news.heard);
             self.chain = chain;
         }
-        let pitched = number(news.heard, PITCH) != 0;
-        let controls = changed || self.pitched != pitched;
-        self.pitched = pitched;
+        // Strikes keeps note-ons, so the live row keeps the example length from the strike.
+        // Under a hand the picture can light up again, but its grips have to stay.
+        let (held, row) = (self.is_held, self.row(self.state(true)).strike);
+        let newest = newest
+            .filter(|note: &Down| !held || (note.key, note.velocity) == (row.key, row.velocity));
+        let strike = newest.map(|note| (note.key, note.velocity, note.tick, self.example.length()));
+        let remake = self.played.as_ref().filter(|_| changed).map(|row| {
+            let strike = row.strike;
+            (strike.key, strike.velocity, strike.start, row.length())
+        });
+        if let Some((key, velocity, tick, length)) = strike.or(remake) {
+            self.played = Some(Row::new(
+                &self.chain,
+                news.heard,
+                key,
+                velocity,
+                tick,
+                |_| length,
+            ));
+        }
+        self.pitched = number(news.heard, PITCH) != 0;
         let tick = self.row(self.state(true)).strike.start;
         let meter = news.ask.bars().at(tick).signature;
-        let range = key_range(news.heard);
-        let pictures = controls || self.meter != meter || self.range != range;
-        self.meter = meter;
-        self.range = range;
+        let controls = changed || newest.is_some() || self.meter != meter;
+        let pictures = controls || moved || self.bpm != news.song.bpm;
+        (self.meter, self.bpm) = (meter, news.song.bpm);
         Wants { pictures, controls }
     }
 
     fn scales(&self, shown: &Shown) -> Vec<(&'static str, f32)> {
         let row = self.row(self.state(shown.is_on));
-        vec![("beats", beats_for(row.release() - row.strike.start))]
+        vec![("beats", beats_for(row.span()))]
     }
 
     fn grounds(&self, layout: Layout) -> Vec<Frame> {
@@ -283,21 +370,23 @@ impl Alive for Repeater {
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
         let row = self.row(self.state(shown.is_on));
         let [keys, echoes] = card_frames(layout);
-        let plot = pictures::Plot::new(row, shown.scale("beats"), self.pitched);
-        let mut range = range_picture(shown, keys, RANGE, Vec::new());
-        range.of.push(f64::from(u8::from(shown.is_on)));
+        let plot = self.plot(row, shown.scale("beats"));
+        let sounds = self.strikes.sounds.iter().filter(|_| shown.is_on);
+        let lit = sounds.map(|note| note.key).collect();
         vec![
-            pictures::plot(row, plot, self.meter, shown.is_on),
-            range,
+            pictures::plot(row, plot, self.meter, shown),
+            range_picture(shown, keys, RANGE, lit),
             pictures::echo_cells(row, echoes, shown.is_on),
+            pictures::playing(row, plot, self.lit(shown.is_on)),
         ]
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let state = self.state(shown.is_on);
         let row = self.row(state);
-        let plot = pictures::Plot::new(row, shown.scale("beats"), self.pitched);
+        let plot = self.plot(row, shown.scale("beats"));
         let mut words = pictures::axis_words(row, plot, self.meter, state);
+        words.extend(pictures::measure_words(row, plot, shown));
         words.push(pictures::readout(row, self.meter, layout, shown.is_on));
         words
     }
@@ -308,7 +397,7 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
     let shown = live.read(cx).shown();
     let own = shown.own::<Repeater>();
     let row = own.row(own.state(shown.is_on));
-    let plot = pictures::Plot::new(row, panel.scale("beats", cx), own.pitched);
+    let plot = own.plot(row, panel.scale("beats", cx));
     let description = format!(
         "{} · {}",
         pictures::echo_words(row),
@@ -321,7 +410,12 @@ fn stage(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Div {
                 .role(gpui::Role::Group)
                 .aria_label(description),
         )
-        .children(pictures::notice(row, plot))
+        .child(pictures::grips(
+            panel.parameters.read(cx),
+            row,
+            plot,
+            &shown,
+        ))
 }
 
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
