@@ -283,12 +283,15 @@ impl MidiChain {
             .eq(other.stages.iter().map(|stage| (stage.slot, stage.effect)))
     }
 
-    /// Keep gates and echoes for settings edits in the same rack and song context.
+    /// Keep gates and echoes for settings edits in the same rack and song context. What comes
+    /// before them decides which notes are held, and a turn there is heard without a new key.
     pub fn keeps_timing_of(&self, other: &Self) -> bool {
+        let timed = self
+            .stages
+            .iter()
+            .position(|s| matches!(s.effect, MidiEffect::Arpeggiator | MidiEffect::NoteRepeater));
         self.same_stages(other)
-            && self.stages.iter().any(|s| {
-                matches!(s.effect, MidiEffect::Arpeggiator | MidiEffect::NoteRepeater)
-            })
+            && timed.is_some_and(|i| self.stages[..i] == other.stages[..i])
             && self.bars == other.bars
             && self.tempo == other.tempo
             // A turn of More Scales can start or stop reading the song's keys.
