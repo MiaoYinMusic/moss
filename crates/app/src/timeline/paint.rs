@@ -1537,6 +1537,7 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             ),
         );
         if range.intersects(&area) {
+            let range = editor_paint::at_least_a_pixel(painter.window, range);
             let color = if shown.is_on { color } else { theme::control() };
             painter.clipped(area, |painter| painter.rounded(range, 4.0, color));
         }

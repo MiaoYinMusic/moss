@@ -68,6 +68,7 @@ use crate::timeline::Timeline;
 use crate::timeline::global_tracks::GlobalTrack;
 use crate::timeline::grid::Snap;
 use crate::timeline::paint::clip_title_bottom;
+use crate::timeline::ruler::Locators;
 use crate::timeline::viewport::Viewport;
 
 struct Rig<'a> {
@@ -1104,6 +1105,41 @@ fn moving_a_cycle_keeps_a_length_changed_during_the_drag(cx: &mut TestAppContext
     r.cx.simulate_mouse_move(to, MouseButton::Left, none);
     r.cx.simulate_mouse_up(to, MouseButton::Left, none);
     assert_eq!(r.cycle(), (BAR, 6 * BAR, true));
+}
+
+#[gpui::test]
+fn a_cycle_thinner_than_a_pixel_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let window = rig.cx.window_handle();
+        rig.cx.simulate_window_scale_factor_change(window, scale);
+        rig.cx.run_until_parked();
+        for step in 0..16 {
+            let start = (400 + 17 * step) * BAR / 100;
+            let cycle = Locators {
+                start,
+                end: start + TICKS_PER_QUARTER,
+                is_on: true,
+            };
+            rig.timeline.update(rig.cx, |timeline, cx| {
+                let extent = timeline.extent(cx);
+                timeline.viewport.zoom_at(0., 1e-9, extent);
+                timeline.set_cycle(cycle, cx);
+            });
+            rig.cx.run_until_parked();
+            let strip = rig.timeline(|timeline| timeline.areas.cycle);
+            let is_there = rig.cx.update(|window, _| {
+                window.painted_quads().iter().any(|quad| {
+                    let bounds = quad.bounds.map(|v| px(v.0 / scale));
+                    quad.background.as_solid() == Some(crate::widgets::theme::cycle())
+                        && strip.contains(&bounds.center())
+                        && quad.bounds.size.width.0 >= 1.
+                        && quad.bounds.size.height.0 >= 1.
+                })
+            });
+            assert!(is_there, "at {scale}, step {step}");
+        }
+    }
 }
 
 #[gpui::test]
