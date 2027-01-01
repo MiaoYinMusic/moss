@@ -11085,6 +11085,8 @@ msgstr "其他人"
 msgid "sound can go into a bus or the main output, not into another track"
 msgstr "声音可以送到总线或主输出，不能送到其他轨道"
 
+# A key of the keyboard, for a screen reader.
+msgctxt "key"
 msgid "sounds"
 msgstr "发声"
 

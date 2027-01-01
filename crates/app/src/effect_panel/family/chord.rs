@@ -667,7 +667,7 @@ fn below(panel: &Panel, cx: &Context<Panel>) -> Div {
         (goes.map(|(voice, _)| voice), stroke.has(at))
     });
     let voice = voice.map(|n| crate::widgets::parameters::name_of(&OF_KEYS[n]).to_owned());
-    let sounds = sounds.then(|| t!("sounds").to_owned());
+    let sounds = sounds.then(|| t!("sounds" as key).to_owned());
     let name = [t!("Output").to_owned(), key_name(at)];
     let name: Vec<_> = name.into_iter().chain(sounds).chain(voice).collect();
     let touch = Touch {
