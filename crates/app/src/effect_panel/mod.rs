@@ -1102,7 +1102,7 @@ impl Panel {
                 p.say_places()
             });
             let live = live.clone();
-            cx.new(|_| Dots { live, places })
+            cx.new(|_| Dots::new(live, places))
         });
         let motion = wave::Motion::default();
         let live = (data.effect == Face::Instrument(Instrument::WaveSynth)).then(|| {

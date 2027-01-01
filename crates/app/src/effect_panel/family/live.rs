@@ -1,12 +1,12 @@
 //! Pictures and readings that can move without redrawing the controls.
 
 use super::super::drawing::{Kept, Shape, dot, orbit};
-use super::super::{Panel, PanelData, Rect, look, parts, room};
+use super::super::{Panel, PanelData, Pos, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, Hsla, Task, Window, canvas, div, point, prelude::*,
-    px, rgb, size,
+    App, Context, Div, Entity, EventEmitter, Hsla, MouseMoveEvent, Task, Window, canvas, div,
+    point, prelude::*, px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
 use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
@@ -174,6 +174,7 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub heard: &'a BTreeMap<u16, f64>,
     pub meters: Meters,
     pub is_on: bool,
+    pub is_browsing: bool,
     /// The zones, the name of the side chain, and what the place of this device asks of a preset.
     /// Its `values` have only what the parameters do not know, such as the chord of a key.
     pub data: &'a PanelData,
@@ -277,6 +278,11 @@ pub(in crate::effect_panel) trait Alive: Any {
     /// The cards that have pictures. Their faces lie below the pictures, and the controls of such
     /// a card are in a `look::open_card`.
     fn grounds(&self, _: &Shown, _: Layout) -> Vec<Frame> {
+        Vec::new()
+    }
+
+    /// How far modulation can move a ring that is on this page.
+    fn arcs(&self, _: &Shown) -> Vec<RingArc> {
         Vec::new()
     }
 
@@ -516,6 +522,7 @@ impl Live {
             heard: &self.heard,
             meters: self.meters,
             is_on: !self.data.bypassed,
+            is_browsing: self.browsing,
             data: &self.data,
             song: self.song,
             open: self.open,
@@ -653,14 +660,95 @@ impl Render for Live {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub(in crate::effect_panel) struct RingArc {
+    pub knob: u16,
+    pub route: u16,
+    pub reach: [f32; 2],
+    pub offset: f32,
+    pub color: Hsla,
+    pub tip: String,
+}
+
 /// The white dots around the rings, where a curve is heard and not the setting. It lies over the
 /// controls and is drawn with them, because each of their pictures says anew where the rings are.
 pub(in crate::effect_panel) struct Dots {
     pub(in crate::effect_panel) live: Entity<Live>,
     pub(in crate::effect_panel) places: Places,
+    arcs: Vec<(Rect, RingArc)>,
+    shapes: Vec<Shape>,
+    hover: Option<(Pos, u16)>,
+    origin: Pos,
 }
 
 impl Dots {
+    pub(in crate::effect_panel) fn new(live: Entity<Live>, places: Places) -> Self {
+        Self {
+            live,
+            places,
+            arcs: Vec::new(),
+            shapes: Vec::new(),
+            hover: None,
+            origin: Pos::default(),
+        }
+    }
+
+    pub(in crate::effect_panel) fn arc_at(&self, at: Pos) -> Option<u16> {
+        self.arcs
+            .iter()
+            .filter_map(|(b, arc)| {
+                // The inside of the ring still belongs to its knob.
+                if (at - b.center()).magnitude() as f32 <= f32::from(b.size.width) * 0.5 {
+                    return None;
+                }
+                let near = parts::arcs::away_at(*b, arc.reach, arc.offset, at);
+                (near < 3.).then_some((near, arc.route))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|it| it.1)
+    }
+
+    #[cfg(test)]
+    pub(in crate::effect_panel) fn on_arc(&self, route: u16) -> Option<Pos> {
+        let (b, arc) = self.arcs.iter().find(|(_, it)| it.route == route)?;
+        let mid = (arc.reach[0] + arc.reach[1]) * 0.5;
+        Some(around(*b, mid, f32::from(b.size.width) * 0.5 + arc.offset))
+    }
+
+    fn paint(&mut self, b: Rect, w: &mut Window, cx: &App) {
+        self.origin = b.origin;
+        let live = self.live.read(cx);
+        let arcs = live.alive.arcs(&live.shown());
+        let places = self.places.borrow();
+        let arcs: Vec<_> = arcs
+            .into_iter()
+            .filter_map(|arc| {
+                let b = places.get(&arc.knob)?.bounds;
+                (b.size.width == b.size.height).then_some((b, arc))
+            })
+            .collect();
+        if self.arcs != arcs {
+            self.shapes = arcs
+                .iter()
+                .filter_map(|(b, arc)| {
+                    parts::arcs::arc_at(*b, arc.reach, arc.offset, 1.25, arc.color)
+                })
+                .collect();
+            self.arcs = arcs;
+        }
+        drop(places);
+        for (path, color) in &self.shapes {
+            w.paint_path(path.clone(), *color);
+        }
+        for (id, b, unit) in self.heard(cx) {
+            let has_arcs = self.arcs.iter().any(|(_, arc)| arc.knob == id);
+            let radius = f32::from(b.size.width) * 0.5 + if has_arcs { 6.5 } else { 4. };
+            let silver = Hsla::from(rgb(look::SILVER)).opacity(0.45);
+            orbit(w, b, radius, 1.2, silver);
+            dot(w, around(b, unit, radius), 3., rgb(0xffffff).into());
+        }
+    }
+
     pub(in crate::effect_panel) fn forget(&self) {
         self.places.borrow_mut().clear();
     }
@@ -682,16 +770,40 @@ impl Dots {
 
 impl Render for Dots {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dots = cx.entity();
-        let paint = move |_, (), w: &mut Window, cx: &mut App| {
-            for (_, b, unit) in dots.read(cx).heard(cx) {
-                let radius = f32::from(b.size.width) * 0.5 + 4.;
-                let silver = Hsla::from(rgb(look::SILVER)).opacity(0.45);
-                orbit(w, b, radius, 1.2, silver);
-                dot(w, around(b, unit, radius), 3., rgb(0xffffff).into());
+        let view = cx.entity();
+        let tip = self.hover.and_then(|(at, route)| {
+            let (_, arc) = self.arcs.iter().find(|(_, arc)| arc.route == route)?;
+            let at = at - self.origin;
+            let frame = (f32::from(at.x) - 3., f32::from(at.y) - 3., 6., 6.);
+            let tip = parts::placed(frame).id(("route-tip", usize::from(route)));
+            Some(tip.tooltip(crate::widgets::tip(arc.tip.clone())))
+        });
+        let paint = move |b, (), w: &mut Window, cx: &mut App| {
+            view.update(cx, |dots, cx| dots.paint(b, w, cx));
+            if view.read(cx).arcs.is_empty() && view.read(cx).hover.is_none() {
+                return;
             }
+            let view = view.downgrade();
+            w.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.bubble() {
+                    let _ = view.update(cx, |dots, cx| {
+                        let next = dots.arc_at(event.position);
+                        let moved = dots
+                            .hover
+                            .is_some_and(|(at, _)| (event.position - at).magnitude() > 2.);
+                        if dots.hover.map(|it| it.1) != next || moved {
+                            dots.hover = next.map(|id| (event.position, id));
+                            cx.notify();
+                        }
+                    });
+                }
+            });
         };
-        canvas(|_, _, _| (), paint).size_full()
+        div()
+            .relative()
+            .size_full()
+            .child(canvas(|_, _, _| (), paint).size_full())
+            .children(tip)
     }
 }
 
