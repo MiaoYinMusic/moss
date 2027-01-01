@@ -275,6 +275,31 @@ pub(in crate::effect_panel) fn mix(frame: i64) -> [f32; 2] {
     })
 }
 
+/// Snare on two and four, with ghost notes and hats in the same room.
+pub(super) fn snare(frame: i64) -> [f32; 2] {
+    let beat = beat_of(frame);
+    let main = last(&[(1., -8.), (3., -7.), (5., -8.), (7., -7.)], beat);
+    let ghost = last(&[(0.5, -28.), (2.5, -30.), (4.5, -28.), (6.5, -30.)], beat);
+    let snare = fall(main.0, main.1, 105.).max(fall(ghost.0, ghost.1, 155.));
+    let hat = fall(beat.rem_euclid(0.5) * 60. / BPM, -32., 180.);
+    let room = 10_f64.powf(-58. / 20.);
+    std::array::from_fn(|side| {
+        let hiss = noise(frame, side as i64);
+        let bright = hiss - noise(frame - 1, side as i64);
+        (snare.max(room) * hiss + 0.5 * hat * bright) as f32
+    })
+}
+
+/// A bass under the kick, with a note on each beat.
+pub(super) fn bass(frame: i64) -> [f32; 2] {
+    let beat = beat_of(frame);
+    let hertz = [55., 55., 65.4, 49.][beat as usize % 4];
+    let ago = beat.fract() * 60. / BPM;
+    let phase = std::f64::consts::TAU * hertz * ago;
+    let gain = fall(ago, -8., 12.);
+    [phase.sin(), phase.cos()].map(|x| (gain * x) as f32)
+}
+
 /// A factory preset on a track, with some of its numbers changed.
 #[cfg(feature = "capture")]
 pub(super) fn preset(

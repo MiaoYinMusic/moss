@@ -15,6 +15,8 @@ use std::collections::VecDeque;
 pub(super) mod bench;
 pub(super) mod compressor;
 #[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod gate;
+#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod limiter;
 #[cfg(test)]
 mod test_parts;
