@@ -1060,6 +1060,7 @@ fn sampler_panel_cuts_nothing_in_another_song(cx: &mut TestAppContext) {
     let mut data = view.read_with(cx, |v, cx| v.get(7).unwrap().panel.read(cx).data.clone());
     let transients = [18_000, 24_000].map(|frame| Transient {
         frame,
+        loudest: frame,
         strength: 0.5,
     });
     let hits = std::sync::Arc::new(Analysis {
@@ -1093,10 +1094,12 @@ fn sampler_panel_sensitivity_previews_cached_hits_and_escape_keeps_the_set(
                 transients: vec![
                     Transient {
                         frame: 18000,
+                        loudest: 18000,
                         strength: 0.2,
                     },
                     Transient {
                         frame: 24000,
+                        loudest: 24000,
                         strength: 1.,
                     },
                 ],
@@ -1250,6 +1253,7 @@ fn sampler_panel_cuts_at_hits_as_soon_as_they_are_known(cx: &mut TestAppContext)
     assert!(events.try_recv().is_err());
     let hit = |frame| Transient {
         frame,
+        loudest: frame,
         strength: 1.,
     };
     let analysis = std::sync::Arc::new(Analysis {
@@ -1468,7 +1472,11 @@ fn sampler_panel_hits_that_arrive_during_a_drag_wait_for_its_end(cx: &mut TestAp
         let to = at + point(px(30.), px(0.));
         cx.simulate_mouse_down(at, MouseButton::Left, none);
         cx.simulate_mouse_move(to, MouseButton::Left, none);
-        let hit = |frame, strength| Transient { frame, strength };
+        let hit = |frame, strength| Transient {
+            frame,
+            loudest: frame,
+            strength,
+        };
         let analysis = std::sync::Arc::new(Analysis {
             mode: moss_project_model::FlexMode::Slicing,
             transients: vec![hit(16000, 1.), hit(20000, 0.1)],
@@ -1938,6 +1946,7 @@ fn leaving_slice_mode_cancels_the_wait_for_hits(cx: &mut TestAppContext) {
             mode: moss_project_model::FlexMode::Slicing,
             transients: vec![moss_project_session::Transient {
                 frame: 24000,
+                loudest: 24000,
                 strength: 1.,
             }],
         }))
