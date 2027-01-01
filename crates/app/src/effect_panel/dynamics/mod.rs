@@ -219,11 +219,12 @@ impl Pass {
 
     /// Where one is in the song, below the history.
     pub fn beat_words(&self, (x, y, w, h): Frame) -> impl Iterator<Item = (Frame, Div)> {
+        let long = if w < 40. * QUARTERS as f32 { 10 } else { 100 };
         self.beats.iter().filter_map(move |beat| {
             let (bar, number) = beat.word?;
             let (says, color) = match number {
                 // From there on the word has no room.
-                1 if bar < 100 => (format!("{} {bar}", t!("Bar")), look::INK),
+                1 if bar < long => (format!("{} {bar}", t!("Bar")), look::INK),
                 1 => (bar.to_string(), look::INK),
                 _ => (format!("{bar}.{number}"), AXIS),
             };
