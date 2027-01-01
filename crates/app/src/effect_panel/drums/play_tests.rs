@@ -400,3 +400,26 @@ fn a_window_lights_what_the_song_plays(cx: &mut TestAppContext) {
     });
     assert_eq!(is_dark, (0., true));
 }
+
+/// Bypass ends each sound at once, and then the device says nothing more.
+#[gpui::test]
+fn bypass_ends_what_the_window_shows(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let seen = |stand: &Stand, cx: &VisualTestContext| {
+        stand.desk.own::<Beat, _>(stand.slot, cx, |beat| {
+            let heard = &beat.heard;
+            (heard.at.is_some(), heard.levels.unwrap()[0] > -60.)
+        })
+    };
+    stand.desk.frame(20, cx);
+    stand.desk.play();
+    stand.desk.frame(120, cx);
+    assert_eq!(seen(&stand, cx), (true, true), "the Kick sounds");
+    for bypassed in [true, false] {
+        stand.desk.rig.bypass_plugin(stand.slot, bypassed).unwrap();
+        for _ in 0..3 {
+            stand.desk.frame(30, cx);
+        }
+        assert_eq!(seen(&stand, cx), (false, false), "{bypassed}");
+    }
+}
