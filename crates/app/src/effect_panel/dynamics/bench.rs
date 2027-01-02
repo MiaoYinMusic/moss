@@ -152,8 +152,9 @@ impl Bench {
 impl Ask for Bench {
     fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
         let mut slices = vec![EffectSlice::default(); 1023];
-        let count = self.controls.since(*seen, &mut slices);
-        slices.truncate((count - *seen) as usize);
+        let known = self.controls.history_begins().max(*seen);
+        let count = self.controls.since(known, &mut slices);
+        slices.truncate((count - known) as usize);
         *seen = count;
         let quarters = |at: i64| at as f64 / RATE * BPM / 60.;
         let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);

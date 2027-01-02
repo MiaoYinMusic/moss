@@ -4,7 +4,6 @@ use super::parts::Frame;
 use super::pull::Pull;
 use super::*;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::button;
 use crate::widgets::words::Text;
 use gpui::{FontWeight, Stateful};
 
@@ -12,9 +11,10 @@ impl Panel {
     pub(super) fn title_side_chain(&self, layout: Layout, cx: &Context<Self>) -> (Frame, Div) {
         let label = t!("Side Chain");
         let source = self.data.side_chain.as_deref().unwrap_or(t!("None"));
-        let face = button("", false)
+        let face = look::plain_button(false, false)
             .min_w_0()
-            .px(px(10.))
+            .pl(px(16.))
+            .pr(px(10.))
             .gap(px(6.))
             .child(div().min_w_0().truncate().child(source.to_owned()))
             .child(
@@ -25,8 +25,7 @@ impl Panel {
         let menu = instrument::named(face, "side-chain".into(), label)
             .w_auto()
             .aria_value(source.to_owned())
-            .tooltip(widgets::tip(source.to_owned()))
-            .hover(|s| s.bg(theme::control_hover()));
+            .tooltip(widgets::tip(source.to_owned()));
         let slot = self.data.slot;
         let menu = self.pressed(menu, "side-chain", cx, move |_, at, _, cx| {
             cx.stop_propagation();
@@ -75,11 +74,10 @@ impl Panel {
         let name = name.look_up();
         let unit = knob.to_unit(params.value(id)) as f32;
         let quiet = look::is_quiet(params, id);
-        // The Wave Synth keeps its colors.
-        let is_look = self.family.is_some();
-        let is_held = is_look && params.holds(id);
-        let on = !is_look || !self.data.bypassed;
-        let others = look::hand_tag(params, id).filter(|_| is_look);
+        let is_held = params.holds(id);
+        let on = !self.data.bypassed;
+        // Else the name of somebody else stands on a frame.
+        let others = look::hand_tag(params, id).filter(|_| !params.has_frames());
         let slider = area(x - 5., 1., track + 10., 22.).cursor_pointer().child(
             area(5., 9., track, 4.)
                 .rounded_full()
@@ -146,6 +144,7 @@ impl Panel {
             .as_ref()
             .and_then(|(family, _)| (family.aside)(self));
         let family = self.family.is_some();
+        let has_look = self.has_look();
         let button = |id: &'static str, name: &'static str, shape, color| {
             centered()
                 .size(px(26.))
@@ -160,7 +159,7 @@ impl Panel {
                 .hover(move |s| s.bg(theme::control_hover()))
                 .child(icon(shape, 18., color))
         };
-        let (color, behind) = if family {
+        let (color, behind) = if has_look {
             let (color, behind) = look::power(on);
             (color, Some(behind))
         } else if on {
@@ -203,7 +202,7 @@ impl Panel {
             .gap(px(10.))
             .px(px(8.))
             .border_b_1()
-            .border_color(if family {
+            .border_color(if has_look {
                 look::title_edge()
             } else {
                 theme::outline()

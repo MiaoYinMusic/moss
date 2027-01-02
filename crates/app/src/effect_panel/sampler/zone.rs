@@ -34,6 +34,14 @@ pub(super) struct State {
     rows: Waves,
 }
 
+impl State {
+    pub(super) fn forget(&mut self) {
+        self.first.set(0);
+        self.chosen.set(None);
+        self.wheel.set(0.);
+    }
+}
+
 fn recordings(data: &PanelData, first: ZoneId) -> impl Iterator<Item = &ZoneView> {
     let zone = data.zones.iter().filter(move |view| view.id == first);
     let turns = data
@@ -245,7 +253,7 @@ fn wave_button(panel: &Panel, open: &ZoneView, cx: &Context<Panel>) -> Div {
     let button = parts::placed((x, y, button_wide, high)).child(face);
     div().child(button).when(damaged, |wave| {
         let place = parts::placed((x + button_wide + 4., y + 17., 164., 24.));
-        wave.child(place.child(files::replace(panel, id, cx)))
+        wave.child(place.child(files::replace(panel, open, cx)))
     })
 }
 

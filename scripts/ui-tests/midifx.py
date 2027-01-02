@@ -1,4 +1,4 @@
-"""Two players edit one arpeggio and a chord, compare bounces, write the notes and undo."""
+"""Two players edit MIDI effects, compare bounces, write the notes and undo."""
 import math
 import re
 import struct
@@ -36,6 +36,19 @@ def choose_preset(name):
     """In the browser of the window, which takes the keys."""
     return ("click #preset-name", "wait-for #shelf-favorites", "type " + name, "key enter",
             "wait-idle", "key enter", "wait-for #preset-next", "wait-idle")
+
+
+def midi_number(state, effect, name, default=None):
+    _, slot, body = state.partition(f'\n  slot "{effect}" ')
+    assert slot, state
+    knob = f'    knob "" "{name}" '
+    for line in body.splitlines()[1:]:
+        if not line.startswith("    "):
+            break
+        if line.startswith(knob):
+            return int(line[len(knob):].removesuffix(" ticks"))
+    assert default is not None, state
+    return default
 
 
 together("size 1440,928", "size 1440,928")
@@ -113,6 +126,39 @@ for effect in ("Chord", "Transposer", "Velocity", "Note Repeater", "Randomizer")
         expect("    fields {3460: 60.0, 3461: 67.0, 3462: 71.0, 3463: 74.0, 3464: 79.0}")
         anna.do("key cmd-z", "wait-idle")
         assert agree() == stored
+    elif effect == "Transposer":
+        anna.do(*choose_preset("Minor Scale"))
+        minor = expect('knob "" "Scale" Minor\n')
+        # The first F sharp is 108 points left of center, in the upper part of the lower keyboard.
+        anna.do("click #transposer-keys+-108,-14", "wait-idle")
+        agree('knob "" "More Scales" Own Notes\n', 'knob "" "Own F♯" On\n')
+        anna.do("key cmd-z", "wait-idle")
+        assert expect('knob "" "Scale" Minor\n') == minor
+    elif effect == "Velocity":
+        anna.do(*choose_preset("Softer Touch"))
+        gentle = '    knob "" "Curve" −35 %'
+        expect(gentle + "\n")
+        anna.do("drag #curve #curve+0,-18", "wait-idle")
+        changed = agree()
+        curve = re.search(r'^    knob "" "Curve" (-?\d+) %$', changed.replace("−", "-"), re.MULTILINE)
+        assert curve and int(curve[1]) > -35, changed
+    elif effect == "Note Repeater":
+        anna.do(*choose_preset("Dotted Echo"))
+        expect('knob "" "Repeats" 4\n')
+        anna.do("drag #repeats #repeats+90,0", "wait-idle")
+        repeated = agree()
+        assert midi_number(repeated, effect, "Repeats") == 5, repeated
+    elif effect == "Randomizer":
+        anna.do(*choose_preset("Piano Hands"))
+        expect('knob "" "Human Timing" 12 ticks\n')
+        anna.do("drag #human-timing #human-timing+25,0", "wait-idle")
+        timed = agree()
+        assert midi_number(timed, effect, "Human Timing") > 12, timed
+        # The state omits knobs that still have their default value.
+        seed = midi_number(timed, effect, "Seed", default=1)
+        anna.do("click #die-3053", "wait-idle")
+        rolled = agree()
+        assert midi_number(rolled, effect, "Seed", default=1) != seed, rolled
     anna.do("move 410,158", "shot " + effect.replace(" ", "") + ".png", "click #effect-close")
     expect(f'slot "{effect}" of "everybody"')
 anna.do('drag "Chord" "Arpeggiator" 420', "wait-idle", "shot moved.png")

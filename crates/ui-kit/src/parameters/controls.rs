@@ -354,16 +354,6 @@ impl Parameters {
 
     /// Panics for an unknown parameter ID.
     pub fn control(&self, id: u16, compact: bool) -> Div {
-        self.sized(id, compact, 42.)
-    }
-
-    /// A knob whose ring is so wide, with its name and its value.
-    /// Panics for an unknown parameter ID.
-    pub fn dial(&self, id: u16, ring: f32) -> Div {
-        self.sized(id, false, ring)
-    }
-
-    fn sized(&self, id: u16, compact: bool, width: f32) -> Div {
         let p = self.parameter(id);
         let value = self.value(id);
         let root = centered().relative().size_full().flex_col();
@@ -445,7 +435,7 @@ impl Parameters {
                     .child(
                         div()
                             .relative()
-                            .size(px(width))
+                            .size(px(42.))
                             .when(quiet, |ring| ring.opacity(0.45))
                             .child(
                                 canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, 3., w))
@@ -474,7 +464,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let items = self.items(id);
-        let open = p.item(self.value(id));
+        let open = self.turned_line(id, p.item(self.value(id)));
         let cols = columns(items.len());
         let rows = items.len().div_ceil(cols);
         let width = cols as f32 * 106. + 12.;
@@ -489,8 +479,8 @@ impl Parameters {
             .shadow_lg()
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
-        for (i, &name) in items.iter().enumerate() {
-            let name = text::item_of(p, name);
+        for i in 0..items.len() {
+            let name = text::item_of(p, items[self.turned_line(id, i)]);
             let selected = open == i;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
@@ -509,7 +499,7 @@ impl Parameters {
             .child(name)
             .on_mouse_down(
                 MouseButton::Left,
-                self.listener(move |p, _, _, cx| p.choose(id, i, cx)),
+                self.listener(move |p, _, _, cx| p.choose_line(i, cx)),
             );
             let item = choices.keys.line(i, item);
             menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
@@ -527,9 +517,11 @@ impl Parameters {
         let (items, chosen): (Vec<gpui::SharedString>, _) = match &choices.of {
             &Of::Knob(id) => {
                 let p = self.parameter(id);
-                let items = self.items(id).iter();
-                let items = items.map(|&item| text::item_of(p, item).into()).collect();
-                (items, Some(p.item(self.value(id))))
+                let all = self.items(id);
+                let lines = (0..all.len()).map(|line| all[self.turned_line(id, line)]);
+                let items = lines.map(|item| text::item_of(p, item).into()).collect();
+                let chosen = self.turned_line(id, p.item(self.value(id)));
+                (items, Some(chosen))
             }
             Of::Own(list) => (list.items.clone(), list.chosen),
         };
@@ -552,7 +544,13 @@ impl Parameters {
             let is_chosen = chosen == Some(i);
             let line = div().flex_none().h(ROW).flex().items_center();
             let sign = match &look {
-                Lines::Signs(sign) => Some(sign(i).flex_none()),
+                Lines::Signs(sign) => {
+                    let item = match choices.of {
+                        Of::Knob(id) => self.turned_line(id, i),
+                        Of::Own(_) => i,
+                    };
+                    Some(sign(item).flex_none())
+                }
                 _ => None,
             };
             let line = match look {
@@ -574,6 +572,20 @@ impl Parameters {
                     ),
             };
             let line = line
+                .when(
+                    matches!(&look, Lines::Groups(starts) if starts.contains(&i)),
+                    |d| {
+                        d.relative().child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(6.))
+                                .right(px(6.))
+                                .h(px(1.))
+                                .bg(gpui::rgba(0xffffff24)),
+                        )
+                    },
+                )
                 .rounded(px(5.))
                 .cursor_pointer()
                 .whitespace_nowrap()
@@ -693,17 +705,18 @@ impl Parameters {
     /// A face for each item of a choice, which a press chooses. The chosen one is the stop for Tab.
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
-        self.each_item_of(frame, id, usize::MAX, face)
+        self.each_item_of(frame, id, usize::MAX, |_, label, on| face(label, on))
     }
 
-    /// The same for the first `count` items. A later one is there only while it is chosen, such as
-    /// one that says what other numbers have made and that nobody can choose.
+    /// The same for the first `count` items, with the place of each for a button that has its own
+    /// picture. A later one is there only while it is chosen, such as one that says what other
+    /// numbers have made and that nobody can choose.
     pub fn each_item_of(
         &self,
         frame: Div,
         id: u16,
         count: usize,
-        face: impl Fn(&'static str, bool) -> Div,
+        face: impl Fn(usize, &'static str, bool) -> Div,
     ) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
         if !self.is_asked() {
@@ -715,7 +728,7 @@ impl Parameters {
         let items = items.filter(|(i, _)| *i < count || *i == open);
         frame.children(items.map(|(i, &label)| {
             let label = text::item_of(p, label);
-            self.target(face(label, open == i), Target::Tab(id, i))
+            self.target(face(i, label, open == i), Target::Tab(id, i))
         }))
     }
 

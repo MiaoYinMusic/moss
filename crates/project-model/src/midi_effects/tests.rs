@@ -1874,10 +1874,14 @@ fn triads_are_right_on_every_degree() {
 
 #[test]
 fn the_song_key_is_that_of_the_strike() {
-    let mut chain = chain(vec![stage(Transposer, &[(4289, 1), (3022, 5)])]);
-    let mut keys = Keys::default();
-    keys.set(BAR, Some(crate::KeySignature::parse("A minor")));
-    chain.keys = keys;
+    let minor = KeySignature::parse("A minor").unwrap();
+    let flat = KeySignature::parse("Db major").unwrap();
+    let chain = MidiChain::alone(Transposer, &[(4289, 1.), (3022, 5.)].into())
+        .with_key_at(BAR, minor)
+        .with_key_at(2 * BAR, flat);
+    assert_eq!(chain.song_key(BAR - 1), KeySignature::default());
+    assert_eq!(chain.song_key(BAR), minor);
+    assert_eq!(chain.song_key(2 * BAR).tonic().to_string(), "Db");
     let notes = [0, BAR - 1, BAR].map(|at| note(at, at + 100, 61 + 12 * (at / BAR) as u8, 100));
     let heard = chain.score(&music(notes.to_vec()), [2 * BAR]).notes();
     assert_eq!(keys_of(&heard), [60, 60, 72]);
@@ -1944,6 +1948,17 @@ fn touch_says_what_the_player_does() {
     }
     let above = [(3031, 90.), (4323, 60.)].into();
     assert_eq!([59, 60].map(|key| touch(&above, key, 20)), [20, 90]);
+}
+
+#[test]
+fn a_chain_with_other_knobs_keeps_the_luck_of_its_place() {
+    let knobs: BTreeMap<u16, f64> = [(3050, 24.), (3051, 90.)].into();
+    let of = |ordinal| chain(vec![Stage::new(Randomizer, knobs.clone(), vec![], ordinal)]);
+    let other = Stage::new(Randomizer, BTreeMap::new(), vec![], 1);
+    let other = chain(vec![other]).with_knobs(&knobs);
+    assert!(other == of(1) && other != of(0));
+    let plays = |chain: MidiChain| chain.plays(&[note(0, Q, 60, 64)], Q);
+    assert_ne!(plays(other), plays(of(0)));
 }
 
 #[test]
@@ -2592,7 +2607,14 @@ fn the_lights_say_when_a_chord_begins_and_restore_it_after_a_seek() {
         kind: MidiLightKind::Clear,
     };
     assert_eq!(jumped[..2], [clear, begins(S)]);
-    assert!(jumped.contains(&input(seek, 64)));
+    let held = MidiLight {
+        kind: MidiLightKind::Again {
+            key: 64,
+            velocity: 100,
+        },
+        ..input(2 * S, 64)
+    };
+    assert!(jumped.contains(&held));
 }
 
 #[test]
@@ -2627,7 +2649,7 @@ fn the_lights_keep_the_chord_of_carried_keys() {
             (
                 at,
                 0,
-                MidiLightKind::Note {
+                MidiLightKind::Again {
                     key: 60,
                     velocity: 100,
                 },
@@ -2656,6 +2678,13 @@ fn a_light_comes_out_as_it_went_in() {
                 MidiLightKind::Note {
                     key: 0,
                     velocity: 0,
+                },
+            ),
+            (
+                8,
+                MidiLightKind::Again {
+                    key: 127,
+                    velocity: 127,
                 },
             ),
         ] {
@@ -2716,7 +2745,7 @@ fn two_windows_read_every_strike() {
         let notes = seen[0].iter().filter(move |light| light.passed == passed);
         notes.filter_map(|light| match light.kind {
             MidiLightKind::Note { key, velocity } => Some((light.tick, key, velocity)),
-            MidiLightKind::Step(_) | MidiLightKind::Begins | MidiLightKind::Clear => None,
+            _ => None,
         })
     };
     // What goes in, what the first one makes of it, and what one hears.
@@ -2731,10 +2760,32 @@ fn two_windows_read_every_strike() {
     assert_eq!(notes(2).collect::<Vec<_>>(), heard);
     let steps = seen[0].iter().filter_map(|light| match light.kind {
         MidiLightKind::Step(step) => Some((light.tick, light.passed, step)),
-        MidiLightKind::Note { .. } | MidiLightKind::Begins | MidiLightKind::Clear => None,
+        _ => None,
     });
     let expected = (0..32).map(|i| (i * S, 1, i as usize % 16));
     assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
+}
+
+#[test]
+fn a_cursor_of_other_lights_reads_all_of_these() {
+    let light = |tick| MidiLight {
+        tick,
+        passed: 1,
+        kind: MidiLightKind::Step(3),
+    };
+    let [old, new] = [3, 5].map(|count| {
+        let lights = MidiLights::default();
+        (0..count).for_each(|tick| lights.show(light(tick)));
+        lights
+    });
+    for (from, to, count) in [(&old, &new, 5), (&new, &old, 3)] {
+        let mut cursor = from.now();
+        assert!(from.knows(cursor) && !to.knows(cursor));
+        let mut seen = Vec::new();
+        to.read(&mut cursor, |light| seen.push(light.tick));
+        assert_eq!(seen, (0..count).collect::<Vec<_>>());
+        assert_eq!(cursor, to.now());
+    }
 }
 
 /// A window that was away forgets the lights it saw before the gap.
@@ -2774,8 +2825,9 @@ fn lights_overwritten_during_a_read_are_cleared_before_the_next_light() {
     };
     for written in [259, 261] {
         let lights = MidiLights::default();
+        let first = lights.now();
         (0..6).for_each(|tick| lights.show(light(tick)));
-        let mut cursor = 0;
+        let mut cursor = first;
         let mut seen = Vec::new();
         lights.read(&mut cursor, |event| {
             seen.push(event);
@@ -2785,10 +2837,10 @@ fn lights_overwritten_during_a_read_are_cleared_before_the_next_light() {
         });
         if written == 259 {
             assert_eq!(seen, [light(0), clear(4), light(4), light(5)]);
-            assert_eq!(cursor, 6);
+            assert_eq!(cursor, first + 6);
         } else {
             assert_eq!(seen, [light(0)]);
-            assert_eq!(cursor, 1);
+            assert_eq!(cursor, first + 1);
             seen.clear();
             lights.read(&mut cursor, |event| seen.push(event));
             assert_eq!(seen[..2], [clear(6), light(6)]);
@@ -2813,13 +2865,15 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
             count += 1;
             match light.kind {
                 MidiLightKind::Clear => held.clear(),
-                MidiLightKind::Note { key, velocity } if velocity != 0 => {
+                MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity }
+                    if velocity != 0 =>
+                {
                     held.push((light.passed, key));
                 }
                 MidiLightKind::Note { key, .. } => {
                     held.retain(|note| *note != (light.passed, key));
                 }
-                MidiLightKind::Step(_) | MidiLightKind::Begins => {}
+                _ => {}
             }
         });
         held.sort_unstable();
@@ -2838,6 +2892,38 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
     player.position(&score, Q, true, Some(9), sounding);
     assert_eq!(seen(&mut player, BAR, true), (7, chord));
     assert_eq!(seen(&mut player, BAR + 1, true), (1, vec![]));
+}
+
+#[test]
+fn seeking_into_a_note_and_its_echo_shows_when_each_began() {
+    let repeater = stage(NoteRepeater, &[(3040, 1), (3043, 1)]);
+    let score = chain(vec![repeater]).score(&music(vec![note(Q, 2 * Q, 60, 100)]), [BAR]);
+    let lights = MidiLights::default();
+    let mut player = MidiPlayer::default();
+    let seek = 7 * Q / 4;
+    player.seek(&score, seek);
+    player.run_lit(&score, seek + 1, true, &[], Some(&lights), |_, _, _| {});
+
+    let mut seen = Vec::new();
+    lights.read(&mut 0, |light| seen.push(light));
+    let lit = |tick, passed, key, velocity| MidiLight {
+        tick,
+        passed,
+        kind: MidiLightKind::Again { key, velocity },
+    };
+    assert_eq!(
+        seen,
+        [
+            MidiLight {
+                tick: seek,
+                passed: 0,
+                kind: MidiLightKind::Clear,
+            },
+            lit(Q, 0, 60, 100),
+            lit(Q, 1, 60, 100),
+            lit(Q + Q / 2, 1, 61, 85),
+        ]
+    );
 }
 
 #[test]

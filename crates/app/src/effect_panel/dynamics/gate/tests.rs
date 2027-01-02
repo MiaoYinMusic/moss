@@ -16,6 +16,24 @@ fn values(changes: &[(u16, f64)]) -> Values {
     test_parts::values(DEVICE, changes)
 }
 
+#[test]
+fn the_gate_forgets_its_history_and_max_with_the_same_device() {
+    let mut gate = Gate::default();
+    let mut bench = Bench::new(Effect::Gate, &values(&[]));
+    bench.tell(|news| gate.hear(news, Open::default()));
+    bench.play(4096, &tone(-6.), None);
+    bench.tell(|news| gate.hear(news, Open::default()));
+    assert!(gate.pass.last.is_some() && gate.pass.max.is_some());
+    bench.play(4096, &tone(-6.), None);
+
+    bench.stand(4096, &silence);
+    gate.forget();
+    bench.controls.begin_history();
+    bench.tell(|news| gate.hear(news, Open::default()));
+    assert!(gate.pass.highest_level().is_none());
+    assert!(gate.pass.max.is_none() && gate.pass.now.is_none());
+}
+
 /// Each shortest time with each longest one, in both modes, with a side chain and without.
 fn extremes(range: f64) -> impl Iterator<Item = (Values, bool)> {
     (0..64).map(move |n| {

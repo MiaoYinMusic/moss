@@ -646,6 +646,9 @@ msgstr "自动插入"
 msgid "Autopunch Mode"
 msgstr "自动插入模式"
 
+msgid "Average"
+msgstr "平均"
+
 msgid "BPM"
 msgstr "BPM"
 
@@ -778,6 +781,9 @@ msgstr "贝斯。请选取底鼓作为侧链"
 
 msgid "Beat"
 msgstr "节拍"
+
+msgid "Beat {number}"
+msgstr "第 {number} 拍"
 
 msgid "Beats"
 msgstr "节拍"
@@ -1195,6 +1201,9 @@ msgstr "更改片段颜色"
 msgid "Change Region Gain"
 msgstr "更改片段增益"
 
+msgid "Change Scale"
+msgstr "更改音阶"
+
 msgid "Change Section Color"
 msgstr "更改段落颜色"
 
@@ -1564,10 +1573,13 @@ msgid "Click"
 msgstr "节拍器"
 
 msgid "Click a key below to add a note"
-msgstr "点击下方琴键添加音符"
+msgstr "点按下方琴键添加音符"
+
+msgid "Click keys below to set Own Notes"
+msgstr "点按下方琴键自定音"
 
 msgid "Click keys to build the chord"
-msgstr "点击琴键构建和弦"
+msgstr "点按琴键构建和弦"
 
 msgid "Click the star of a plug-in to add it here."
 msgstr "点按插件旁的星标，把它添加到这里。"
@@ -2063,9 +2075,6 @@ msgstr "延迟"
 msgid "Delay Level"
 msgstr "延迟电平"
 
-msgid "Delay is in ticks, with 960 ticks per quarter note."
-msgstr "延迟以音位为单位，每个四分音符有 960 个音位。"
-
 msgid "Delete"
 msgstr "删除"
 
@@ -2487,6 +2496,9 @@ msgstr "旧唱片箱"
 msgid "Dynamics"
 msgstr "动态"
 
+msgid "Dynamics is 0 %"
+msgstr "动态为 0 %"
+
 msgid "Dynamics work with bells and shelves"
 msgstr "动态适用于钟形和搁架"
 
@@ -2499,6 +2511,9 @@ msgstr "均衡器"
 
 msgid "Each keeps its own output."
 msgstr "每个轨道保留自己的输出。"
+
+msgid "Echoes"
+msgstr "回声"
 
 msgid "Echoes for one word: automate Input"
 msgstr "只给一个词加回声：给“输入”画自动化"
@@ -2526,6 +2541,9 @@ msgstr "编辑片段"
 
 msgid "Edit Sample"
 msgstr "编辑采样"
+
+msgid "Edit scale"
+msgstr "编辑音阶"
 
 msgid "Editor"
 msgstr "编辑器"
@@ -2922,8 +2940,8 @@ msgstr "固定"
 msgid "Fixed Pitch"
 msgstr "固定音高"
 
-msgid "Fixed at 0 uses Scale. Key Track pivots at C3."
-msgstr "“固定”为 0 时使用“缩放”。“按键跟踪”以 C3 为中心。"
+msgid "Fixed replaces it"
+msgstr "已由固定力度替代"
 
 msgid "Flamenco and metal lines. Set Root"
 msgstr "弗拉门戈和金属乐的旋律。请设定“根音”"
@@ -3572,6 +3590,9 @@ msgstr "输入监听"
 msgid "Input Monitoring ({key})"
 msgstr "输入监听（{key}）"
 
+msgid "Input and output velocities"
+msgstr "输入和输出力度"
+
 msgid "Input monitoring was muted after a second at full level. Turn down the gain, then switch I or R of the track off and on again."
 msgstr "输入信号满电平超过一秒，输入监听已静音。请调低增益，然后将轨道的 I 或 R 关闭再打开。"
 
@@ -4148,6 +4169,9 @@ msgctxt "search"
 msgid "Limiter"
 msgstr "限制器 限幅器 压限"
 
+msgid "Limits"
+msgstr "限制"
+
 msgid "Line after Point {n}"
 msgstr "第 {n} 个点之后的线"
 
@@ -4617,6 +4641,9 @@ msgstr "最小化"
 
 msgid "Minimum"
 msgstr "最小"
+
+msgid "Minimum is above Maximum"
+msgstr "“最小”高于“最大”"
 
 msgid "Minor"
 msgstr "小调"
@@ -5479,6 +5506,12 @@ msgstr "没有声音"
 msgid "No Templates"
 msgstr "没有模板"
 
+msgid "No Tones · No Correction"
+msgstr "未选音符 · 不修正音高"
+
+msgid "No Tones · Unchanged"
+msgstr "未选音符 · 原音通过"
+
 msgid "No Tracks"
 msgstr "没有轨道"
 
@@ -5695,6 +5728,9 @@ msgstr "陷波 24"
 msgid "Note"
 msgstr "音符"
 
+msgid "Note Repeater"
+msgstr "Note Repeater"
+
 msgctxt "search"
 msgid "Note Repeater"
 msgstr "音符重复"
@@ -5704,6 +5740,9 @@ msgstr "音符 {key}（{velocity}）"
 
 msgid "Note {key} up"
 msgstr "松开音符 {key}"
+
+msgid "Notes"
+msgstr "音符"
 
 msgid "Nothing arrives from the device, not even silence. Connect it again, or choose another input device."
 msgstr "没有从设备收到任何数据，连静音也没有。请重新连接，或选取其他输入设备。"
@@ -6389,9 +6428,6 @@ msgstr "变调"
 msgid "Pitch Steps"
 msgstr "音高步数"
 
-msgid "Pitch and velocity changes add up with each repeat."
-msgstr "每次重复都会累加音高和力度的变化。"
-
 msgid "Pitch bend ({value})"
 msgstr "弯音（{value}）"
 
@@ -6492,6 +6528,10 @@ msgstr "播放会晚一点点开始，这样大家才能同时开始。"
 
 msgid "Playing"
 msgstr "播放中"
+
+msgctxt "midi_effect"
+msgid "Playing"
+msgstr "演奏中"
 
 msgid "Playing alone"
 msgstr "正在单独播放"
@@ -6753,6 +6793,9 @@ msgstr "随机相位"
 
 msgid "Random Velocity"
 msgstr "随机力度"
+
+msgid "Randomizer"
+msgstr "Randomizer"
 
 msgctxt "search"
 msgid "Randomizer"
@@ -7403,6 +7446,9 @@ msgstr "音阶量化"
 msgid "Scale Steps"
 msgstr "音级"
 
+msgid "Scale is 0 %"
+msgstr "缩放为 0 %"
+
 msgid "Scan Again"
 msgstr "重新扫描"
 
@@ -7711,9 +7757,6 @@ msgstr "人声里刺耳的齿音"
 
 msgid "Sharp voice and loud S sounds"
 msgstr "刺耳的人声和过重的齿音"
-
-msgid "Shift first, then round to the nearest scale tone."
-msgstr "先移调，再对齐到音阶中最近的音。"
 
 msgid "Shimmer"
 msgstr "微光"
@@ -8738,6 +8781,9 @@ msgstr "项目文件的末尾已损坏（{size} 字节），最近的一些更�
 msgid "The end of this song is damaged, and the latest changes may be missing. Opening it keeps the damaged part in a separate file."
 msgstr "这首歌曲的项目文件末尾已损坏，最近的一些更改可能丢失。打开后，损坏的部分会保存在单独的文件里。"
 
+msgid "The example shows changes in timing, velocity and pitch."
+msgstr "示例显示时序、力度和音高的变化。"
+
 msgid "The export could not be finished."
 msgstr "导出未能完成。"
 
@@ -8846,6 +8892,9 @@ msgstr "接合已取消。"
 msgid "The key of this project on the sharing server is damaged. Ask the server's owner to restore it from a backup."
 msgstr "这个项目在共享服务器上的密钥已损坏。请让服务器的所有者从备份中恢复密钥。"
 
+msgid "The key range is empty"
+msgstr "琴键范围为空"
+
 msgid "The last decibel of a finished song"
 msgstr "成品歌曲的最后一分贝"
 
@@ -8857,6 +8906,9 @@ msgstr "上一次的录音现在已在项目中。"
 
 msgid "The last recording is still being written. Try again in a moment."
 msgstr "上一次的录音仍在写入。请稍后再试。"
+
+msgid "The latest played notes show changes in timing, velocity and pitch."
+msgstr "最近弹奏的音符显示时间、力度和音高的变化。"
 
 msgid "The latest plug-in settings files and their edits may not reach the server."
 msgstr "最新的插件设置文件和相关更改可能来不及传到服务器。"
@@ -9248,6 +9300,9 @@ msgstr "没有名为“{name}”的插件组。"
 msgid "There is no preset named “{name}”."
 msgstr "没有名为“{name}”的预置。"
 
+msgid "There is no scale"
+msgstr "没有可用的音阶"
+
 msgid "There is no sound in it."
 msgstr "其中没有声音。"
 
@@ -9634,6 +9689,9 @@ msgstr "嗵嗵鼓"
 msgid "Tone"
 msgstr "音色"
 
+msgid "Too Close"
+msgstr "间距过短"
+
 msgid "Too Far for a Voice"
 msgstr "超出声部范围"
 
@@ -9701,6 +9759,9 @@ msgstr "移调 −1 个八度"
 msgid "Transpose −1 Semitone"
 msgstr "移调 −1 个半音"
 
+msgid "Transposer"
+msgstr "移调"
+
 msgctxt "search"
 msgid "Transposer"
 msgstr "移调"
@@ -9729,7 +9790,7 @@ msgid "Triplet Climb"
 msgstr "三连音攀升"
 
 msgid "True Peak"
-msgstr "真实峰值"
+msgstr "真峰值"
 
 msgid "True peak {peak} dBTP."
 msgstr "真峰值 {peak} dBTP。"
@@ -10362,6 +10423,18 @@ msgstr "以下效果不在这里运行，所以没有用到：{items}。"
 msgid "Working in Moss"
 msgstr "正在 Moss 中工作"
 
+msgid "Works when Chance is above 0 %"
+msgstr "几率大于 0 % 时生效"
+
+msgid "Works when Chance is below 100 %"
+msgstr "几率小于 100 % 时生效"
+
+msgid "Works when Dynamics is not 100 %"
+msgstr "动态不为 100 % 时生效"
+
+msgid "Works when something is left to chance"
+msgstr "有随机变化时生效"
+
 msgid "Works with Dual"
 msgstr "开启双时间时生效"
 
@@ -10376,6 +10449,9 @@ msgstr "仅对“随机”“打乱”或“几率”起作用"
 
 msgid "Works with every Voicing but As Set"
 msgstr "排列选“按设定”以外的选项时生效"
+
+msgid "Works with more than one repeat"
+msgstr "重复多于一次时生效"
 
 msgctxt "preset"
 msgid "Worn Keys"
@@ -11014,6 +11090,9 @@ msgstr "Flex 标记不能互相越过"
 msgid "give each event once, with its original controller kind"
 msgstr "每个事件只能选择一次，并保持原来的控制器类型"
 
+msgid "in the scale"
+msgstr "音阶内"
+
 msgctxt "place"
 msgid "in “{section}”"
 msgstr "在“{section}”里"
@@ -11150,6 +11229,9 @@ msgstr "不是插件设置"
 
 msgid "not built for this Mac's processor"
 msgstr "不适合这台 Mac 的处理器"
+
+msgid "not in the scale"
+msgstr "音阶外"
 
 msgctxt "music"
 msgid "notes"
@@ -11898,6 +11980,9 @@ msgctxt "event"
 msgid "unsupported time signatures"
 msgstr "不支持的拍号"
 
+msgid "up to {time}"
+msgstr "最多 {time}"
+
 msgctxt "what"
 msgid "valid CLAP audio ports"
 msgstr "有效的 CLAP 音频端口"
@@ -12015,6 +12100,12 @@ msgstr "{thing} 的 {control}"
 
 msgid "{count} More"
 msgstr "另外 {count} 个"
+
+msgid "{count} beat"
+msgstr "{count} 拍"
+
+msgid "{count} beats"
+msgstr "{count} 拍"
 
 msgid "{count} ticks, follows the tempo"
 msgstr "{count} 音位，随速度变化"
@@ -12231,6 +12322,10 @@ msgstr "{n} 个通道"
 msgid "{n} dropout"
 msgid_plural "{n} dropouts"
 msgstr[0] "中断 {n} 次"
+
+msgid "{n} echo"
+msgid_plural "{n} echoes"
+msgstr[0] "{n} 次回声"
 
 msgid "{n} file"
 msgid_plural "{n} files"

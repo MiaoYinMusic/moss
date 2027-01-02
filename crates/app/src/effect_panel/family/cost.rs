@@ -67,6 +67,10 @@ pub(crate) fn measure(show: &str) -> Option<ExitCode> {
     let case = match show {
         "arpeggiator" => midi::cost::arpeggiator(),
         "chord" => midi::cost::chord(),
+        "transposer" => midi::cost::transposer(),
+        "velocity" => midi::cost::velocity(),
+        "note-repeater" => midi::cost::note_repeater(),
+        "randomizer" => midi::cost::randomizer(),
         "compressor" => dynamics::cost::compressor(),
         "delay" => delay::cost::delay("Lead Dotted"),
         "delay-dense" => delay::cost::delay(delay::DENSE_PRESET),
@@ -128,7 +132,7 @@ fn row(
     renderer: &SharedRenderer,
     cx: &mut gpui::HeadlessAppContext,
 ) -> anyhow::Result<()> {
-    let data = |slot| preview::data(case.face, slot, case.sound.clone());
+    let data = |slot| stand::data(case.face, slot, case.sound.clone());
     let window = cx.open_window(WINDOW, |_, cx| {
         cx.new(|cx| {
             let mut panels = Panels::default();
@@ -229,7 +233,7 @@ fn row(
     Ok(())
 }
 
-fn says(name: &str, times: impl Iterator<Item = Duration>) -> String {
+pub(in crate::effect_panel) fn says(name: &str, times: impl Iterator<Item = Duration>) -> String {
     let mut times: Vec<_> = times.map(|time| time.as_secs_f64() * 1e3).collect();
     if times.is_empty() {
         return String::new();

@@ -158,15 +158,19 @@ fn undo_and_redo_give_up_a_device_pull_before_changing_the_song(cx: &mut TestApp
 /// Pulls each grip and presses Undo before the hand lets go. The song is then as before the pull,
 /// with the edit that came before it.
 fn undo_gives_up_each_grip(
-    effect: Effect,
+    device: Face,
     knobs: &[(u16, f64)],
     grips: &[(&'static str, (f32, f32))],
     cx: &mut TestAppContext,
 ) {
     let mut r = Rig::new(cx);
-    let track = TrackId::from_raw(2);
+    let (track, _) = r.clip(MIDI);
     let slot = r.document.update(r.cx, |w, cx| {
-        w.with_session(cx, |s| s.insert_effect(track, effect, None).unwrap())
+        w.with_session(cx, |s| match device {
+            Face::Fx(effect) => s.insert_effect(track, effect, None).unwrap(),
+            Face::Midi(effect) => s.insert_midi_effect(track, effect, None).unwrap(),
+            Face::Instrument(_) => unreachable!("no test pulls one here"),
+        })
     });
     r.edit(|e| {
         let knobs: Vec<_> = knobs.iter().map(|&(id, v)| (id, Some(v))).collect();
@@ -177,7 +181,7 @@ fn undo_gives_up_each_grip(
         .update(r.cx, |shell, cx| shell.open_plugin(slot, cx));
     r.frames();
     let settings = |r: &Rig| {
-        let knobs = Face::Fx(effect).parameters().iter();
+        let knobs = device.parameters().iter();
         r.cx.read(|cx| {
             let session = r.document.read(cx).session();
             let values = knobs.map(|knob| (knob.id, session.setting(slot, knob.id)));
@@ -228,13 +232,13 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_eq(cx: &mut TestAppContext) {
         ("threshold-mark", (20., 0.)),
         ("point-7", (-20., -20.)),
     ];
-    undo_gives_up_each_grip(Effect::Eq, &knobs, &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Eq), &knobs, &grips, cx);
 }
 
 #[gpui::test]
 fn undo_gives_up_a_pull_in_the_picture_of_the_limiter(cx: &mut TestAppContext) {
     let grips = [("limiter-0", (0., -20.)), ("limiter-1", (0., 20.))];
-    undo_gives_up_each_grip(Effect::Limiter, &[(0, 4.), (1, -6.)], &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Limiter), &[(0, 4.), (1, -6.)], &grips, cx);
 }
 
 #[gpui::test]
@@ -249,7 +253,7 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_gate(cx: &mut TestAppContext) {
         ("gate-3", (10., 0.)),
         ("gate-4", (10., 0.)),
     ];
-    undo_gives_up_each_grip(Effect::Gate, &knobs, &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Gate), &knobs, &grips, cx);
 }
 
 #[gpui::test]
@@ -259,7 +263,55 @@ fn undo_gives_up_a_pull_in_the_picture_of_the_gain(cx: &mut TestAppContext) {
         ("gain-width-left", (10., 0.)),
         ("gain-width-right", (-10., 0.)),
     ];
-    undo_gives_up_each_grip(Effect::Gain, &[], &grips, cx);
+    undo_gives_up_each_grip(Face::Fx(Effect::Gain), &[], &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_transposer(cx: &mut TestAppContext) {
+    let transposer = Face::Midi(MidiEffect::Transposer);
+    undo_gives_up_each_grip(transposer, &[(3020, 7.)], &[("transpose", (-40., 0.))], cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_velocity(cx: &mut TestAppContext) {
+    let grips = [
+        ("maximum", (0., 30.)),
+        ("minimum", (0., -30.)),
+        ("curve", (0., -15.)),
+        ("center", (20., 0.)),
+        ("range-grip-4323", (20., 0.)),
+        ("range-grip-4324", (-20., 0.)),
+    ];
+    let knobs = [(3032, 20.), (3033, 110.), (4321, 50.)];
+    undo_gives_up_each_grip(Face::Midi(MidiEffect::Velocity), &knobs, &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_note_repeater(cx: &mut TestAppContext) {
+    let knobs = [(3040, 6.), (3041, 4.), (3042, 0.), (3043, 2.), (4352, 70.)];
+    let grips = [
+        ("repeats", (-50., 0.)),
+        ("interval", (30., 0.)),
+        ("velocity-ratio", (0., -12.)),
+        ("pitch", (0., -6.)),
+        ("range-grip-4356", (20., 0.)),
+        ("range-grip-4357", (-20., 0.)),
+    ];
+    undo_gives_up_each_grip(Face::Midi(MidiEffect::NoteRepeater), &knobs, &grips, cx);
+}
+
+#[gpui::test]
+fn undo_gives_up_a_pull_in_the_picture_of_the_randomizer(cx: &mut TestAppContext) {
+    let knobs = [(3051, 14.), (3052, 100.), (4385, 16.), (4386, 8.)];
+    let grips = [
+        ("human-timing", (10., 0.)),
+        ("human-velocity", (0., -10.)),
+        ("delay", (10., 0.)),
+        ("random-velocity", (0., -10.)),
+        ("range-grip-4388", (20., 0.)),
+        ("range-grip-4389", (-20., 0.)),
+    ];
+    undo_gives_up_each_grip(Face::Midi(MidiEffect::Randomizer), &knobs, &grips, cx);
 }
 
 /// Gives the real song zones and supplies the panel with their waveform in memory.
@@ -659,22 +711,6 @@ fn the_division_tooltip_waits_until_its_menu_is_closed(cx: &mut TestAppContext) 
     r.frames();
     assert!(!r.is_shown("menu-division-list"));
     assert!(r.is_shown(tip));
-}
-
-#[gpui::test]
-fn a_preset_menu_shows_no_tooltip_over_its_rows(cx: &mut TestAppContext) {
-    let mut r = Rig::new(cx);
-    let (track, _) = r.clip(MIDI);
-    r.open_midi_effect(track, MidiEffect::NoteRepeater);
-    let good_for = Face::Midi(MidiEffect::NoteRepeater).presets()[0].good_for();
-    assert!(!good_for.is_empty());
-    r.click_and_draw("instrument-presets");
-    let row = r.center("preset-0");
-    r.cx.simulate_mouse_move(row, None, Modifiers::default());
-    r.cx.executor().advance_clock(Duration::from_secs(1));
-    r.frames();
-    assert!(r.is_shown("preset-list"));
-    assert!(!r.is_shown(good_for));
 }
 
 #[gpui::test]
@@ -1129,22 +1165,19 @@ fn the_window_of_every_device_knows_when_an_own_preset_has_been_changed(cx: &mut
 }
 
 #[gpui::test]
-fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
+fn the_presets_of_instruments_without_a_browser_fit_into_their_panels(cx: &mut TestAppContext) {
     let mut r = file_drag::project(cx);
     let track = r.project(|p| p.tracks_in_order()[1].id);
     // The Wave Synth has a list of its own.
     let instruments = [Instrument::Synth, Instrument::Drums, Instrument::Sampler];
-    let instruments = instruments.map(Face::Instrument);
-    let midi = MidiEffect::ALL.map(Face::Midi);
-    let all = instruments.into_iter().chain(midi);
     // In a new window they are in its browser, and that has tests of its own.
-    for face in all.filter(|&face| !shows_settings(face)) {
+    for kind in instruments
+        .into_iter()
+        .filter(|&kind| !shows_settings(Face::Instrument(kind)))
+    {
+        let face = Face::Instrument(kind);
         let slot = r.document.update(r.cx, |w, cx| {
-            w.with_session(cx, |s| match face {
-                Face::Instrument(kind) => s.insert_instrument(track, kind).unwrap(),
-                Face::Midi(effect) => s.insert_midi_effect(track, effect, None).unwrap(),
-                Face::Fx(_) => unreachable!("every effect has a browser"),
-            })
+            w.with_session(cx, |s| s.insert_instrument(track, kind).unwrap())
         });
         let device = r.project(|p| p.slot(slot).unwrap().device.clone());
         let name = device.name();
@@ -1173,11 +1206,12 @@ fn the_presets_of_every_device_fit_into_its_panel(cx: &mut TestAppContext) {
         r.press_all(&["enter"]);
         r.frames();
         // What is where a new device has it is not in the song.
-        let usual = |id| match face {
-            Face::Midi(effect) => effect.usual(id).map(f64::from),
-            _ => (built_in_parameters(&device).unwrap().iter())
+        let usual = |id| {
+            built_in_parameters(&device)
+                .unwrap()
+                .iter()
                 .find(|knob| knob.id == id)
-                .map(|knob| knob.default),
+                .map(|knob| knob.default)
         };
         let mut wanted = r.project(|p| face.presets()[last].knobs_in(p, p.slot(slot).unwrap()));
         wanted.retain(|(id, value)| usual(*id) != Some(*value));

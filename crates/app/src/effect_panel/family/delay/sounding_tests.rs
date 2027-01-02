@@ -494,6 +494,27 @@ fn pictures_of(panel: &Entity<Panel>, cx: &VisualTestContext) -> Vec<Vec<f64>> {
     })
 }
 
+#[test]
+fn another_song_lights_no_echoes_of_the_one_before() {
+    let mut bench = Bench::new(Effect::Delay, &clear(&[(TIME, 200.), (DUCKING, 9.)]));
+    let mut delay = Delay::default();
+    let hear = |delay: &mut Delay, bench: &Bench| {
+        bench.tell(|news| delay.hear(news, Open::default()));
+    };
+    hear(&mut delay, &bench);
+    for _ in 0..16 {
+        bench.play(PICTURE, &drums, None);
+        hear(&mut delay, &bench);
+    }
+    assert!(delay.sounding.dry.db().is_some() && delay.sounding.level.db().is_some());
+    bench.play(PICTURE, &drums, None);
+
+    delay.forget();
+    bench.controls.begin_history();
+    hear(&mut delay, &bench);
+    assert!(delay.sounding.dry.db().is_none());
+}
+
 #[gpui::test]
 fn a_held_loop_stays_and_the_echoes_come_back(cx: &mut TestAppContext) {
     let all = clear(&[

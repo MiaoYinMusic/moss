@@ -133,7 +133,8 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
   两个人打开同一个项目时，前半部分只有以 `here` 标出的内容可以不同。
 - `clock 文件` 写入本机单调时钟纳秒、播放头位置（tick）和播放状态。`quit` 直接退出。要看退出前的提问，用 `key cmd-q`。
 - 要单独检查窄面板，先用 `--features capture` 或 `--features drive` 编译发布版，再运行 `target/release/moss --mute --show controls --capture controls.png 0`。`--show audio` 用虚构的文件画出项目音频的各种状态，例如正在接收或缺失。`audio-open`、`audio-unused` 和 `audio-small` 分别画出展开、筛选，以及最小窗口配很长的名字。
-- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`behind` 是在窗口后面计算轮廓的时间。
+- 用 `--show effect-repeater` 或 `--show effect-randomizer` 查看这两个 MIDI 效果窗口。加上 `-playing`、`-pulled` 或 `-presets` 可查看对应状态。
+- `cargo run --release -p moss --features offscreen,capture -- --mute --show wave-synth` 测量有音符发声时画一次 Wave Synth 的窗口要多久，分别打开一个和十个窗口。打开一个窗口并设有 40 条调制时，它还会在音色、振荡器 A、滤音器和效果四个页面上统计静止时请求重画的次数，并测量拖动一个旋钮时的 CPU 和 GPU 耗时。`--show drums`、`compressor`、`limiter`、`gate`、`gain`、`arpeggiator`、`chord`、`transposer`、`velocity`、`note-repeater`、`randomizer`、`delay` 和 `eq` 对这些窗口做同样的测量：静止时、歌曲播放时，以及拖动其中一个数值时。`delay-dense` 用回声最多的预置测量 Delay。测量在 `family/cost.rs` 里，播放什么、拖动什么由各窗口自己的 `cost.rs` 说明。`behind` 是在窗口后面计算轮廓的时间。
 - `--show sampler`、`sampler-slices`、`sampler-many`、`sampler-long`、`sampler-close` 和 `sampler-closest` 测量一个采样器窗口，分别在静止时、八个音符发声时，以及拖动“循环结束”（切片模式下为切片分界线）时。六种情况依次为 4 秒、16 个切片、128 个区域、10 分钟，以及这段 10 分钟音频中的 15 秒和 20 毫秒。`sampler-moves` 在这六种情况下平移波形，整段音频都显示时会先放大。`sampler-mapping` 显示映射在琴键上的 128 个区域，每幅画面点亮其中十六个；`sampler-modulation` 显示两个 LFO 运行时的调制路由。这两项分别测量一个和十个窗口在静止时和音符发声时的开销。
 
 ## 两个人
@@ -180,7 +181,7 @@ scripts/ui-tests/run-two-windows.sh target/instruments/pair scripts/ui-tests/ins
 
 状态里 `slot` 的所有者是 `everybody`，`zone` 后面是文件散列、根音、帧区间和倒转开关。`here sample Ready` 表示这台电脑已经拿到文件。
 
-- `#instrument-slot` 打开乐器窗口。Wave Synth 和带大图的窗口（如 Drums、Sampler 和所有音频效果器）用 `#preset-name` 打开预置浏览器。其他窗口（如 Synth 和 Note Repeater）用 `#instrument-presets` 打开预置列表。`#preset-0` 是第一项。
+- `#instrument-slot` 打开乐器窗口。Wave Synth 和带大图的窗口（如 Drums、Sampler 和所有效果器，包括 MIDI 效果）用 `#preset-name` 打开预置浏览器。Synth 的窗口用 `#instrument-presets` 打开预置列表。`#preset-0` 是第一项。
 - Drums 的窗口里，`#pad-38` 选中并敲响小军鼓，`#strike-decay` 是这一下结尾处的把手，`#layer-2223` 是噪声的名字，`#part-1` 是“形状”，`#View-1` 是“混音”页，里面的横条例如 `#mix-level-1`，`#knob-2220` 打开声音列表，`#card-item-7` 是其中一项。拖 Synth 的 `#knob-2001` 改截频。
 - Sampler 的 `#Page-0` 到 `#Page-2` 打开“采样”“映射”和“调制”页。在“采样”页，`#tab-2040-0` 到 `#tab-2040-2` 选择播放方式，`#tab-60101-1` 打开正向循环。`#grip-60105` 到 `#grip-60108` 依次为开始、结束、循环开始和循环结束。`#grip-60102` 是交叉渐变，渐变有长度后才出现。在此之前请在 `#knob-60102` 中输入。在“映射”页，`#mapping-zone-ID` 按 ID 选择区域，`#mapping-map` 打开“映射”菜单，`#add-turns` 为轮换采样添加录音。`#mapping-turn-ID` 打开其中一个录音，`#mapping-remove-ID` 移除它。
 
@@ -307,7 +308,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `menus` | 在 Linux 上按 F10 打开窗口里的“文件”菜单，走到“编辑”，再关上。之后空格仍能播放和停止歌曲 | closed.png、file.png、edit.png |
 | `midi-light` | 歌曲停着时，LCD 里的圆点是暗的，MIDI 键盘按下和松开琴键时各亮一下，然后自己熄灭。鼠标停在上面会说明它的意思 | rest.png、lit.png、after.png、tip.png、narrow.png |
 | `midi-takes` | 绕着循环录音符，展开分段，改选另一个，打开它的音符，再撤销 | menu.png、second-pass.png、open.png、take-menu.png、editor.png |
-| `midifx` | 甲插琶音器并选预置，甲一笔画过五步，乙那边也有。乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销。给一个键存和弦，再去掉其中一个音 | anna/Arpeggiator.png、drawn.png、harp.png、Chord.png、mixer.png、chain.png、inspector.png、ben/notes.png |
+| `midifx` | 甲插琶音器并选预置，甲一笔画过五步，乙那边也有。乙改速度、加音符。从和弦中间播放查 middle.txt，逐采样比较并轨。写回后检查十六个音的时间、长度、键号、力度，比较 shared.wav 和 written.wav，再撤销。给一个键存和弦，再去掉其中一个音。选择“小调”，改一个音后撤销。选择“更轻的触键”，拖动“曲线”。选择 Dotted Echo，拖动“重复”。选择 Piano Hands，拖动“人性化时序”，点骰子。每次编辑后两边一致 | anna/Arpeggiator.png、drawn.png、harp.png、Chord.png、Transposer.png、Velocity.png、NoteRepeater.png、Randomizer.png、mixer.png、chain.png、inspector.png、ben/notes.png |
 | `mixer-slots` | 在最小窗口中记录添加乐器轨道前后的插槽位置。两次都打开“发送”和“输出”，再打开乐器和立体声输出通道条上的“音频效果”，以及立体声输出通道条上的“组” | audio.png、instrument.png |
 | `mixing` | 总线、发送、效果、独奏和自动化曲线 | eq.png、reverb.png、solo.png、curve.png |
 | `monitor` | 模拟输入，核对轨道头、通道条和设置里的监听 | header.png、strip.png、settings.png |

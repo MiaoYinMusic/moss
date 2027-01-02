@@ -58,12 +58,27 @@ enum Stop {
     Named(String),
 }
 
+#[derive(Default)]
+struct Places {
+    count: Rc<Cell<usize>>,
+    ids: Vec<u16>,
+}
+
+impl Places {
+    fn ids<'a>(&'a self, stop: &'a Stop) -> &'a [u16] {
+        match stop {
+            Stop::Knob(id) => std::slice::from_ref(id),
+            Stop::Named(_) => &self.ids,
+        }
+    }
+}
+
 pub(super) struct Stops {
     knobs: BTreeMap<u16, FocusHandle>,
     named: RefCell<BTreeMap<String, FocusHandle>>,
     /// At how many places one sees each stop in this picture, and in the last one.
-    drawing: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
-    drawn: RefCell<BTreeMap<Stop, Rc<Cell<usize>>>>,
+    drawing: RefCell<BTreeMap<Stop, Places>>,
+    drawn: RefCell<BTreeMap<Stop, Places>>,
     pub(super) before: Option<FocusHandle>,
     /// Gets the keys if the stop that has them goes, in place of where they were before.
     pub(super) home: Option<FocusHandle>,
@@ -110,8 +125,20 @@ impl Stops {
         })
     }
 
-    fn track(&self, element: Stateful<Div>, stop: Stop, focus: &FocusHandle) -> Stateful<Div> {
-        let places = self.drawing.borrow_mut().entry(stop).or_default().clone();
+    fn track(
+        &self,
+        element: Stateful<Div>,
+        stop: Stop,
+        ids: &[u16],
+        focus: &FocusHandle,
+    ) -> Stateful<Div> {
+        let mut drawing = self.drawing.borrow_mut();
+        let home = drawing.entry(stop).or_insert_with(|| Places {
+            ids: ids.to_vec(),
+            ..Places::default()
+        });
+        debug_assert_eq!(home.ids, ids);
+        let places = home.count.clone();
         let mark = canvas(
             |_, _, _| (),
             move |bounds, (), w, _| {
@@ -140,7 +167,9 @@ impl Stops {
     /// Whether one would see the field of this number at its place.
     pub(super) fn has_field(&self, id: u16) -> bool {
         let drawn = self.drawn.borrow();
-        let is_seen = drawn.get(&Stop::Knob(id)).is_none_or(|it| it.get() > 0);
+        let is_seen = drawn
+            .get(&Stop::Knob(id))
+            .is_none_or(|it| it.count.get() > 0);
         // Without `panel` around the knobs nobody notes when a picture ends.
         let has_place = |fields: &RefCell<BTreeSet<u16>>| fields.borrow().contains(&id);
         (has_place(&self.had_fields) || has_place(&self.fields)) && is_seen
@@ -151,7 +180,7 @@ impl Stops {
             self.drawn
                 .borrow()
                 .get(&stop)
-                .is_none_or(|places| places.get() > 0)
+                .is_none_or(|places| places.count.get() > 0)
         })
     }
 }
@@ -167,9 +196,23 @@ fn restore(focus: Option<&FocusHandle>, w: &mut Window, cx: &mut App) {
 impl Parameters {
     /// Make a button or a picture that reads its own keys a stop for Tab.
     pub fn stop(&self, element: Stateful<Div>, key: &str, cx: &App) -> Stateful<Div> {
+        self.stop_for(element, key, &[], cx)
+    }
+
+    /// One stop that reads its own keys and is the home of these parameters.
+    pub fn stop_for(
+        &self,
+        element: Stateful<Div>,
+        key: &str,
+        ids: &[u16],
+        cx: &App,
+    ) -> Stateful<Div> {
+        if let Some(asked) = &mut *self.asked.borrow_mut() {
+            asked.extend(ids);
+        }
         let focus = self.stop_focus(key, cx);
         self.stops
-            .track(element, Stop::Named(key.into()), &focus)
+            .track(element, Stop::Named(key.into()), ids, &focus)
             .capture_any_mouse_down(
                 self.listener(move |p, _, w, cx| p.pointer_focus(&focus, false, w, cx)),
             )
@@ -235,7 +278,7 @@ impl Parameters {
 
     pub(super) fn knob_stop(&self, element: Stateful<Div>, id: u16) -> Stateful<Div> {
         self.stops
-            .track(element, Stop::Knob(id), &self.stops.knobs[&id])
+            .track(element, Stop::Knob(id), &[], &self.stops.knobs[&id])
     }
 
     /// Also after a press on a grip, if its knob is seen. The arrows then go on where the hand was.
@@ -279,12 +322,30 @@ impl Parameters {
     /// How many knobs and fields of each parameter one sees in the last picture, for the tests of
     /// a window.
     pub fn homes(&self) -> BTreeMap<u16, usize> {
-        let drawn = self.stops.drawn.borrow();
-        let homes = drawn.iter().filter_map(|(stop, places)| match stop {
-            Stop::Knob(id) if places.get() > 0 => Some((*id, places.get())),
-            _ => None,
-        });
-        homes.collect()
+        let mut homes = BTreeMap::new();
+        for (stop, home) in self.stops.drawn.borrow().iter() {
+            let count = home.count.get();
+            if count > 0 {
+                for &id in home.ids(stop) {
+                    *homes.entry(id).or_default() += count;
+                }
+            }
+        }
+        homes
+    }
+
+    /// The parameters whose visible home has focus, including a named stop that stands for them.
+    pub fn focused_homes(&self, w: &Window) -> Vec<u16> {
+        let Some(stop) = self.stops.focused(w) else {
+            return Vec::new();
+        };
+        self.stops
+            .drawn
+            .borrow()
+            .get(&stop)
+            .filter(|home| home.count.get() > 0)
+            .map(|home| home.ids(&stop).to_vec())
+            .unwrap_or_default()
     }
 
     /// Whether a parameter or a custom stop has the keys.
@@ -395,7 +456,10 @@ impl Parameters {
                 // The title can add stops after the panel element is made.
                 let drawn = std::mem::take(&mut *state.stops.drawing.borrow_mut());
                 let stop = state.stops.focused(w);
-                let places = stop.as_ref().and_then(|stop| drawn.get(stop)).cloned();
+                let places = stop
+                    .as_ref()
+                    .and_then(|stop| drawn.get(stop))
+                    .map(|home| home.count.clone());
                 *state.stops.drawn.borrow_mut() = drawn;
                 state.origin.set(bounds.origin);
                 state.stops.had_fields.take();

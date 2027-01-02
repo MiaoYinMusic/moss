@@ -22,26 +22,28 @@ mod browser_tests;
 pub(super) mod chord;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(super) mod cost;
-#[cfg(any(test, feature = "capture"))]
-pub(super) mod example;
 #[cfg(test)]
 mod hands_tests;
 #[cfg(test)]
 pub(super) mod homes;
 #[cfg(test)]
 mod look_tests;
+pub(super) mod note_repeater;
 #[cfg(test)]
 mod numbers_tests;
 #[cfg(test)]
 mod own_tests;
-#[cfg(any(test, feature = "capture"))]
-pub(super) mod preview;
+pub(super) mod randomizer;
 pub(super) mod reverb;
 mod space;
+#[cfg(any(test, feature = "capture"))]
+pub(super) mod stand;
 #[cfg(test)]
 mod strike_tests;
 #[cfg(test)]
 pub(super) mod tests;
+pub(super) mod transposer;
+pub(super) mod velocity;
 
 /// Which page and tile are open, and which band, pad or zone is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -78,7 +80,7 @@ pub(super) struct Family {
 }
 
 impl Family {
-    /// None until a device has its new window.
+    /// None for the two synthesizers, whose windows are made otherwise.
     pub(super) fn of(face: Face) -> Option<&'static Self> {
         match face {
             Face::Fx(Effect::Eq) => Some(&eq::EQ),
@@ -91,6 +93,10 @@ impl Family {
             Face::Instrument(Instrument::Drums) => Some(&drums::DRUMS),
             Face::Midi(MidiEffect::Arpeggiator) => Some(&arpeggiator::ARPEGGIATOR),
             Face::Midi(MidiEffect::Chord) => Some(&chord::CHORD),
+            Face::Midi(MidiEffect::Transposer) => Some(&transposer::TRANSPOSER),
+            Face::Midi(MidiEffect::Velocity) => Some(&velocity::VELOCITY),
+            Face::Midi(MidiEffect::NoteRepeater) => Some(&note_repeater::REPEATER),
+            Face::Midi(MidiEffect::Randomizer) => Some(&randomizer::RANDOMIZER),
             Face::Instrument(Instrument::Sampler) => Some(&sampler::SAMPLER),
             _ => None,
         }
@@ -129,7 +135,6 @@ impl Layout {
     pub(super) const EFFECT: Self = Self::new(820., [212., 124., 72.], BrowserAt::Below);
     pub(super) const PLAIN: Self = Self::new(820., [292., 124., 0.], BrowserAt::Below);
     pub(super) const NARROW: Self = Self::new(560., [212., 124., 72.], BrowserAt::Below);
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
     pub(super) const NARROW_PLAIN: Self = Self::new(560., [292., 124., 0.], BrowserAt::Below);
     pub(super) const LARGE: Self =
         Self::new(900., [388., 124., 88.], BrowserAt::Right).with_preset_width(306.);

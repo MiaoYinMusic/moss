@@ -138,7 +138,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 
 ### Moss 自带设备的窗口
 
-从示例开始：[混响](../../../crates/app/src/effect_panel/family/example.rs)，带侧链和历史图的[压缩器](../../../crates/app/src/effect_panel/family/example/dynamics.rs)，带琴键的窄窗口 [Velocity](../../../crates/app/src/effect_panel/family/example/notes.rs)，有分页并显示正在演奏的音符的 [Randomizer](../../../crates/app/src/effect_panel/family/example/random.rs)，以及带四块的大窗口[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)。[Compressor、Limiter、Gate 和 Gain 的窗口](../../../crates/app/src/effect_panel/dynamics)是真正在用的。
+可以参考这些内置设备的窗口。[混响](../../../crates/app/src/effect_panel/family/reverb.rs)有一个同时调节两个数值的手柄，[压缩器](../../../crates/app/src/effect_panel/dynamics/compressor.rs)有侧链和历史图，[Velocity](../../../crates/app/src/effect_panel/family/velocity.rs)有琴键范围卡片，[Randomizer](../../../crates/app/src/effect_panel/family/randomizer.rs)有骰子按钮，并显示正在演奏的音符。[鼓机](../../../crates/app/src/effect_panel/drums/mod.rs)有分页和功能块，窗口有两种尺寸。[Gain](../../../crates/app/src/effect_panel/dynamics/gain.rs)使用窄窗口。
 给设备写一个 `Family`，把各页支持的尺寸从大到小列出来。
 820 × 480 用 `EFFECT` 或 `PLAIN`，560 × 480 用 `NARROW` 或 `NARROW_PLAIN`。带 `PLAIN` 的尺寸有两行。
 主显示区右侧有浏览器时，用 `LARGE`（900 × 672）和 `LOW`（900 × 480）。
@@ -146,7 +146,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用 `Layout` 排好 `stage` 中的主显示区控件，以及 `cards` 中的旋钮行和卡片。
 把 `Layout::preset_row` 留给预置浏览器，主显示区的选项放进 `stage_end`。两处共用布局里的预置行宽度。设备需要不同宽度时，用 `with_preset_width` 设置。
 用 `knob_row` 排旋钮行，用 `parts/look.rs` 里的字段填卡片，它们都用面板的 `Parameters`。范围跨过零时，弧线从零开始。鼓的电平这类表示多少的数值用 `Slot::level`，弧线从左端填起。图上的手柄用 `grip_at` 加 `Pull`，整条线都能拖动时用 `line_grip`。`names` 把手柄的名称和数值放在有空位的地方，也可以用 `Side` 指定在哪一边。`Name::within` 让它们不超出一个范围。名称离手柄较远时，两者之间会画一条线。`name_to_pull` 是没有手柄的名称，可以直接上下拖它。
-`named_knob_row` 把旋钮行最前面的 80 点留给名称。`double` 在一个字段里放两个数值，`list_and_number` 放一个列表和一个数值，选中第一项时不显示数值。选项字段带一个三角形。不属于设备参数的列表用 `own_choice`。Listen 这类让所有人听到其他声音的开关用 `monitor`。打开期间，在预置行右端显示 `notice`，点按上面的叉号即可结束。
+`named_knob_row` 把旋钮行最前面的 80 点留给名称。`shares` 在一个字段里放两个数值，中间的分隔线位置不变，`list_and_number` 放一个列表和一个数值，选中第一项时不显示数值。选项字段带一个三角形。不属于设备参数的列表用 `own_choice`。Listen 这类让所有人听到其他声音的开关用 `monitor`。打开期间，在预置行右端显示 `notice`，点按上面的叉号即可结束。
 卡片里要再放一排旋钮，用 `knobs`。`parts/pages.rs` 里的 `pages` 是一排切换页面的按钮，按 Tab 时只停一次，当前页后面的亮块会滑动。`die` 给 Seed 换一个数。`parts/notes.rs` 里的 `range_card` 把 Low Key 和 High Key 放在包含所有琴键的长条上，`range_grips` 把同样两个把手放到你自己的键盘上。
 `Parameters` 统一处理按键。Tab 移到下一个旋钮或字段，方向键、Page Up 和 Page Down 调节数值，Return 与点按相同，⌥⌫ 恢复默认值，空格键始终播放歌曲。只有用过键盘后才显示焦点环。自己的按钮用 `stop_button`。音乐键入打开时，Tab 是它的延音键。
 在 `notes` 里写明控件此刻为什么不起作用、用什么文字代替数值，以及提示里还要补充什么。`name` 是画在窗口里的短名称，提示和屏幕朗读仍用全名。`also` 以灰色显示在数值后面。`lines` 为选项列表的每一行加上图示，或者把列表排成网格，音符时值就需要这样排。`ticks_note` 把以音位计的时间显示成毫秒，两种写法都能输入。
@@ -161,6 +161,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 用手画 Arpeggiator 的步骤时，每次移动都发送 `PanelEvent::Draw`，`finished` 之前只有这台电脑会播放。放弃手势时发送 `Undraw`。
 `parts/strikes.rs` 里的 `Strikes` 跟随听到的声音，记下 MIDI 效果的音符：哪些正按着，哪些正在响，以及播放器怎样处理最近 16 个音符中的每一个。它还说明图上显示的是不是示例。
 `family/midi.rs` 放着各个 MIDI 效果窗口共用的内容：图的坐标、几种绿色，以及写出正在弹的键的文字。其中的 `bench` 不需要歌曲就能播放一个效果，供测试和截图使用，`desk` 在它上面或在一首歌里打开窗口。有人在 MIDI 键盘上按下一个键之后打开什么，由 `Alive::learns` 回答。
+[Transposer](../../../crates/app/src/effect_panel/family/transposer.rs) 用共用的键盘画出从按下的键到发声的键的连线。[Velocity](../../../crates/app/src/effect_panel/family/velocity.rs) 用共用的键范围卡片，在曲线旁画出输入和输出的力度。
 在 `Alive::scales` 里给图的刻度命名。手按着手柄时刻度不动，松手后平滑移到新的范围。拖动时就可以移动的刻度，例如 Delay 的左右两行，由 `Alive::waits` 说明。
 旋钮多得放不下时，在 `Alive::tiles` 里列出声音的四个部分，在 `Alive::part` 里画每个部分的图，再把 `tiles::controls` 放进卡片区，每一行里用 `tiles::knobs` 排旋钮。点一块就打开这个部分的旋钮行，`Open::part` 记着打开的是哪一个。四块先消失，旋钮行再出现，一共 0.35 秒。按 Esc 或点叉号回到四块。`Alive::part_says` 在一块的图上写一个数值，别人正拿着里面的数值时，这一块会自动显示紫点。[Drums 的窗口](../../../crates/app/src/effect_panel/drums/mod.rs)是真正在用的一个，这些都用到了。
 
@@ -177,9 +178,11 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 在共用的浏览器里选中预置后，先在本机试用。按 Esc 或执行撤销可结束试用，历史里不会新增一步。编辑声音会先保留试用中的预置。只打开“保存为…”不会保留它，保存时才会。浏览器关闭时，名称旁的箭头每按一次就载入一个预置。“复原”需要一个可读取且已改动的预置，“保存”还要求它是自己的预置。窗口把保存结果交给浏览器。保存失败时，浏览器会说明原因，保留表单和已输入的名称，方便重试。
 每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、各块，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。`own` 里的数值也算它所调节的旋钮的控件。
 窗口做好后，在 `Family::of` 注册设备。
-用 `--mute --show effect-family --capture PATH 0` 可以截取隐藏的示例窗口，在 Mac 或没有屏幕的 Linux 上都可以。加上 `MOSS_CAPTURE_SCALE=1`，就得到一点只有一个像素的显示器上的画面，细线在那里可能消失。要截中文界面，Linux 上得装有中文字体。每个窗口的图片名称写在自己文件的 `captures::ROWS` 里，`capture.rs` 列出这些文件。
-用 `effect-family-presets` 查看主显示区下方的浏览器，用 `effect-family-drums` 查看右侧的浏览器。用 `effect-family-narrow` 查看窄窗口。`effect-family-dynamics`、`effect-family-notes` 和 `effect-family-random` 分别是压缩器、Velocity 和 Randomizer。`effect-family-notice` 是所有人都听到检测信号时的压缩器。`effect-family-tiles`、`-tile`、`-card`、`-thing` 和 `-keyboard` 显示[鼓机](../../../crates/app/src/effect_panel/family/example/tiles.rs)示例：四块、打开的旋钮行、卡片、打击垫的菜单和宽键盘。除 `-thing` 以外都有以 `-low` 结尾的矮窗口。
-`effect-family-focus`、`-hand`、`-others`、`-automation`、`-quiet`、`-bus` 和 `-off` 显示混响的各种状态：按过 Tab、手里拿着手柄、别人正在调节、跟随曲线、不起作用、在总线上、已旁通。`-list` 和 `-grid` 打开带图示的列表和音符时值网格。
+两个合成器没有 `Family`。Wave Synth 有自己的页面和弧线，`wave/face.rs` 用 `parts/look.rs` 里的部件，在自己的位置上画旋钮和字段。旧的 Synth 和铃声示例一样，用 `moss-ui-kit` 的普通控件。
+在 Mac 或没有屏幕的 Linux 上，用 `--mute --show effect-reverb --capture PATH 0` 截取混响窗口。加上 `MOSS_CAPTURE_SCALE=1`，可查看每点只有一个像素时的画面，细线可能会消失。截取中文界面需要支持中文的字体。各窗口的图片名称写在自己的 `captures::ROWS` 中，由 `capture.rs` 汇总。
+用 `effect-reverb-presets` 查看主显示区下方的浏览器，用 `effect-drums-presets` 查看右侧的浏览器，用 `effect-gain-presets` 查看窄窗口的浏览器。`effect-compressor-listen` 显示所有人都听到检测信号时的提示。`effect-velocity` 和 `effect-randomizer` 分别显示这两个 MIDI 效果器。
+`effect-drums` 和 `effect-drums-small` 显示鼓机的两种窗口尺寸。`effect-drums-shape`、`effect-drums-sounds`、`effect-drums-menu` 和 `effect-drums-mix` 分别显示打开的功能块、声音卡片、打击垫菜单和混音页。
+`effect-reverb-pulled`、`effect-reverb-others`、`effect-reverb-bus` 和 `effect-reverb-off` 分别显示正在拖动手柄、别人正在调节、在总线上和旁通的状态。`effect-reverb-list` 和 `effect-reverb-notes` 显示带图示的列表和音符时值网格。
 
 ### 选择与联动
 

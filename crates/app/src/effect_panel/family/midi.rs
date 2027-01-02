@@ -2,10 +2,18 @@
 //! the word with the keys that are played.
 
 use super::*;
+use crate::effect_panel::instrument::named;
+use crate::widgets::parameters::Press;
 use drawing::{Shape, on_edges, rounded, straight, whole};
-use gpui::{Background, FontWeight, rgb};
+use gpui::{
+    Background, FocusHandle, FontWeight, KeyDownEvent, RenderOnce, linear_color_stop,
+    linear_gradient, rgb,
+};
 use look::INK;
+use parts::notes::{Keys, Touch};
+use parts::placed;
 use parts::strikes::State;
+use std::rc::Rc;
 
 #[cfg(any(test, feature = "capture"))]
 pub(super) mod bench;
@@ -91,6 +99,258 @@ impl Sheet {
         let points: Vec<_> = points.iter().map(|&(x, y)| self.at(x, y)).collect();
         straight(&points, width, color)
     }
+
+    /// What a note does, as high as it is loud: bright at its head and fading to its foot.
+    pub fn column(self, at: Frame, color: Hsla) -> impl Iterator<Item = Shape> {
+        let fade = linear_gradient(
+            180.,
+            linear_color_stop(color.opacity(0.8), 0.),
+            linear_color_stop(color.opacity(0.19), 1.),
+        );
+        let (x, y, w, h) = at;
+        self.bar(at, 1., fade)
+            .into_iter()
+            .chain(self.bar((x, y, w, h.min(2.)), 1., color))
+    }
+
+    /// The same of a note that does not sound, or that passes through.
+    pub fn outline(self, (x, y, w, h): Frame, color: Hsla) -> impl Iterator<Item = Shape> {
+        let right = x + w;
+        let foot = y + h;
+        [
+            ((x, y), (right, y)),
+            ((x, y), (x, foot)),
+            ((right, y), (right, foot)),
+            ((x, foot), (right, foot)),
+        ]
+        .into_iter()
+        .filter_map(move |(a, b)| self.line(&[a, b], 1., color))
+    }
+}
+
+/// A whole number of this effect, or its usual value.
+pub(super) fn number(effect: MidiEffect, values: &BTreeMap<u16, f64>, id: u16) -> i32 {
+    let knob = effect.knobs().iter().find(|knob| knob.id == id);
+    let knob = knob.expect("a number of this effect");
+    let value = values.get(&id).copied().unwrap_or(f64::from(knob.default));
+    (value.round() as i32).clamp(knob.min, knob.max)
+}
+
+/// "+12", "0" and "−12", with the long sign.
+pub(super) fn signed(value: i32) -> String {
+    match value {
+        0 => "0".into(),
+        _ => format!("{value:+}").replace('-', "−"),
+    }
+}
+
+/// What has become of one of sixteen notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Cell {
+    Sounds,
+    /// By chance, or because no key has its pitch.
+    LeftOut,
+    Empty,
+}
+
+/// The small picture of a card: sixteen notes in two rows.
+pub(super) fn cells(b: Rect, cells: &[Cell; 16], on: bool) -> Vec<Shape> {
+    const STEP: f32 = 54. / 8.;
+    let sheet = Sheet::new(b, (0., 0., 60., 36.), 60.);
+    let mut shapes: Vec<_> = look::ground(b).into_iter().collect();
+    for (n, cell) in cells.iter().enumerate() {
+        let (column, row) = ((n % 8) as f32, (n / 8) as f32);
+        let at = (3. + column * STEP, 5. + row * 15., STEP - 2., 10.);
+        let color = between_greens(n as f32 / 15., on);
+        match cell {
+            Cell::Sounds => shapes.extend(sheet.bar(at, 1., color)),
+            Cell::LeftOut => {
+                let b = on_edges(sheet.rect(at));
+                shapes.extend(drawing::rounded_line(b, 1., 1., color));
+            }
+            Cell::Empty => shapes.extend(sheet.bar(at, 1., rgb(0x242627))),
+        }
+    }
+    shapes
+}
+
+/// The numbers of a scale of velocities, which end at `right`. `y` says where each stands.
+pub(super) fn velocity_words(marks: &[u8], right: f32, y: impl Fn(u8) -> f32) -> Vec<(Frame, Div)> {
+    marks
+        .iter()
+        .map(|&velocity| {
+            let at = (right - 24., y(velocity) - 8., 24., 16.);
+            let label = div()
+                .text_right()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(look::DIM))
+                .child(velocity.to_string());
+            (at, label)
+        })
+        .collect()
+}
+
+/// Which bars are what comes in, and which are what goes out.
+pub(super) fn legends(y: f32, on: bool) -> [(Frame, Div); 2] {
+    let legend = |x, width, name, color: Hsla, ink: Hsla| {
+        let sign = div()
+            .w(px(width))
+            .h(px(10.))
+            .rounded(px(1.))
+            .flex_none()
+            .bg(color);
+        let word = div()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .whitespace_nowrap()
+            .text_size(px(11.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(ink)
+            .child(sign)
+            .child(name);
+        ((x, y - 9., 62., 18.), word)
+    };
+    let (green, pale) = (look::signal(on, look::GREEN), look::signal(on, PALE));
+    [
+        legend(
+            46.,
+            2.,
+            t!("Input"),
+            rgb(look::SILVER).into(),
+            rgb(INK).into(),
+        ),
+        legend(110., 8., t!("Output"), green, pale),
+    ]
+}
+
+/// The middle of a key in the window, also of one that has no room there.
+pub(super) fn far_middle(keys: Keys, at: Frame, key: i16) -> f32 {
+    let middle = |key| {
+        let place = keys.place(live::bounds(at), key);
+        place.map_or(0., |place| f32::from(place.center().x))
+    };
+    let octave = middle(keys.from + 12) - middle(keys.from);
+    let from = i16::from(keys.from);
+    let end = (from + i16::from(keys.count)).min(128);
+    let (mut near, mut away) = (key, 0.);
+    while near < from {
+        near += 12;
+        away -= octave;
+    }
+    while near >= end {
+        near -= 12;
+        away += octave;
+    }
+    middle(near as u8) + away
+}
+
+/// The same, but not beyond the edge of the keyboard.
+pub(super) fn middle(keys: Keys, at: Frame, key: u8) -> f32 {
+    far_middle(keys, at, i16::from(key)).clamp(at.0, at.0 + at.2)
+}
+
+/// A line from a key above to one of its notes below. It ends at the edge of the keyboards if one
+/// does not see that note.
+pub(super) fn bow(between: Frame, [from, to]: [f32; 2]) -> Vec<(f32, f32)> {
+    const STEPS: u8 = 12;
+    let (left, top, wide, high) = between;
+    if from == to {
+        return vec![(from, top), (to, top + high)];
+    }
+    let places = (0..=STEPS).map(|n| {
+        let t = f32::from(n) / f32::from(STEPS);
+        let bent = t * t * (3. - 2. * t);
+        (from + (to - from) * bent, top + high * t)
+    });
+    let edge = if to < from { left } else { left + wide };
+    let mut line = Vec::<(f32, f32)>::new();
+    for (x, y) in places {
+        if (x - edge) * (from - edge) >= 0. {
+            line.push((x, y));
+            continue;
+        }
+        if let Some(&(before, high)) = line.last() {
+            let part = (edge - before) / (x - before);
+            line.push((edge, high + part * (y - high)));
+        }
+        break;
+    }
+    line
+}
+
+/// A keyboard. One sees the key at which the arrows are only while they are there.
+#[derive(IntoElement)]
+struct Board {
+    focus: FocusHandle,
+    touch: Touch,
+}
+
+impl RenderOnce for Board {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { focus, mut touch } = self;
+        let is_seen = focus.is_focused(w) && w.last_input_was_keyboard();
+        touch.cursor = touch.cursor.filter(|_| is_seen);
+        touch
+    }
+}
+
+pub(super) fn board(
+    panel: &Panel,
+    at: Frame,
+    (stop, name): (&'static str, String),
+    ids: &[u16],
+    touch: Touch,
+    typed: fn(&mut Panel, &KeyDownEvent, &mut Context<Panel>),
+    cx: &Context<Panel>,
+) -> Div {
+    let params = panel.parameters.read(cx);
+    let focus = params.stop_focus(stop, cx);
+    let face = named(div(), stop.into(), name);
+    let face = params
+        .stop_for(face, stop, ids, cx)
+        // The edge of a key says it better than one around all of them.
+        .focus_visible(|s| s)
+        .on_key_down(cx.listener(move |panel, e, _, cx| typed(panel, e, cx)))
+        .capture_any_mouse_down(cx.listener({
+            let focus = focus.clone();
+            // Also from a number of `Family::own`, which has stops of its own.
+            move |panel, _, w, cx| {
+                if panel.sets().any(|set| set.read(cx).has_focus(w)) {
+                    focus.focus(w, cx);
+                }
+            }
+        }))
+        .child(Board { focus, touch });
+    placed(at).child(face)
+}
+
+/// Says the key that a hand presses, and nothing of when it lets go.
+pub(super) fn touched(
+    press: fn(&mut Panel, u8, &mut Context<Panel>),
+    cx: &Context<Panel>,
+) -> Rc<parts::notes::Play> {
+    let view = cx.weak_entity();
+    Rc::new(move |key, velocity, cx| {
+        if velocity.is_some() {
+            view.update(cx, |panel, cx| press(panel, key, cx)).ok();
+        }
+    })
+}
+
+/// Where a key of the computer brings one from here, an octave with Up and Down.
+pub(super) fn next_key(press: Press, from: u8) -> Option<u8> {
+    let by = match press {
+        Press::Step { across: 0, up, .. } => 12 * i32::from(up),
+        Press::Step { across, .. } => i32::from(across),
+        Press::Ten(by) => 12 * i32::from(by),
+        Press::End(to) => 127 * i32::from(to),
+        _ => return None,
+    };
+    Some((i32::from(from) + by).clamp(0, 127) as u8)
 }
 
 /// "Playing C3 E3 G3 +2": what the keys are, and as many of them as `width` and `most` let.
@@ -152,6 +412,33 @@ mod tests {
             ]
         };
         [ends(|at| at.x), ends(|at| at.y)]
+    }
+
+    /// How often a picture is made does not show that a window asks to be drawn for nothing.
+    #[test]
+    fn a_window_asks_for_nothing_while_the_song_stands() {
+        use bench::{Bench, held};
+        for effect in [
+            MidiEffect::Arpeggiator,
+            MidiEffect::Chord,
+            MidiEffect::Transposer,
+            MidiEffect::Velocity,
+        ] {
+            let family = Family::of(Face::Midi(effect)).unwrap();
+            let mut own = (family.live)();
+            let mut bench = Bench::new(effect, &[]);
+            bench.notes = vec![held(60, 0., 4.)];
+            let mut hear = |bench: &Bench| own.hear(&bench.news(), Open::default());
+            hear(&bench);
+            bench.play_to(0.5);
+            assert!(hear(&bench).pictures, "{effect:?}");
+            bench.stop();
+            hear(&bench);
+            for _ in 0..10 {
+                let wants = hear(&bench);
+                assert!(!wants.pictures && !wants.controls, "{effect:?}");
+            }
+        }
     }
 
     #[test]

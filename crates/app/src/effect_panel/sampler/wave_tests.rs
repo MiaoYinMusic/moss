@@ -15,7 +15,7 @@ use moss_project_model::{FileHash, Sound as Recording, Zone};
 /// A Sampler with the samples of the example.
 fn choir() -> PanelData {
     let face = Face::Instrument(Instrument::Sampler);
-    let mut all = family::preview::data(face, 7, crate::effect_panel::Sound::default());
+    let mut all = family::stand::data(face, 7, crate::effect_panel::Sound::default());
     example::samples(&mut all);
     all
 }

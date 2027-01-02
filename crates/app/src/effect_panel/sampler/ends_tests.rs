@@ -310,6 +310,44 @@ fn escape_in_a_pull_writes_nothing(cx: &mut TestAppContext) {
     assert!((grip(cx, LOOP_END).x - from.x).abs() < px(0.01));
 }
 
+/// Both ends have no room, so no number changes while the wave moves.
+#[gpui::test]
+fn escape_brings_the_wave_back_also_if_nothing_was_turned(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    stand.change(cx, |data| {
+        let view = &mut data.zones[1];
+        (view.zone.start, view.zone.end) = (0, view.frames());
+    });
+    let frames = stand.data.zones[1].frames();
+    look_at(&stand, frames as f64, 6., cx);
+    stand.told();
+    let before = part(&stand, cx);
+    let thumb = place(cx, "wave-thumb").unwrap();
+    let drawn = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let (_, live) = panel.family.as_ref().unwrap();
+            live.read(cx).kept.made_of(0)
+        })
+    };
+    let picture = drawn(&stand, cx);
+    let from = grip(cx, END);
+    let wave = place(cx, "wave").unwrap();
+    let to = point(wave.left() - px(30.), from.y);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::alt());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+    paint(cx);
+    assert!(part(&stand, cx).first < before.first);
+    assert_ne!(drawn(&stand, cx), picture);
+    // The next picture has the wave and its bar at the old place.
+    assert!((stand.panels).update(cx, |panels, cx| panels.escape(cx)));
+    assert_eq!(place(cx, "wave-thumb"), Some(thumb));
+    assert_eq!(drawn(&stand, cx), picture);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
+    assert_eq!(part(&stand, cx), before, "one looks at the same part");
+    assert!((grip(cx, END).x - from.x).abs() < px(0.01));
+}
+
 #[gpui::test]
 fn a_friend_removes_the_zone_in_my_hand(cx: &mut TestAppContext) {
     let (mut stand, cx) = stand(cx);

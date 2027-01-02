@@ -126,6 +126,8 @@ struct Shared {
     /// None for an EQ and a Reverb.
     slices: Box<[Kept]>,
     sliced: AtomicU64,
+    /// Those before this one are of another song.
+    first: AtomicU64,
     /// Only for a Limiter.
     loudness: Option<Arc<Board>>,
     /// Only for a Compressor.
@@ -193,6 +195,14 @@ impl Controls {
     /// is another device now, whose slices count from 0 again.
     pub fn number(&self) -> u64 {
         self.0.number
+    }
+    /// Another song is open, and this device goes on in it.
+    pub fn begin_history(&self) {
+        self.0.first.store(self.0.sliced.load(Relaxed), Relaxed);
+    }
+    /// How many slices are not of this song. A reader asks [`Self::since`] for none of them.
+    pub fn history_begins(&self) -> u64 {
+        self.0.first.load(Relaxed)
     }
     /// What has happened since the `seen` slices that a reader knows. Gives how many there are
     /// now, for the next call, and fills in the newest of the others, the oldest first: as many
@@ -361,6 +371,7 @@ pub fn create(
             .map(|_| Kept::default())
             .collect(),
         sliced: AtomicU64::new(0),
+        first: AtomicU64::new(0),
         loudness: (effect == Effect::Limiter).then(|| loudness.clone()),
         pieces: (effect == Effect::Compressor).then(|| pieces.clone()),
         eq: Arc::default(),

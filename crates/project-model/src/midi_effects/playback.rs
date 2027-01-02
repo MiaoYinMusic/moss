@@ -943,8 +943,11 @@ impl MidiPlayer {
         let Some(lights) = lights.filter(|_| std::mem::take(&mut self.is_unseen)) else {
             return;
         };
-        let show = |passed, kind| lights.show(MidiLight { tick, passed, kind });
-        show(0, MidiLightKind::Clear);
+        lights.show(MidiLight {
+            tick,
+            passed: 0,
+            kind: MidiLightKind::Clear,
+        });
         for (passed, stage) in score.chain.stages.iter().enumerate() {
             if stage.is_arp() && self.sounds(passed) {
                 lights.show(MidiLight {
@@ -956,10 +959,15 @@ impl MidiPlayer {
         }
         let voices = &self.voices[..(score.chain.stages.len() + 1) * 128];
         for (i, pair) in voices.iter().enumerate() {
-            let velocity = latest(pair).velocity;
+            let voice = latest(pair);
+            let (key, velocity) = ((i % 128) as u8, voice.velocity);
             if velocity != 0 {
-                let key = (i % 128) as u8;
-                show(i / 128, MidiLightKind::Note { key, velocity });
+                lights.show(MidiLight {
+                    // A loop can have gone back to before its beginning.
+                    tick: voice.start.min(tick),
+                    passed: i / 128,
+                    kind: MidiLightKind::Again { key, velocity },
+                });
             }
         }
     }
@@ -1019,7 +1027,13 @@ impl MidiPlayer {
                         let (key, velocity) = (edge.key, edge.velocity);
                         let pair = &self.voices[index * 128 + usize::from(key)];
                         if velocity != 0 || pair[1 - edge.owner].velocity == 0 {
-                            show(at, index, MidiLightKind::Note { key, velocity });
+                            let is_again = velocity != 0 && edge.age.0 != 0;
+                            let kind = if is_again {
+                                MidiLightKind::Again { key, velocity }
+                            } else {
+                                MidiLightKind::Note { key, velocity }
+                            };
+                            show(at, index, kind);
                         }
                     }
                     work += 1;

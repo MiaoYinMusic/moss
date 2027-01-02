@@ -50,7 +50,13 @@ impl Panel {
         let shape = shape(source, extent, |id| params.value(id));
         let ids = [first, first + 2, first + 3, first + 4];
         let handles = params.envelope_handles(shape, ids, Some(first + 1), source_color(source));
-        let cell = |id| div().flex_1().min_w_0().h_full().child(field(params, id));
+        let cell = |id| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(face::named_field(params, id))
+        };
         let knobs = (first..first + 5).map(cell);
         vec![
             area(12., 46., width, SOURCE_HEIGHT).children(handles),

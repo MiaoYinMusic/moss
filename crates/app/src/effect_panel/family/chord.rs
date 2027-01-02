@@ -2,13 +2,12 @@
 //! beside them the same notes in time. The keys below are also where one builds the chord.
 
 use super::*;
-use crate::effect_panel::instrument::named;
 use crate::widgets::parameters::Press;
 use drawing::Shape;
-use gpui::{FocusHandle, FontWeight, KeyDownEvent, RenderOnce, rgb};
+use gpui::{FontWeight, KeyDownEvent, rgb};
 use live::{Picture, Wants};
 use look::{DIM, INK, Ring::*, Slot, Way, grip_at, signal};
-use midi::says_keys;
+use midi::{board, next_key, says_keys, touched};
 use moss_effects::{Kind, Parameter, Unit};
 use moss_project_model::{MidiEffect, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks, chord_start};
 use own::{Own, Turned};
@@ -234,6 +233,12 @@ impl Chords {
 }
 
 impl Alive for Chords {
+    fn forget(&mut self) {
+        self.strikes.forget();
+        self.from = pictures::FROM;
+        self.of = None;
+    }
+
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let numbers = Numbers(news.heard);
         let mut is_new = self.strikes.hear(news);
@@ -552,55 +557,6 @@ fn with_heard<T>(panel: &Panel, cx: &App, read: impl FnOnce(Numbers) -> T) -> T 
 const KEYS_ABOVE: &str = "keys-above";
 const KEYS_BELOW: &str = "keys-below";
 
-/// A keyboard. One sees the key at which the arrows are only while they are there.
-#[derive(IntoElement)]
-struct Board {
-    focus: FocusHandle,
-    touch: Touch,
-}
-
-impl RenderOnce for Board {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        let Self { focus, mut touch } = self;
-        let is_seen = focus.is_focused(w) && w.last_input_was_keyboard();
-        touch.cursor = touch.cursor.filter(|_| is_seen);
-        touch
-    }
-}
-
-fn board(
-    panel: &Panel,
-    at: Frame,
-    (stop, name): (&'static str, String),
-    touch: Touch,
-    typed: fn(&mut Panel, &KeyDownEvent, &mut Context<Panel>),
-    cx: &Context<Panel>,
-) -> Div {
-    let params = panel.parameters.read(cx);
-    let face = named(div(), stop.into(), name);
-    let focus = params.stop_focus(stop, cx);
-    let face = params
-        .stop(face, stop, cx)
-        // The edge of a key says it better than one around all of them.
-        .focus_visible(|s| s)
-        .on_key_down(cx.listener(move |panel, e, _, cx| typed(panel, e, cx)))
-        .child(Board { focus, touch });
-    placed(at).child(face)
-}
-
-/// Says the key that a hand presses, and nothing of when it lets go.
-fn touched(
-    press: fn(&mut Panel, u8, &mut Context<Panel>),
-    cx: &Context<Panel>,
-) -> Rc<parts::notes::Play> {
-    let view = cx.weak_entity();
-    Rc::new(move |key, velocity, cx| {
-        if velocity.is_some() {
-            view.update(cx, |panel, cx| press(panel, key, cx)).ok();
-        }
-    })
-}
-
 /// The key that the window is about, also before the next news.
 fn subject(panel: &Panel, cx: &App) -> u8 {
     let own = panel.own::<Chords>(cx);
@@ -614,9 +570,10 @@ fn above(panel: &Panel, cx: &Context<Panel>) -> Div {
         id: "touch-above",
         keys: panel.own::<Chords>(cx).keys(),
         cursor: Some(key),
+        menu: None,
         play: touched(choose, cx),
     };
-    board(panel, ABOVE, (KEYS_ABOVE, name), touch, type_above, cx)
+    board(panel, ABOVE, (KEYS_ABOVE, name), &[], touch, type_above, cx)
 }
 
 /// The window is about this key from now on, until somebody plays another one.
@@ -631,18 +588,6 @@ fn choose(panel: &mut Panel, key: u8, cx: &mut Context<Panel>) {
         ..panel.open
     };
     panel.show(open, cx);
-}
-
-/// Where a key of the computer brings one from here, an octave with Up and Down.
-fn next_key(press: Press, from: u8) -> Option<u8> {
-    let by = match press {
-        Press::Step { across: 0, up, .. } => 12 * i32::from(up),
-        Press::Step { across, .. } => i32::from(across),
-        Press::Ten(by) => 12 * i32::from(by),
-        Press::End(to) => 127 * i32::from(to),
-        _ => return None,
-    };
-    Some((i32::from(from) + by).clamp(0, 127) as u8)
 }
 
 fn type_above(panel: &mut Panel, e: &KeyDownEvent, cx: &mut Context<Panel>) {
@@ -683,10 +628,11 @@ fn below(panel: &Panel, cx: &Context<Panel>) -> Div {
         id: "touch-below",
         keys: own.keys(),
         cursor: Some(at),
+        menu: None,
         play: touched(press_below, cx),
     };
     let name = (KEYS_BELOW, name.join(t!(", " as list)));
-    board(panel, BELOW, name, touch, type_below, cx)
+    board(panel, BELOW, name, &[], touch, type_below, cx)
 }
 
 /// Adds a voice at this key, or takes that away which sounds there.
@@ -710,6 +656,7 @@ fn press_below(panel: &mut Panel, key: u8, cx: &mut Context<Panel>) {
         }
         Ok(Some(((voice, to), _, false))) => {
             let interval = |to: u8| f64::from(to) - f64::from(pressed);
+            panel.touch_number(VOICES[voice]);
             cx.emit(PanelEvent::ChangeVoice {
                 slot: panel.data.slot,
                 voice: (VOICES[voice], to.map_or(OFF, interval)),

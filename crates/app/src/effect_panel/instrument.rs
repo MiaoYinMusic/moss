@@ -189,8 +189,6 @@ impl Panel {
             .on_mouse_down_out(cx.listener(|p, _, window, cx| p.close_menu(window, cx)))
             .children(presets.iter().enumerate().map(|(i, preset)| {
                 let name = preset_name(&preset.name);
-                let good_for = Some(preset.good_for()).filter(|text| !text.is_empty());
-                let good_for = good_for.map(|text| widgets::words::text("", text));
                 let row = widgets::findable(div().relative(), format!("preset-{i}"), name)
                     .w_full()
                     .h(px(26.))
@@ -199,7 +197,6 @@ impl Panel {
                     .items_center()
                     .cursor_pointer()
                     .id(("preset", i))
-                    .when_some(good_for, |row, text| row.tooltip(widgets::tip(text)))
                     .debug_selector(move || format!("preset-{i}"))
                     .accessibility_id(format!("preset-{i}"))
                     .rounded(px(4.))
@@ -313,7 +310,9 @@ impl Panel {
             (zone.file, ends, zone.sustain, zone.crossfade, way)
         };
         let is_moved = open.is_some_and(|open| find(open.id).map(places) != Some(places(open)));
-        let is_slicing = sampler::mode_now(self, cx) == sampler::SLICE;
+        // On the map each slice is a zone for itself.
+        let is_slicing =
+            self.open.page == sampler::SAMPLE && sampler::mode_now(self, cx) == sampler::SLICE;
         let is_cut = is_slicing && slices(&self.data) != slices(data);
         let mut changed_in_hand = is_held && (is_moved || is_cut);
         if now.and_then(find).is_none()

@@ -5,16 +5,15 @@ mod controls;
 
 mod instrument;
 mod preview;
+use instrument::Selection;
 pub use library::{install as install_presets, refresh as refresh_presets};
+use moss_project_model::MidiEffect;
+use moss_project_session::Instrument;
+use moss_project_session::instrument_presets::{InstrumentPreset, Sound, preset_there};
 pub use preview::SamplePreview;
 pub use wave::WaveView;
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use {family::cost::measure, wave::measure as measure_wave_synth};
-mod midi;
-use instrument::Selection;
-use moss_project_model::MidiEffect;
-use moss_project_session::Instrument;
-use moss_project_session::instrument_presets::{InstrumentPreset, Sound, preset_there};
 
 pub(crate) use moss_project_session::FactoryDevice as Face;
 
@@ -65,8 +64,6 @@ impl PartialEq for ZoneView {
 mod drawing;
 mod drums;
 mod dynamics;
-// Card placement and the picture inputs first have a caller in the example.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 mod family;
 mod hands;
 mod history;
@@ -219,9 +216,11 @@ pub enum PanelEvent {
         effect: &'static str,
         place: usize,
     },
-    /// Gives a pad of the Drums another sound, with one number or with all of them.
-    ChangePad {
+    /// Writes these knobs in one step that Cmd-Z takes back, unlike a turn: another sound for a
+    /// pad, another scale.
+    ChangeKnobs {
         slot: u128,
+        label: &'static str,
         knobs: Vec<(u16, f64)>,
     },
     /// A click on a key gives a voice of a Chord another interval, and Cmd-Z takes it back.
@@ -598,17 +597,27 @@ impl Panels {
     }
 
     /// The same samples can be in the other song, and the same device with other values.
-    pub fn song_changed(&self, cx: &mut App) {
+    pub fn song_changed(&mut self, cx: &mut App) {
+        for (_, left) in self.left.values_mut() {
+            if let Some(alive) = &mut left.alive {
+                alive.forget();
+            }
+        }
         for f in &self.stack {
             f.panel.update(cx, |p, cx| {
                 p.loading = None;
+                p.give_up_hand(cx);
                 p.give_up_numbers(cx);
                 p.let_go(false, cx);
                 p.close_card(false, cx);
                 p.stop_waiting(cx);
-                if std::mem::take(&mut p.solo) {
-                    cx.notify();
+                p.solo = false;
+                if let Some((_, live)) = &p.family {
+                    live.update(cx, Live::forget);
+                    p.sync_numbers(cx);
+                    p.follow_notes(cx);
                 }
+                cx.notify();
             });
         }
     }
@@ -833,13 +842,9 @@ pub fn shows_settings(face: Face) -> bool {
 
 fn dimensions(effect: Face) -> Size<Pixels> {
     let (w, h) = match effect {
-        Face::Midi(MidiEffect::Arpeggiator | MidiEffect::Chord) => {
-            unreachable!("its family has the size")
-        }
-        Face::Midi(_) => (492., 202.),
         Face::Instrument(Instrument::Synth) => (900., 520.),
         Face::Instrument(Instrument::WaveSynth) => wave::SIZE,
-        Face::Instrument(Instrument::Drums | Instrument::Sampler) | Face::Fx(_) => {
+        Face::Instrument(Instrument::Drums | Instrument::Sampler) | Face::Midi(_) | Face::Fx(_) => {
             unreachable!("its family has the size")
         }
     };
@@ -880,6 +885,8 @@ impl Render for Panels {
             f.extent = extent;
             let frame = if layout.is_some() {
                 look::frame(div())
+            } else if panel.is_wave() {
+                look::frame_with_border(div())
             } else {
                 div()
                     .rounded(px(10.))

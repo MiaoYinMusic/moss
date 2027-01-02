@@ -104,6 +104,8 @@ pub enum Lines {
     /// that of the chosen one. A new closure alone is no new picture: if it draws from more than
     /// the item, the window has to be drawn again for that.
     Signs(Rc<dyn Fn(usize) -> Div>),
+    /// One column with a rule above these items.
+    Groups(&'static [usize]),
     /// Columns of so many short names, each from the top down, such as the lengths of notes.
     Grid(usize),
 }
@@ -412,6 +414,9 @@ impl Parameters {
                     }
                 }
                 self.turn(turns, false, cx);
+            } else if d.key.is_some() && delta != Pos::default() {
+                // A grip can move between steps without turning its number.
+                cx.notify();
             }
         }
         self.drag = Some(d);
@@ -453,6 +458,12 @@ impl Parameters {
     /// Whether a hand is on a grip in a picture, and not on a knob.
     pub fn pulls(&self) -> bool {
         self.drag.as_ref().is_some_and(|drag| drag.key.is_some())
+    }
+
+    /// How far this grip has travelled, including fine movement between steps.
+    pub fn grip_travel(&self, key: &str) -> Option<Pos> {
+        let drag = self.drag.as_ref()?;
+        (drag.key.as_deref() == Some(key)).then_some(drag.distance)
     }
 
     /// Somebody else has taken away what a hand turns. Nothing more comes of it.
@@ -534,7 +545,7 @@ impl Parameters {
         });
         self.choices = Some(Choices {
             of: Of::Knob(id),
-            keys: MenuKeys::at(self.parameter(id).item(self.value(id))),
+            keys: MenuKeys::at(self.turned_line(id, self.parameter(id).item(self.value(id)))),
             field,
         });
     }
@@ -556,10 +567,20 @@ impl Parameters {
         matches!(of, Some(Of::Knob(knob)) if *knob == id)
     }
 
+    /// The line of an item in the list, and the item of a line. A list runs the same way as the
+    /// ring of its number.
+    fn turned_line(&self, id: u16, item: usize) -> usize {
+        if self.direction(id) < 0 {
+            (self.items(id).len() - 1).saturating_sub(item)
+        } else {
+            item
+        }
+    }
+
     /// A line of the open list.
     fn choose_line(&mut self, item: usize, cx: &mut Context<Self>) {
         match self.choices.take().map(|choices| choices.of) {
-            Some(Of::Knob(id)) => self.choose(id, item, cx),
+            Some(Of::Knob(id)) => self.choose(id, self.turned_line(id, item), cx),
             Some(Of::Own(list)) => {
                 // It can want to read these parameters.
                 cx.defer(move |cx| (list.choose)(item, cx));

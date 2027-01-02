@@ -566,6 +566,10 @@ impl Gain {
 }
 
 impl Alive for Gain {
+    fn forget(&mut self) {
+        *self = Self::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         Wants::pictures(self.listen(news))
     }

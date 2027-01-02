@@ -73,7 +73,8 @@ fn pick(panel: &mut Panel, press: &MouseDownEvent, _: &mut Window, cx: &mut Cont
 static VOICES: Family = Family {
     title: |_, _, _| Vec::new(),
     aside: |_| None,
-    stage: |panel, layout, cx| {
+    sizes: |_| &[Layout::EFFECT],
+    stage: |panel, _, cx| {
         let done = panel.own::<Voices>(cx).done;
         let said = done.map(|done| div().debug_selector(move || format!("done-{done}")));
         let lane = panel.own::<Voices>(cx).lane;
@@ -96,7 +97,16 @@ static VOICES: Family = Family {
         let stage = div().children(said).child(lanes);
         match panel.open.page == 0 || panel.own::<Voices>(cx).has_no_keyboard {
             true => stage,
-            false => stage.child((example::notes::NOTES.stage)(panel, layout, cx)),
+            false => stage.child(area(16., 180., 488., 60.).child(parts::notes::Touch {
+                id: "held-key",
+                keys: parts::notes::Keys {
+                    from: 48,
+                    count: 25,
+                },
+                cursor: None,
+                menu: None,
+                play: parts::notes::sounding(cx),
+            })),
         }
     },
     cards: |panel, _, cx| {
@@ -106,7 +116,7 @@ static VOICES: Family = Family {
     },
     notes: |_| BTreeMap::new(),
     live: || Box::new(Voices::default()),
-    ..example::REVERB
+    ..stand::EMPTY
 };
 
 fn data() -> PanelData {
@@ -118,7 +128,7 @@ fn data() -> PanelData {
     PanelData {
         zones: vec![zone()],
         turns: vec![],
-        ..preview::data(device, 7, sound)
+        ..stand::data(device, 7, sound)
     }
 }
 
@@ -183,7 +193,7 @@ fn a_key_ends_once_whatever_takes_its_picture_from_the_hand(cx: &mut TestAppCont
     for leave in [ESCAPE, CLOSE, PAGE, OTHER_APP, GONE] {
         let (panels, cx) = open(cx);
         let mut events = cx.events(&panels);
-        let at = center(cx, "velocity-keyboard");
+        let at = center(cx, "held-key");
         let none = Modifiers::none();
         let mut downs = || {
             let all = std::iter::from_fn(|| events.try_recv().ok());
@@ -208,7 +218,7 @@ fn a_key_ends_once_whatever_takes_its_picture_from_the_hand(cx: &mut TestAppCont
 fn a_page_that_goes_lets_its_key_go(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx);
     let mut events = cx.events(&panels);
-    let at = center(cx, "velocity-keyboard");
+    let at = center(cx, "held-key");
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     paint(cx);
     assert!(matches!(events.try_recv(), Ok(PanelEvent::Play(7, ..))));
@@ -580,7 +590,7 @@ fn a_list_that_is_no_parameter_is_chosen_with_the_hand_and_with_the_keys(cx: &mu
 fn another_alternative_gets_nothing_of_a_key(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx);
     let mut events = cx.events(&panels);
-    let at = center(cx, "velocity-keyboard");
+    let at = center(cx, "held-key");
     cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
     panels.update(cx, |panels, cx| panels.song_changed(cx));
     panels.update(cx, |panels, cx| panels.close(7, cx));
@@ -602,6 +612,7 @@ const LAST_SLOPE: u16 = 802;
 
 /// Two bands of an EQ whose numbers have no knob here: a grip for each, and one stop for both.
 static BANDS: Family = Family {
+    sizes: |_| &[Layout::EFFECT],
     title: |_, _, _| Vec::new(),
     aside: |_| None,
     stage: |panel, _, cx| {
@@ -658,7 +669,7 @@ static BANDS: Family = Family {
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     live: || Box::new(Voices::default()),
-    ..example::REVERB
+    ..stand::EMPTY
 };
 
 fn open_bands(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
@@ -669,7 +680,7 @@ fn open_bands(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContex
             ..Sound::default()
         };
         let mut panels = Panels::default();
-        panels.open_as(preview::data(device, 7, sound), Some(&BANDS), cx);
+        panels.open_as(stand::data(device, 7, sound), Some(&BANDS), cx);
         panels
     });
     cx.simulate_resize(size(px(900.), px(700.)));

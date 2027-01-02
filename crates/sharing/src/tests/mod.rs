@@ -4753,8 +4753,11 @@ fn an_upload_that_makes_no_sense_ends_the_connection() {
                 Err(end) => break end.kind(),
             }
         };
-        use io::ErrorKind::{ConnectionReset, UnexpectedEof};
-        assert!(matches!(end, ConnectionReset | UnexpectedEof), "{end:?}");
+        use io::ErrorKind::{ConnectionReset, InvalidInput, UnexpectedEof};
+        // If the server has gone by the next read, macOS refuses the time limit that is set before it.
+        let has_ended = matches!(end, ConnectionReset | UnexpectedEof)
+            || cfg!(target_os = "macos") && end == InvalidInput;
+        assert!(has_ended, "{end:?}");
     }
 }
 

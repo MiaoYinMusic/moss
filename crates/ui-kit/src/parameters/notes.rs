@@ -59,7 +59,10 @@ impl Note {
             && self.also == other.also
             && self.tip == other.tip
             && self.turned == other.turned
-            && std::mem::discriminant(&self.lines) == std::mem::discriminant(&other.lines)
+            && match (&self.lines, &other.lines) {
+                (Lines::Groups(before), Lines::Groups(after)) => before == after,
+                _ => std::mem::discriminant(&self.lines) == std::mem::discriminant(&other.lines),
+            }
     }
 }
 

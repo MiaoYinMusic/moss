@@ -2,8 +2,8 @@ use super::controls::{AFTER, CROSSFADE, LOOP, REVERSE};
 use super::example::{one_hit, samples, second};
 use super::tiles::{Amp, Filter};
 use super::*;
-use crate::effect_panel::family::example::tests::open_example;
 use crate::effect_panel::family::homes::{self, Look};
+use crate::effect_panel::family::stand::open_window;
 use crate::effect_panel::family::tests::key;
 use crate::effect_panel::tests::{center, click, name_in_focus};
 use crate::ui_tests::automation::in_each_language;
@@ -35,7 +35,7 @@ pub(super) struct Stand {
 impl Stand {
     pub(super) fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
         let family = Family::of(FACE).expect("the Sampler has a window");
-        let (panels, cx) = open_example(cx, FACE, family);
+        let (panels, cx) = open_window(cx, FACE, family);
         // An open tile is there at once.
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
@@ -878,9 +878,8 @@ fn a_named_panel_button_has_an_accessible_role() {
     assert!(gpui::Element::a11y_role(&button).is_some());
 }
 
-#[gpui::test]
-fn every_number_has_one_home(cx: &mut TestAppContext) {
-    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+/// The page Sample in all its states.
+fn looks() -> Vec<Look> {
     let look = |open, values, data| Look {
         open,
         values,
@@ -927,9 +926,65 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
         ..of_slices
     }));
     looks.push(look(example::open(1), &[], example::slices));
+    looks
+}
+
+#[gpui::test]
+fn every_number_has_one_home(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+    let mut looks = looks();
     looks.extend(modulation_tests::looks());
     looks.extend(zone_tests::looks());
     homes::every_number_has_one_home(TEST, FACE, &SAMPLER, &looks, cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_page_sample_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(FACE, &SAMPLER, &looks(), cx);
+}
+
+#[gpui::test]
+fn no_button_is_green_while_the_sampler_is_off(cx: &mut TestAppContext) {
+    let mut looks = looks();
+    looks.extend(modulation_tests::looks().into_iter().take(1));
+    looks.extend(zone_tests::looks());
+    // Without a sample, and while Moss waits for a key or looks for a loop.
+    looks.extend([0, 1].map(|page| Look {
+        open: Open {
+            page,
+            ..Open::default()
+        },
+        ..Look::default()
+    }));
+    looks.push(Look {
+        open: example::open(5),
+        data: Some(example::slices),
+        then: Some(|panel, _| panel.selection.learn = Some(ZoneId::from_raw(5))),
+        ..Look::default()
+    });
+    // A file that is on its way.
+    looks.push(Look {
+        open: second(None),
+        data: Some(|data| {
+            samples(data);
+            let view = &mut data.zones[1];
+            (view.samples, view.peaks) = (None, None);
+            view.state = moss_project_session::FileState::Loading(0.5);
+        }),
+        ..Look::default()
+    });
+    looks.push(Look {
+        open: second(None),
+        data: Some(samples),
+        then: Some(|panel, _| {
+            panel.running = Some(Running {
+                event: PanelEvent::FindLoop(ZoneId::from_raw(2)),
+                percent: 40,
+            })
+        }),
+        ..Look::default()
+    });
+    homes::no_button_is_green_while_off(FACE, &SAMPLER, &looks, cx);
 }
 
 #[gpui::test]
@@ -1212,14 +1267,20 @@ fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
 
 /// Each picture of the controls makes the list, also while it is closed.
 #[gpui::test]
-fn the_list_of_many_files_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
+fn the_list_of_many_samples_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
     let (stand, _) = Stand::new(cx, LARGE);
-    let quickest = |count: u128| {
+    let quickest = |count: u128, is_one_file: bool| {
         let mut data = stand.data.clone();
         let another = |n: u128| {
             let mut view = data.zones[0].clone();
             view.id = ZoneId::from_raw(n + 1);
-            view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            if is_one_file {
+                // None of them touches the next one.
+                view.zone.start = 1_000 * n as u64;
+                view.zone.end = view.zone.start + 900;
+            } else {
+                view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            }
             view
         };
         data.zones = (0..count).map(another).collect();
@@ -1232,8 +1293,10 @@ fn the_list_of_many_files_takes_no_more_time_for_each_than_that_of_few(cx: &mut 
         (0..8).map(time).min().unwrap()
     };
     // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
-    let [few, many] = [500, 8_000].map(quickest);
-    assert!(many < 100 * few, "{few:?} and {many:?}");
+    for is_one_file in [false, true] {
+        let [few, many] = [500, 8_000].map(|count| quickest(count, is_one_file));
+        assert!(many < 100 * few, "{is_one_file}: {few:?} and {many:?}");
+    }
 }
 
 #[gpui::test]
@@ -1313,15 +1376,13 @@ fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
         paint(cx);
     }
     assert_eq!(name_in_focus(cx), t!("Play"));
-    for down in [true, false, true, false] {
-        cx.simulate_keystrokes("enter");
-        assert_eq!(stand.told(), [PanelEvent::Preview(zone, down)]);
-    }
-    // These play to their end, and Moss itself stops them at a second press.
-    stand.set(cx, &[(MODE, ONE_SHOT)]);
-    for _ in 0..2 {
-        cx.simulate_keystrokes("enter");
-        assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+    // Moss itself stops the sample then, whatever the mode.
+    for mode in [CLASSIC, ONE_SHOT] {
+        stand.set(cx, &[(MODE, mode)]);
+        for _ in 0..2 {
+            cx.simulate_keystrokes("enter");
+            assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+        }
     }
 }
 
@@ -1334,7 +1395,8 @@ pub(super) fn hear_mode(stand: &Stand, mode: f64, cx: &mut VisualTestContext) {
     cx.update(|w, cx| w.draw(cx).clear(cx));
 }
 
-/// The session starts a sample in the mode that is heard, so a loop needs its end.
+/// A loop needs its end, and a curve can have moved Mode since the window heard of it. So each press
+/// has one, and the session knows whether it stops the sample.
 #[gpui::test]
 fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
@@ -1359,8 +1421,7 @@ fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
         cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
         assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
         let_go(cx, button);
-        let end = loops.then_some(PanelEvent::Preview(zone, false));
-        assert_eq!(stand.told(), Vec::from_iter(end));
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, false)]);
 
         // Nobody holds a sample that was chosen from the list.
         click(cx, "sample");
@@ -1399,6 +1460,47 @@ fn the_field_names_the_recording_that_is_open(cx: &mut TestAppContext) {
     let turn = said(&stand, 10, cx);
     assert!(turn.contains("Snare Rim") && !turn.contains(&first));
     assert!(said(&stand, 11, cx).contains(&first));
+}
+
+/// Slices that touch have one line in the list, whatever their names, and the field says the same.
+#[gpui::test]
+fn the_field_names_the_slices_as_the_list_does(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::slices(data);
+        data.zones[1].name = "Other Break".into();
+    });
+    stand.set(cx, &[(MODE, SLICE)]);
+    stand.show(cx, example::open(2));
+    let said = homes::said(cx);
+    assert!(
+        said.contains("Dusty Break 92") && !said.contains("Other Break"),
+        "{said}"
+    );
+}
+
+/// What a friend sets is not heard as long as a curve moves Mode, and then no number means
+/// something else.
+#[gpui::test]
+fn a_trim_stays_in_the_hand_when_a_friend_sets_a_mode_that_is_not_heard(cx: &mut TestAppContext) {
+    for (heard, is_kept) in [(CLASSIC, true), (ONE_SHOT, false)] {
+        let (mut stand, cx) = Stand::new(cx, LARGE);
+        stand.set(cx, &[(MODE, ONE_SHOT)]);
+        hear_mode(&stand, heard, cx);
+        let from = ends_tests::grip(cx, controls::END);
+        let to = pull(cx, from, (-14., 0.));
+        stand.told();
+        stand.set(cx, &[(MODE, SLICE)]);
+        let given_up = (!is_kept).then_some(PanelEvent::DropZones);
+        assert_eq!(stand.told(), Vec::from_iter(given_up));
+        let_go(cx, to);
+        let told = stand.told();
+        assert_eq!(
+            matches!(told[..], [PanelEvent::Zone(..)]),
+            is_kept,
+            "{told:?}"
+        );
+    }
 }
 
 #[gpui::test]
@@ -1714,7 +1816,7 @@ fn the_envelope_in_the_picture_is_the_one_that_sounds() {
     ]);
     // So slow that it is the same all the time.
     let sound = rendered(|_| 0.5, 0.5, &knobs);
-    let amp = Amp::of(&knobs, (506., 68.), true);
+    let amp = Amp::of(&knobs, true, (506., 68.), true);
     let line = amp.line();
     let edges: Vec<_> = amp.edges().collect();
     let whole = most(&sound);
@@ -1800,16 +1902,40 @@ fn without_a_release_there_is_no_grip_for_it(cx: &mut TestAppContext) {
             look::is_quiet(panel.parameters.read(cx), id)
         })
     };
-    for (mode, gate, has_release) in [
-        (CLASSIC, 0., true),
-        (ONE_SHOT, 0., false),
-        (SLICE, 1., true),
+    let line = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let own = shown.own::<live::Sounding>();
+            let picture = family::live::Alive::part(own, &shown, 1, (0., 0., 506., 68.), true);
+            let shapes = (picture.draw)(family::live::bounds(picture.at));
+            (picture.of, format!("{shapes:?}"))
+        })
+    };
+    let mut lines = [None, None];
+    for (set, heard, gate, has_release) in [
+        (CLASSIC, CLASSIC, 0., true),
+        (ONE_SHOT, ONE_SHOT, 0., false),
+        (SLICE, SLICE, 1., true),
+        // A curve has moved Mode, and the notes end as one hears them.
+        (ONE_SHOT, CLASSIC, 0., true),
+        (CLASSIC, ONE_SHOT, 0., false),
     ] {
-        stand.set(cx, &[(MODE, mode), (GATE, gate)]);
-        assert_eq!(place(cx, "amp-2009").is_some(), has_release);
+        stand.set(cx, &[(MODE, set), (GATE, gate)]);
+        hear_mode(&stand, heard, cx);
+        assert_eq!(
+            place(cx, "amp-2009").is_some(),
+            has_release,
+            "{set} {heard}"
+        );
         assert_eq!(quiet(&stand, AMP_ENV[3], cx), !has_release);
-        assert_eq!(quiet(&stand, GATE, cx), mode == CLASSIC);
+        assert_eq!(quiet(&stand, GATE, cx), heard == CLASSIC);
+        let now = line(&stand, cx);
+        let known = lines[usize::from(has_release)].get_or_insert_with(|| now.clone());
+        assert_eq!(known.1, now.1, "{set} {heard}");
     }
+    // The picture is made again when the line becomes another one.
+    let [without, with] = lines.map(Option::unwrap);
+    assert!(without.0 != with.0 && without.1 != with.1);
 }
 
 /// The window of a test has no font. So a Latin letter counts as 0.6 of the size, which is more

@@ -121,6 +121,24 @@ fn a_zone_stays_in_the_hand_when_mode_moves(cx: &mut TestAppContext) {
     );
 }
 
+/// It lies on the same keys, whatever its neighbours in the file are.
+#[gpui::test]
+fn a_zone_stays_in_the_hand_when_a_friend_trims_another_slice(cx: &mut TestAppContext) {
+    let (mut stand, cx) = open_map(cx, LARGE, example::slices, 3);
+    stand.set(cx, &[(MODE, SLICE)]);
+    let from = zone_at(cx, 3).center();
+    let to = pull(cx, from, (14., 0.));
+    stand.told();
+    stand.change(cx, |data| data.zones[15].zone.end -= 4_800);
+    assert_eq!(stand.told(), []);
+    let_go(cx, to);
+    let events = stand.told();
+    assert!(
+        matches!(events[..], [PanelEvent::Zone(id, _)] if id == ZoneId::from_raw(3)),
+        "{events:?}"
+    );
+}
+
 #[gpui::test]
 fn undo_gives_back_the_zone_in_the_hand_before_it_writes(cx: &mut TestAppContext) {
     let (stand, cx) = open_map(cx, LARGE, example::kit, 3);
@@ -787,6 +805,20 @@ fn the_keyboard_plays_the_key_and_velocity_under_the_pointer(cx: &mut TestAppCon
     for layout in SIZES {
         let (stand, cx) = open_map(cx, layout, example::piano, 8);
         let b = place(cx, "mapping-keys").unwrap();
+        let keys = map_keys(&stand, cx);
+        for key in [36, 37] {
+            let rect = cx
+                .update(|w, _| drawing::made_for(w.scale_factor(), || keys.place(b, key).unwrap()));
+            for (part, velocity) in [(0.01, 1), (0.5, 64), (0.999, 127)] {
+                let at = point(rect.left() + px(1.), rect.top() + rect.size.height * part);
+                cx.simulate_click(at, Modifiers::none());
+                assert!(matches!(
+                    stand.told().as_slice(),
+                    [PanelEvent::Play(_, struck, Some(v)), PanelEvent::Release(_, released)]
+                    if (*struck, *released, *v) == (key, key, velocity)
+                ));
+            }
+        }
         let c = point(b.left() + px(12.), b.top() + px(0.2));
         let sharp = point(b.left() + px(24.), b.top() + b.size.height * 0.58 - px(0.5));
         let d = point(b.left() + px(36.), b.bottom() - px(0.1));
@@ -896,4 +928,58 @@ fn mapping_controls_survive_a_display_without_retina(cx: &mut TestAppContext) {
     let looks = zone_tests::looks();
     let device = Face::Instrument(Instrument::Sampler);
     homes::nothing_vanishes_without_retina(device, &SAMPLER, &looks, cx);
+}
+
+#[gpui::test]
+fn a_key_sounds_until_the_hand_lets_go_of_it_anywhere(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::piano, 8);
+    let b = place(cx, "mapping-keys").unwrap();
+    let at = map_keys(&stand, cx).place(b, 37).unwrap().center();
+    let away = b.origin - point(px(0.), px(60.));
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Play(_, 37, Some(_))]
+    ));
+    cx.simulate_mouse_move(away, MouseButton::Left, none);
+    assert!(stand.told().is_empty());
+    cx.simulate_mouse_up(away, MouseButton::Left, none);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Release(_, 37)]
+    ));
+}
+
+#[gpui::test]
+fn a_window_that_closes_lets_go_of_its_key(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::piano, 8);
+    let b = place(cx, "mapping-keys").unwrap();
+    let at = map_keys(&stand, cx).place(b, 37).unwrap().center();
+    let none = Modifiers::none();
+    cx.simulate_mouse_down(at, MouseButton::Left, none);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Play(_, 37, _)]
+    ));
+    let slot = stand.data.slot;
+    stand.panels.update(cx, |panels, cx| panels.close(slot, cx));
+    assert_eq!(
+        stand.told(),
+        [PanelEvent::StopSample(slot), PanelEvent::Release(slot, 37)]
+    );
+    cx.simulate_mouse_up(at, MouseButton::Left, none);
+    assert!(stand.told().is_empty());
+}
+
+#[gpui::test]
+fn a_quick_tap_lets_go_of_its_key(cx: &mut TestAppContext) {
+    let (stand, cx) = open_map(cx, LARGE, example::piano, 8);
+    let b = place(cx, "mapping-keys").unwrap();
+    let at = map_keys(&stand, cx).place(b, 37).unwrap().center();
+    crate::effect_panel::tests::tap(cx, at);
+    assert!(matches!(
+        stand.told().as_slice(),
+        [PanelEvent::Play(_, 37, _), PanelEvent::Release(_, 37)]
+    ));
 }

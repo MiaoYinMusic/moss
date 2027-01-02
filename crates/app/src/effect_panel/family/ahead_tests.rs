@@ -41,6 +41,7 @@ impl Alive for Waves {
 }
 
 static WAVES: Family = Family {
+    sizes: |_| &[Layout::EFFECT],
     stage: |panel, _, cx| {
         let arrived = panel.own::<Waves>(cx).arrived.lock().unwrap().len();
         div().child(
@@ -52,7 +53,7 @@ static WAVES: Family = Family {
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     live: || Box::new(Waves::default()),
-    ..example::REVERB
+    ..stand::EMPTY
 };
 
 struct Desk<'a> {
@@ -137,7 +138,7 @@ fn data(preset: &str) -> PanelData {
         name: preset.into(),
         ..Sound::default()
     };
-    preview::data(device, 7, sound)
+    stand::data(device, 7, sound)
 }
 
 #[gpui::test]

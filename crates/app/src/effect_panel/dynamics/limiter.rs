@@ -231,6 +231,11 @@ struct Limiter {
 }
 
 impl Alive for Limiter {
+    fn forget(&mut self) {
+        self.pass = Pass::default();
+        self.readings = Readings::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let output = |reading: &Reading| reading.level - reading.reduction;
         // This window has no dot.
@@ -628,6 +633,30 @@ mod tests {
     }
 
     #[test]
+    fn another_song_has_no_readings_from_the_same_limiter() {
+        let mut own = Limiter::default();
+        let mut bench = Bench::new(Effect::Limiter, &values(DEVICE, &[(CEILING, -14.)]));
+        bench.tell(|news| own.hear(news, Open::default()));
+        bench.play(48_000, &tone(-3.), None);
+        bench.tell(|news| own.hear(news, Open::default()));
+        assert!(own.readings.integrated.is_some() && own.readings.peak.is_some());
+        assert!(own.readings.momentary.is_some() && own.readings.short_term.is_some());
+        assert!(own.pass.max.is_some());
+
+        bench.stand(4096, &silence);
+        own.forget();
+        bench.controls.begin_history();
+        bench.controls.restart_loudness();
+        bench.tell(|news| own.hear(news, Open::default()));
+        assert_eq!(own.readings, Readings::default());
+        assert!(own.pass.highest_level().is_none() && own.pass.max.is_none());
+
+        bench.stand(4096, &silence);
+        bench.tell(|news| own.hear(news, Open::default()));
+        assert_eq!(own.readings, Readings::default());
+    }
+
+    #[test]
     fn gold_is_only_what_the_limiter_takes_away() {
         for db in [-22., -8.] {
             let sound = tone_at(db, 15_000.);
@@ -686,6 +715,7 @@ mod tests {
     #[gpui::test]
     fn input_gain_keeps_the_scale_still_until_the_hand_lets_go(cx: &mut TestAppContext) {
         let (panels, cx) = open(cx, &[(INPUT_GAIN, 4.)]);
+        cx.update(|_, cx| cx.set_reduce_motion(false));
         settle(cx);
         assert_eq!(scale(&panels, cx), 9.);
         let from = center(cx, grip(INPUT_GAIN));
@@ -698,6 +728,19 @@ mod tests {
         assert_eq!(center(cx, grip(INPUT_GAIN)), to);
         assert_eq!(scale(&panels, cx), 9.);
         cx.simulate_mouse_up(to, left, none);
+        for _ in 0..4 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|w, cx| w.simulate_next_frame(cx));
+            paint(cx);
+        }
+        let midway = scale(&panels, cx);
+        assert!(9. < midway && midway < 15.);
+        let at = center(cx, grip(INPUT_GAIN));
+        cx.simulate_mouse_down(at, left, none);
+        settle(cx);
+        assert_eq!(scale(&panels, cx), midway);
+        assert_eq!(center(cx, grip(INPUT_GAIN)), at);
+        cx.simulate_mouse_up(at, left, none);
         settle(cx);
         assert_eq!(scale(&panels, cx), 15.);
     }

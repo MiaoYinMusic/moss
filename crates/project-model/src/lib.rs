@@ -42,8 +42,8 @@ pub use project::stacks::StackKind;
 mod change_table;
 mod time;
 pub use project::sampler_zones::{
-    MIN_SLICE, MOST_TURNS, SliceEdit, SliceMapping, Sound, TURNS_FULL, Zone, clean_slice_frames,
-    free_slice_keys, slice_mapping, slice_set,
+    MIN_SLICE, MOST_TURNS, SliceEdit, SliceMapping, SliceSets, Sound, TURNS_FULL, Zone,
+    clean_slice_frames, free_slice_keys, slice_mapping, slice_set,
 };
 
 pub use alternatives::{AllSongs, Alternative};

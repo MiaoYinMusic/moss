@@ -664,7 +664,8 @@ fn a_typed_key_changes_places_with_the_slice_that_has_it(cx: &mut TestAppContext
     assert_eq!(stand.told(), [PanelEvent::Slice(slice(4), Key(41))]);
     assert_eq!(roots(cx), [41, 40]);
     click(cx, "play-sample");
-    assert_eq!(stand.told(), [PanelEvent::Preview(slice(4), true)]);
+    let hand = [true, false].map(|down| PanelEvent::Preview(slice(4), down));
+    assert_eq!(stand.told(), hand);
 }
 
 #[gpui::test]
@@ -875,6 +876,51 @@ fn a_curve_that_moves_mode_takes_the_border_out_of_the_hand(cx: &mut TestAppCont
     assert_eq!(stand.told(), [PanelEvent::DropZones]);
     let_go(cx, to);
     assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn the_key_of_the_open_slice_is_green_only_while_the_sampler_is_on(cx: &mut TestAppContext) {
+    use gpui::Styled;
+    let (mut stand, cx) = sliced(cx, 4);
+    for on in [true, false] {
+        stand.change(cx, |data| data.bypassed = !on);
+        let inks: Vec<_> = stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let words = shown.own::<live::Sounding>().words(&shown, LARGE);
+            let keys = words.into_iter().filter(|(frame, _)| frame.2 == 26.);
+            keys.filter_map(|(_, mut word)| word.style().text.color)
+                .collect()
+        });
+        let green = gpui::Hsla::from(rgb(wave::PALE));
+        assert!(inks.len() > 1);
+        assert_eq!(inks.contains(&green), on);
+    }
+}
+
+/// A window behind two others waits some pictures for its news.
+#[gpui::test]
+fn another_alternative_is_not_drawn_in_the_mode_that_a_curve_gave_the_one_before(
+    cx: &mut TestAppContext,
+) {
+    for (set, heard) in [(CLASSIC, SLICE), (SLICE, CLASSIC)] {
+        let (mut stand, cx) = sliced(cx, 4);
+        stand.set(cx, &[(MODE, set)]);
+        hear_mode(&stand, heard, cx);
+        let has_border = |cx: &mut VisualTestContext| place(cx, format!("grip-{BORDER}")).is_some();
+        assert_eq!(has_border(cx), heard == SLICE);
+        (stand.panels).update(cx, |panels, cx| panels.song_changed(cx));
+        paint(cx);
+        assert_eq!(has_border(cx), set == SLICE);
+        // Nor are its numbers those of that mode.
+        let numbers =
+            |cx: &VisualTestContext| stand.read(cx, |panel, cx| panel.numbers(cx).values().clone());
+        let before = numbers(cx);
+        hear_mode(&stand, set, cx);
+        stand
+            .panel(cx)
+            .update(cx, |panel, cx| panel.sync_numbers(cx));
+        assert_eq!(before, numbers(cx));
+    }
 }
 
 #[gpui::test]

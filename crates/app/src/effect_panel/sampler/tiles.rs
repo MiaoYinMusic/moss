@@ -97,7 +97,7 @@ fn part(panel: &Panel, layout: Layout, row: Row, cx: &Context<Panel>) -> Div {
             let both = both.items_center().justify_center().gap(px(4.));
             div()
                 .child(both.child(gate).child(why))
-                .child(grips.children(stages(params, row)))
+                .child(grips.children(stages(panel, row, cx)))
         }
         2 => knobs_from(0., &[DRIVE, SAMPLE_RATE, BITS], &[]),
         _ => {
@@ -130,6 +130,7 @@ pub(super) fn picture(
     let on = shown.is_on;
     let values = shown.values;
     let size = (at.2, at.3);
+    let has_release = has_release(shown.heard);
     let mut dot = None;
     let (of, draw): (Vec<u16>, Draw) = match part {
         0 => {
@@ -139,9 +140,9 @@ pub(super) fn picture(
             (ids.into(), Box::new(move |b| filter.draw(b, on)))
         }
         1 => {
-            let amp = Amp::of(values, size, is_row);
+            let amp = Amp::of(values, has_release, size, is_row);
             dot = amp.passing(amp_env);
-            let ids = [&AMP_ENV[..], &[AMP_HOLD, MODE, GATE]].concat();
+            let ids = [&AMP_ENV[..], &[AMP_HOLD]].concat();
             (ids, Box::new(move |b| amp.draw(b, on)))
         }
         2 => {
@@ -157,7 +158,8 @@ pub(super) fn picture(
     };
     let of = of.into_iter().map(|id| values[&id]);
     let place = dot.into_iter().flat_map(|(x, y)| [x, y]).map(f64::from);
-    let of = of.chain(place).collect();
+    let stages = f64::from(part == 1 && has_release);
+    let of = of.chain([stages]).chain(place).collect();
     let draw = move |b: Rect| {
         let dot = dot.map(|(x, y)| b.origin + point(px(x - DOT), px(y - DOT)));
         let dot = dot.map(|corner| Rect::new(corner, size_of(2. * DOT)));
@@ -355,12 +357,17 @@ pub(super) struct Amp {
 const STAGES: [u16; 5] = [AMP_ENV[0], AMP_HOLD, AMP_ENV[1], AMP_ENV[2], AMP_ENV[3]];
 
 impl Amp {
-    pub(super) fn of(values: &BTreeMap<u16, f64>, size: (f32, f32), is_row: bool) -> Self {
+    pub(super) fn of(
+        values: &BTreeMap<u16, f64>,
+        has_release: bool,
+        size: (f32, f32),
+        is_row: bool,
+    ) -> Self {
         let units = STAGES.map(|id| match id == AMP_ENV[2] {
             true => 0.,
             false => parameter(id).to_unit(values[&id]),
         });
-        let count = if has_release(values) { 5 } else { 4 };
+        let count = if has_release { 5 } else { 4 };
         let (pad, gap) = if is_row { (10., 25.) } else { (3., 2.) };
         let wide = size.0 - 2. * pad - gap * count as f32;
         let turned: f64 = units[..count].iter().sum();
@@ -474,8 +481,11 @@ impl Amp {
 }
 
 /// Attack, Hold, Decay with Sustain, and Release, each at the end of its stage.
-fn stages(params: &Parameters, row: Row) -> Vec<Div> {
-    let amp = Amp::of(params.values(), (row.picture.2, row.picture.3), true);
+fn stages(panel: &Panel, row: Row, cx: &Context<Panel>) -> Vec<Div> {
+    let params = panel.parameters.read(cx);
+    let has_release = has_release(heard_now(panel, cx));
+    let size = (row.picture.2, row.picture.3);
+    let amp = Amp::of(params.values(), has_release, size, true);
     envelope_handles(params, amp, STAGES.map(Some), AMP_ENV[1], AMP_ENV[2])
 }
 

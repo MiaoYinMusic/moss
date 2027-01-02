@@ -152,7 +152,7 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
     }
 }
 
-/// Writes knobs as a whole: a preset with its names, a kit or the sound of a pad. A value that is
+/// Writes knobs as a whole: a preset with its names, a kit or a group of settings. A value that is
 /// there already is written, too: of two people who load two of them at the same time, all hear one
 /// of the two and nobody a mixture. A knob that is where a new device has it goes from the song, but
 /// not the amount of a modulation: at 0 it is still assigned. `None` is where a new device has it.
@@ -196,6 +196,31 @@ pub(crate) fn write_as_a_whole(
 }
 
 impl Session {
+    /// Writes these knobs in one step that Cmd-Z takes back, unlike a turn of one. What a hand has
+    /// tried of them before ends. Curves stay, as with a preset.
+    pub fn change_knobs(
+        &mut self,
+        label: &str,
+        slot: SlotId,
+        knobs: &[(u16, f64)],
+    ) -> Result<(), SessionError> {
+        let device = device_at(self.project(), slot)?;
+        let ids: Vec<_> = knobs.iter().map(|knob| knob.0).collect();
+        let clamped = |&(id, value): &(u16, f64)| {
+            let knob = device
+                .parameter(id)
+                .ok_or_else(|| SessionError::say("There is no such knob."))?;
+            Ok((id, Some(device.stored(knob, value))))
+        };
+        let knobs = knobs
+            .iter()
+            .map(clamped)
+            .collect::<Result<Vec<_>, SessionError>>()?;
+        self.drop_hold(slot, &ids);
+        let write = |editor: &mut Editor| write_as_a_whole(editor, label, slot, &knobs, None, None);
+        Ok(self.load_over_rides(label, slot, |id| ids.contains(&id), write)?)
+    }
+
     pub fn instrument(&self, slot: SlotId) -> Option<crate::Instrument> {
         instrument_of(&self.project().slot(slot)?.device)
     }
@@ -496,14 +521,21 @@ impl Session {
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
+    /// See [`moss_effects::Controls::history_begins`].
+    pub fn effect_history_begins(&self, slot: SlotId) -> u64 {
+        let controls = self.sounds.controls(slot);
+        controls.map_or(0, |controls| controls.history_begins())
+    }
+
     /// See [`moss_effects::Controls::number`]. `None` while the device does not run.
     pub fn effect_number(&self, slot: SlotId) -> Option<u64> {
         Some(self.sounds.controls(slot)?.number())
     }
 
     /// How loud a Limiter's sound is now, and how loud the song has been since the Limiter was
-    /// loaded or since somebody has called [`Self::restart_effect_loudness`]. Stop, Play and jumps
-    /// end nothing, and what sounds while the song stands does not count.
+    /// loaded, since this alternative was opened or since somebody has called
+    /// [`Self::restart_effect_loudness`]. Stop, Play and jumps end nothing, and what
+    /// sounds while the song stands does not count.
     pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
         self.sounds.controls(slot)?.loudness()
     }

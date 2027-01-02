@@ -252,3 +252,35 @@ fn with_one_pixel_for_a_point_nothing_is_lost(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn a_menu_opens_at_its_step_and_closes_when_the_step_goes(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[(STEPS, 32.)]);
+    desk.choose(StepLane::Kind);
+    desk.rest();
+    let panel = desk.panel.clone();
+    let params = desk.cx.read(|cx| panel.read(cx).parameters.clone());
+    let has_menu = |desk: &Desk| desk.cx.read(|cx| params.read(cx).has_menu());
+    panel.update(desk.cx, |panel, cx| panel.open_menu_of("cell-20", cx));
+    desk.paint();
+    assert!(has_menu(&desk));
+    // The page has 16 steps then, and nobody closes the menu of one.
+    desk.set(&[(STEPS, 8.)]);
+    desk.paint();
+    desk.paint();
+    assert!(!has_menu(&desk));
+
+    // Another list is not its business.
+    let list = crate::widgets::parameters::List {
+        items: vec!["One".into()],
+        chosen: None,
+        lines: crate::widgets::parameters::Lines::Names,
+        choose: std::rc::Rc::new(|_, _| ()),
+    };
+    params.update(desk.cx, |params, cx| {
+        params.open_list(Rect::default(), list, cx)
+    });
+    desk.paint();
+    desk.paint();
+    assert!(has_menu(&desk));
+}

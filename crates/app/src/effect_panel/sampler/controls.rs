@@ -146,8 +146,10 @@ pub(super) const OF_THE_SAMPLE: Own = Own {
         if shown.open.page == MAPPING {
             return Vec::new();
         }
-        let set = shown.data.values.get(&MODE).copied();
-        vec![set.unwrap_or(CLASSIC), shown.heard[&MODE]]
+        // Where no curve moves it, one hears what the song has.
+        let set = shown.data.values.get(&MODE);
+        let set = set.filter(|_| shown.heard[&MODE] == shown.values[&MODE]);
+        vec![*set.unwrap_or(&shown.heard[&MODE])]
     },
     turn,
 };

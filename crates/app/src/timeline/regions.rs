@@ -1224,13 +1224,9 @@ impl Timeline {
             return None;
         }
         project.recording(c.source)?;
-        // The render waits for a file that comes from the disk, and for no other one.
-        let missing = w
-            .session()
-            .unavailable_audio(c, c.start..c.start + c.length);
-        let is_loading = |state| matches!(state, moss_project_session::FileState::Loading(_));
+        let missing = w.session().unavailable_for_sample(c.id);
         Some(crate::effect_panel::SamplePreview {
-            invalid: !missing.iter().all(|audio| is_loading(audio.state)),
+            invalid: !missing.is_ok_and(|missing| missing.is_empty()),
             ..crate::effect_panel::SamplePreview::new(slot, c.name.clone())
         })
     }

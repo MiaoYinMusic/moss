@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::widgets::icons::icon;
-use crate::widgets::parameters::{Press, button};
+use crate::widgets::parameters::Press;
 use gpui::{BoxShadow, FontWeight, SharedString, rgba};
 use look::{Ring, Slot};
 use parts::{Frame, placed};
@@ -331,12 +331,8 @@ fn slopes(params: &Parameters, id: u16) -> Div {
     let grid = area(3., 34., 90., 56.).flex().flex_wrap().gap(px(4.));
     let tabs = params.each_item(grid, id, |label, lit| {
         let number = label.split_once(' ').map_or(label, |(number, _)| number);
-        button(number, lit)
-            .when(lit && params.is_off(), |face| {
-                let background = gpui::rgb(look::lit_field(false));
-                face.bg(background).text_color(look::signal(false, 0))
-            })
-            .relative()
+        look::plain_button(params.is_off(), lit)
+            .child(number)
             .size(px(26.))
             .flex_none()
             .text_size(px(11.))

@@ -78,6 +78,13 @@ fn seen(shown: &Shown) -> Option<InHand> {
 }
 
 impl Alive for Sounding {
+    fn forget(&mut self) {
+        self.heard = Heard::default();
+        self.stays.set(None);
+        self.cutting.forget();
+        self.mapping.forget();
+    }
+
     fn let_go(&self, numbers: &BTreeMap<u16, f64>, shown: &Shown, is_kept: bool) {
         self.zoom.let_go(is_kept);
         cuts::let_go(self, numbers, shown, is_kept);
@@ -106,6 +113,10 @@ impl Alive for Sounding {
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
+        if shown.before.is_none() {
+            // The wave is drawn before the controls, and both show the part where no hand pulls.
+            self.zoom.rests();
+        }
         let scene = self.scene(&now, shown, layout);
         scene.pictures(&self.outlines, &self.heard)
     }
@@ -145,7 +156,7 @@ impl Alive for Sounding {
 /// The filter of a preset and the envelope of its level.
 pub(super) fn sketch(values: &BTreeMap<u16, f64>, size: (f32, f32)) -> Sketch {
     let filter = Filter::of(values, size, false).line(0.);
-    let amp = Amp::of(values, size, false).line();
+    let amp = Amp::of(values, has_release(values), size, false).line();
     Sketch::default()
         .line(filter, 1.2, Ink::Behind)
         .line(amp, 1.2, Ink::Front)

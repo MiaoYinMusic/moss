@@ -10,7 +10,7 @@ use crate::effect_panel::SamplePreview;
 use crate::effect_panel::tests::{center, click};
 use family::homes;
 use family::live::News;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{InputEvent, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{FileHash, SlotId, Zone};
 use moss_project_session::sampler::{Swing, View};
 use moss_project_session::wave_synth::{Passing, Stage};
@@ -41,6 +41,21 @@ fn of(stand: &Stand, picture: usize, cx: &VisualTestContext) -> Vec<f64> {
         let mut pictures = family::live::Alive::pictures(own, &shown, LARGE);
         pictures.swap_remove(picture).of
     })
+}
+
+#[gpui::test]
+fn another_song_has_no_notes_of_the_one_before(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let heard = |cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            shown.own::<live::Sounding>().heard.0
+        })
+    };
+    hear(&stand, notes(&[(2, 50_400, 0.7)]), cx);
+    assert_eq!(heard(cx).count, 1);
+    (stand.panels).update(cx, |panels, cx| panels.song_changed(cx));
+    assert_eq!(heard(cx), View::SILENT);
 }
 
 #[gpui::test]
@@ -106,7 +121,7 @@ fn the_envelopes_move_a_dot_on_their_tiles(cx: &mut TestAppContext) {
     assert_eq!(times(&stand, cx), wanted);
     // It is on the line where the sound is as loud as the line says.
     let values = numbers(&[(AMP_ENV[0], 200.), (AMP_ENV[2], 40.)]);
-    let amp = tiles::Amp::of(&values, (506., 68.), true);
+    let amp = tiles::Amp::of(&values, true, (506., 68.), true);
     let line = amp.line();
     let passing = Passing {
         stage: Stage::Attack,
@@ -253,6 +268,38 @@ fn an_unreadable_file_offers_another_one(cx: &mut TestAppContext) {
         assert!(place(cx, "file-state").is_some(), "{state:?}");
         assert!(place(cx, "replace-sample").is_none(), "{state:?}");
     }
+}
+
+/// A friend's file can arrive between the last picture and the click.
+#[gpui::test]
+fn a_click_replaces_only_the_file_that_was_shown(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    give_state(&mut stand, FileState::Damaged, cx);
+    stand.told();
+    let at = crate::effect_panel::tests::center(cx, "replace-sample");
+    let mut data = stand.data.clone();
+    data.zones[1].zone.file = FileHash([77; 32]);
+    let panels = stand.panels.clone();
+    cx.update(|w, cx| {
+        panels.update(cx, |panels, cx| panels.set_data(vec![data], cx));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        let down = gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = gpui::MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    assert_eq!(stand.told(), []);
 }
 
 #[gpui::test]

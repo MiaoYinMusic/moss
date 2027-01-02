@@ -364,6 +364,10 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Arpeggiator, when Tab has reached the pattern | ← / → and ↑ / ↓, Page Up / Page Down / Return / ⌫ | Left / Right and Up / Down, Page Up / Page Down / Enter / Del | Choose a step and change its value, by 10 with the page keys / type the value, or open the menu in the lane Step / set it back |
 | Chord | Click a key above / a key below | Same | Choose the key that one plays / add a voice there or take it away |
 | Chord, when Tab has reached a keyboard | ← / → and ↑ / ↓ / Return / ⌫ | Left / Right and Up / Down / Enter / Del | Go by one key or by an octave / add a voice or take it away / only take it away |
+| Transposer, lower keyboard | Click a key / right-click it | Same | Add its tone to the scale or take it away / open the menu for the tone |
+| Transposer, when Tab has reached the lower keyboard | ← / → and ↑ / ↓ / Return | Left / Right and Up / Down / Enter | Go by one key or by an octave / add the selected tone to the scale or take it away |
+| Transposer | Drag the ruler grip left or right | Same | Set Transpose |
+| Velocity | Drag the Curve, Maximum or Minimum grips up or down / drag the Center grip left or right | Same | Set the curve, the velocity limits or the center |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Windows and Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |

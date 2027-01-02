@@ -82,12 +82,12 @@ pub(super) fn of_the_stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -
         FileState::Unsupported(why) => unreadable(words::text("", why), name),
         FileState::Damaged => {
             let (says, mut words) = unreadable(t!("This file cannot be read"), name);
-            words.push(div().flex_none().child(replace(panel, view.id, cx)));
+            words.push(div().flex_none().child(replace(panel, view, cx)));
             (says, words)
         }
         _ => {
             let (says, part) = waiting(view);
-            on_its_way(says, part)
+            on_its_way(says, part, !panel.data.bypassed)
         }
     };
     middle("file-state", says, words)
@@ -110,10 +110,13 @@ pub(super) fn missing() -> String {
     )
 }
 
-pub(super) fn replace(panel: &Panel, id: ZoneId, cx: &Context<Panel>) -> gpui::Stateful<Div> {
+pub(super) fn replace(panel: &Panel, view: &ZoneView, cx: &Context<Panel>) -> gpui::Stateful<Div> {
+    // A friend can have replaced it since this was drawn.
+    let shown = (view.id, view.zone.file);
     let press = move |panel: &mut Panel, cx: &mut Context<Panel>| {
-        if let Some(view) = panel.data.samples().find(|view| view.id == id) {
-            cx.emit(PanelEvent::ReplaceSample(id, view.zone.file));
+        let mut samples = panel.data.samples();
+        if samples.any(|view| (view.id, view.zone.file) == shown) {
+            cx.emit(PanelEvent::ReplaceSample(shown.0, shown.1));
         }
     };
     look::action(
@@ -144,11 +147,13 @@ fn unreadable(why: &'static str, name: &str) -> (String, Vec<Div>) {
 }
 
 /// The name, a bar and the percent.
-fn on_its_way(says: String, part: f32) -> (String, Vec<Div>) {
+fn on_its_way(says: String, part: f32, on: bool) -> (String, Vec<Div>) {
     let part = part.clamp(0., 1.);
     let done = div().h_full().w(px(200. * part)).rounded_full();
     let bar = div().w(px(200.)).h(px(4.)).rounded_full();
-    let bar = bar.bg(rgba(0xffffff20)).child(done.bg(rgb(GREEN)));
+    let bar = bar
+        .bg(rgba(0xffffff20))
+        .child(done.bg(look::signal(on, GREEN)));
     let bar = bar.debug_selector(|| "file-bar".into());
     let percent = format!("{:.0} %", 100. * part);
     let label = format!("{says}, {percent}");
@@ -158,8 +163,9 @@ fn on_its_way(says: String, part: f32) -> (String, Vec<Div>) {
 /// With a sample there is a wave here.
 fn empty(panel: &Panel, says: &'static str, cx: &Context<Panel>) -> Vec<Div> {
     let add = stage::add_sample(panel, false, cx);
+    let color = look::signal(!panel.data.bypassed, GREEN);
     vec![
-        div().child(icon(Icon::Wave, 46., rgb(GREEN).into())),
+        div().child(icon(Icon::Wave, 46., color)),
         strong(says).text_size(px(12.)).mt(px(4.)),
         // As wide as its words.
         div().flex_none().mt(px(6.)).child(add),

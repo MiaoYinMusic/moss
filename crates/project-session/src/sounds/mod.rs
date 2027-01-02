@@ -617,6 +617,7 @@ impl Sounds {
     pub fn fork_song(&mut self, core: &mut Core) {
         self.retry_after = None;
         self.frozen.store_changed(core);
+        self.slots.begin_histories();
     }
 
     /// Another song is open. Plug-ins that both songs have go on running. In those of `moved`,
@@ -628,6 +629,7 @@ impl Sounds {
         self.slots.set_frozen(self.frozen.without_plugins());
         self.slots.unset_at_open = unset_slots(core.editor.project());
         self.slots.song_changed(core.editor.project(), moved);
+        self.slots.begin_histories();
     }
 }
 
