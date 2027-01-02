@@ -161,6 +161,30 @@ fn return_keeps_a_tried_kit_also_after_a_click_on_a_pad(cx: &mut TestAppContext)
     assert_eq!(r.project(|p| p.slot(slot).unwrap().preset.clone()), second);
 }
 
+/// The left hand plays a chord on the keyboard while the right one strikes a pad.
+#[gpui::test]
+fn a_click_on_a_pad_ends_no_note_of_musical_typing(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.update(|window, _| window.activate_window());
+    open_drums(&mut r);
+    let is_held = |r: &mut Rig| (r.cx).read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60));
+    r.press("cmd-k", false);
+    r.frames();
+    r.press("a", false);
+    r.tick();
+    assert!(is_held(&mut r));
+    for pad in ["pad-38", "pad-36"] {
+        r.click_and_draw(pad);
+        r.tick();
+        assert!(is_held(&mut r), "{pad}");
+    }
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: crate::commands::pressed_keystroke("a"),
+    });
+    r.tick();
+    assert!(!is_held(&mut r));
+}
+
 /// Cmd-Z leaves single knobs alone, but the choice of a sound is a step like a loaded preset.
 #[gpui::test]
 fn undo_gives_a_pad_its_first_sound_back(cx: &mut TestAppContext) {
