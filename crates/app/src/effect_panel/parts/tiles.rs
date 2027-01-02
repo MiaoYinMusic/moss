@@ -446,7 +446,7 @@ pub(in crate::effect_panel) fn faces(
 mod tests {
     use super::*;
     use crate::effect_panel::family::stand::open_window;
-    use crate::effect_panel::tests::{center, click, name_in_focus};
+    use crate::effect_panel::tests::{center, click, name_in_focus, tab_until};
     use crate::effect_panel::{BELOW_TITLE_ROW, Face, Panels};
     use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, size};
     use moss_project_session::Instrument;
@@ -548,9 +548,11 @@ mod tests {
     #[gpui::test]
     fn tab_goes_from_tile_to_tile_and_return_opens_one(cx: &mut TestAppContext) {
         let (panels, cx) = open(cx, Layout::LARGE);
-        while name_in_focus(cx) != "Layers" {
-            tab(cx, &panels, false);
-        }
+        tab_until(
+            cx,
+            |cx| tab(cx, &panels, false),
+            |cx| name_in_focus(cx) == "Layers",
+        );
         for name in ["Shape", "Response", "Room & Vary"] {
             tab(cx, &panels, false);
             assert_eq!(name_in_focus(cx), name);

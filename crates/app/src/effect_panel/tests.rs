@@ -77,6 +77,22 @@ pub(super) fn tap(cx: &mut VisualTestContext, position: Pos) {
     cx.run_until_parked();
 }
 
+/// Goes on with the Tab key until this is true.
+pub(crate) fn tab_until(
+    cx: &mut VisualTestContext,
+    mut tab: impl FnMut(&mut VisualTestContext),
+    mut is_there: impl FnMut(&mut VisualTestContext) -> bool,
+) {
+    // No window has so many stops.
+    for _ in 0..100 {
+        if is_there(cx) {
+            return;
+        }
+        tab(cx);
+    }
+    panic!("Tab does not reach it, and is at {}", name_in_focus(cx));
+}
+
 /// The name of what has the keys, as a screen reader says it.
 pub(crate) fn name_in_focus(cx: &mut VisualTestContext) -> String {
     name_of(cx, "gpui_focus")

@@ -2,7 +2,7 @@
 //! sounds and a search that takes its time.
 
 use super::*;
-use crate::effect_panel::tests::{center, name_in_focus, tap};
+use crate::effect_panel::tests::{center, name_in_focus, tab_until, tap};
 use crate::widgets::parameters::Press;
 use gesture::{Hand, Phase};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
@@ -446,10 +446,14 @@ fn no_key_does_anything_while_a_hand_draws(cx: &mut TestAppContext) {
     let params = panel(cx, &panels);
     let params = cx.read(|cx| params.read(cx).parameters.clone());
     let lane = |cx: &mut VisualTestContext| cx.debug_bounds("moving-lane-0").is_some();
-    while name_in_focus(cx) != "Page" {
-        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-        paint(cx);
-    }
+    tab_until(
+        cx,
+        |cx| {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            paint(cx);
+        },
+        |cx| name_in_focus(cx) == "Page",
+    );
     stroke(cx, [64, 67]);
     for name in ["down", "enter"] {
         assert!(
@@ -556,20 +560,24 @@ fn a_list_that_is_no_parameter_is_chosen_with_the_hand_and_with_the_keys(cx: &mu
     assert_eq!(lane(cx), 2);
     assert!(cx.debug_bounds("options").is_none());
 
-    while name_in_focus(cx) != "Page" {
-        let params = cx.read(|cx| {
-            panels
-                .read(cx)
-                .get(7)
-                .unwrap()
-                .panel
-                .read(cx)
-                .parameters
-                .clone()
-        });
-        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-        paint(cx);
-    }
+    tab_until(
+        cx,
+        |cx| {
+            let params = cx.read(|cx| {
+                panels
+                    .read(cx)
+                    .get(7)
+                    .unwrap()
+                    .panel
+                    .read(cx)
+                    .parameters
+                    .clone()
+            });
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            paint(cx);
+        },
+        |cx| name_in_focus(cx) == "Page",
+    );
     cx.simulate_keystrokes("enter");
     paint(cx);
     for key in ["up", "enter"] {
@@ -724,10 +732,14 @@ fn a_press_on_a_grip_chooses_it_and_the_arrows_of_one_stop_turn_what_is_chosen(
 
     let params = panel(cx, &panels);
     let params = cx.read(|cx| params.read(cx).parameters.clone());
-    while name_in_focus(cx) != "Bands" {
-        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-        paint(cx);
-    }
+    tab_until(
+        cx,
+        |cx| {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            paint(cx);
+        },
+        |cx| name_in_focus(cx) == "Bands",
+    );
     for (key, id) in [("up", 402), ("right", 401)] {
         cx.simulate_keystrokes(key);
         assert_eq!(turned(), [(vec![id], true)], "{key}");
@@ -806,10 +818,14 @@ fn each_slope_writes_its_own_number(cx: &mut TestAppContext) {
         assert_eq!(chosen(cx, "Tab"), [names[n]]);
     }
     for id in [SLOPE, LAST_SLOPE] {
-        while cx.update(|w, cx| params.read(cx).focused(w)) != Some(id) {
-            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-            paint(cx);
-        }
+        tab_until(
+            cx,
+            |cx| {
+                cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+                paint(cx);
+            },
+            |cx| cx.update(|w, cx| params.read(cx).focused(w)) == Some(id),
+        );
         for (end, there) in [("end", 5), ("home", 0)] {
             press(cx, end);
             assert_eq!(place(cx, id), there, "{end}");

@@ -1,7 +1,7 @@
 //! Exercise the family frame and its Reverb in hidden GPUI windows.
 
 use super::*;
-use crate::effect_panel::tests::{center, double, name_in_focus};
+use crate::effect_panel::tests::{center, double, name_in_focus, tab_until};
 use crate::presenters::support::Rig;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{Automated, SlotId, TrackKind};
@@ -674,10 +674,14 @@ fn return_presses_the_button_that_tab_has_reached(cx: &mut TestAppContext) {
     let panel = cx.read(|cx| view.read(cx).get(7).unwrap().panel.clone());
     let params = cx.read(|cx| panel.read(cx).parameters.clone());
     let mut press = |cx: &mut VisualTestContext| {
-        while name_in_focus(cx) != "Bypass" {
-            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-            cx.run_until_parked();
-        }
+        tab_until(
+            cx,
+            |cx| {
+                cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+                cx.run_until_parked();
+            },
+            |cx| name_in_focus(cx) == "Bypass",
+        );
         let enter = key("enter");
         assert!(!page_key(cx, &view, &enter));
         cx.simulate_keystrokes("enter");
@@ -741,7 +745,13 @@ fn a_press_in_another_window_ends_the_typing_in_the_first(cx: &mut TestAppContex
     cx.simulate_mouse_move(title - point(px(100.), px(0.)), left, none);
     cx.simulate_mouse_up(title - point(px(100.), px(0.)), left, none);
 
-    while tab(cx, &front) != Some(2) {}
+    tab_until(
+        cx,
+        |cx| {
+            tab(cx, &front);
+        },
+        |cx| cx.update(|w, cx| front.read(cx).parameters.read(cx).focused(w)) == Some(2),
+    );
     assert!(page_key(cx, &view, &key("enter")));
     cx.run_until_parked();
     let params = cx.read(|cx| front.read(cx).parameters.clone());
@@ -805,10 +815,14 @@ fn midi_effects_turn_in_whole_numbers(cx: &mut TestAppContext) {
             .parameters
             .clone()
     });
-    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(4323) {
-        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-        cx.run_until_parked();
-    }
+    tab_until(
+        cx,
+        |cx| {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            cx.run_until_parked();
+        },
+        |cx| cx.update(|w, cx| params.read(cx).focused(w)) == Some(4323),
+    );
     assert!(page_key(cx, &view, &key("up")));
     cx.read(|cx| assert_eq!(params.read(cx).value(4323), 41.));
 }
@@ -1035,9 +1049,11 @@ fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut Tes
     cx.read(|cx| assert_eq!((host.read(cx).tabs, host.read(cx).spaces), (4, 2)));
 
     // The keys of the list are not for a control that has the focus ring.
-    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(20) {
-        cx.simulate_keystrokes("tab");
-    }
+    tab_until(
+        cx,
+        |cx| cx.simulate_keystrokes("tab"),
+        |cx| cx.update(|w, cx| params.read(cx).focused(w)) == Some(20),
+    );
     let usual = cx.read(|cx| params.read(cx).value(20));
     for (key, value) in [("enter", 1. - usual), ("left", 0.), ("right", 1.)] {
         cx.simulate_keystrokes(key);
@@ -1047,9 +1063,11 @@ fn a_family_tabs_from_the_search_and_space_still_reaches_the_window(cx: &mut Tes
         });
     }
     // Nor are they for a list.
-    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(0) {
-        cx.simulate_keystrokes("tab");
-    }
+    tab_until(
+        cx,
+        |cx| cx.simulate_keystrokes("tab"),
+        |cx| cx.update(|w, cx| params.read(cx).focused(w)) == Some(0),
+    );
     let space = cx.read(|cx| params.read(cx).value(0));
     cx.simulate_keystrokes("right enter");
     cx.read(|cx| {
