@@ -1760,14 +1760,11 @@ impl Editor {
         let undone = gone.iter().flat_map(|id| self.history.undone_by(*id));
         let mut undone: Vec<_> = undone.copied().collect();
         undone.sort_unstable();
-        for clip in &lost {
-            let has_it = |id: &&ChangeId| {
-                let step = self.history.step(**id);
-                step.is_some_and(|step| step.change.writes.iter().any(|w| w.object == clip.0))
-            };
-            if let Some(newest) = undone.iter().rev().find(has_it) {
-                hidden.extend(self.hidden_at(&[*clip], *newest, true));
-            }
+        let mut left = lost.clone();
+        for step in undone.iter().rev().filter_map(|id| self.history.step(*id)) {
+            let written: HashSet<_> = step.change.writes.iter().map(|w| w.object).collect();
+            let of_it: Vec<_> = left.extract_if(.., |c| written.contains(&c.0)).collect();
+            hidden.extend(self.hidden_at(&of_it, step.change.id, true));
         }
         for clip in lost {
             let track = match self.document.value(clip.0, Field::PLACEMENT) {
