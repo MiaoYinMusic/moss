@@ -185,6 +185,25 @@ fn a_click_on_a_pad_ends_no_note_of_musical_typing(cx: &mut TestAppContext) {
     assert!(!is_held(&mut r));
 }
 
+/// The field is gone at the next press, so the keys cannot go back to it.
+#[gpui::test]
+fn a_field_that_a_click_on_a_pad_has_closed_takes_no_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.update(|window, _| window.activate_window());
+    let slot = open_drums(&mut r);
+    r.press("/", false);
+    r.frames();
+    assert!(r.shell(|shell| shell.entry.is_some()));
+    r.click_and_draw("pad-38");
+    assert!(r.shell(|shell| shell.entry.is_none()));
+    let window: &str = format!("effect-{}", slot.raw()).leak();
+    let title = r.cx.debug_bounds(window).unwrap().origin + point(px(4.), px(4.));
+    r.click(title);
+    r.frames();
+    r.press("space", false);
+    assert!(r.is_playing());
+}
+
 /// Cmd-Z leaves single knobs alone, but the choice of a sound is a step like a loaded preset.
 #[gpui::test]
 fn undo_gives_a_pad_its_first_sound_back(cx: &mut TestAppContext) {

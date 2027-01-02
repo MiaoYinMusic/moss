@@ -815,6 +815,34 @@ fn undo_of_a_preset_also_takes_it_from_what_write_writes() {
     }
 }
 
+/// The cycle has written its first pass by then, which is the newest step.
+#[test]
+fn undo_of_a_preset_counts_also_when_the_cycle_has_begun_again() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.set_cycle(Some((0, 2 * BAR)), true);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let put = rig.value_of(of).unwrap();
+    assert!((put - 0.5).abs() > 0.05);
+    rig.play_for(BAR_TIME + BAR_TIME / 2);
+    assert_written(&rig, of, &[(BAR / 2, 0.5), (BAR * 3 / 2, put)], "first");
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Write Automation");
+    rig.play_for(BAR_TIME / 4);
+    assert_eq!(rig.value_of(of), Some(put));
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+    rig.play_for(BAR_TIME / 2);
+    rig.stop();
+    rig.tick();
+    let wanted = [(BAR / 2, put), (BAR, 0.5), (BAR * 3 / 2, 0.5)];
+    assert_written(&rig, of, &wanted, "second");
+}
+
 /// Each preset gives back the one before it, and only its own undo does.
 #[test]
 fn undo_of_something_else_leaves_the_preset_that_write_writes() {
