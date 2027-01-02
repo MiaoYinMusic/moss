@@ -2452,6 +2452,51 @@ fn a_redo_of_one_action_does_not_count_when_it_is_undone_again() {
     assert!(is_there(&band));
 }
 
+/// One action of a step was undone, then the rest that was still there, and then both were redone.
+/// So the step is whole again, and what it has made and another one has deleted comes back with
+/// the undo of that deletion.
+#[test]
+fn what_a_step_has_made_comes_back_after_its_actions_were_undone_and_redone() {
+    let mut e = editor(0);
+    let ok = |_: &Project| Ok(());
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let add = |e: &mut Editor, tick| {
+        e.begin_action("add_marker");
+        e.add_marker(tick, "Here")
+    };
+    let (made, marker) = as_agent(&mut e, |e| {
+        e.group("Mark", |e| {
+            add(e, 0)?;
+            add(e, BAR)?;
+            add(e, 2 * BAR)
+        })
+        .unwrap()
+    });
+    e.set_agent(Some(agent(2)));
+    e.group("Arrange", |e| {
+        add(e, 3 * BAR)?;
+        e.begin_action("delete_marker");
+        e.delete_markers(&[marker])
+    })
+    .unwrap();
+    e.set_agent(None);
+    let deletion = [e.history().last().unwrap().id];
+    e.undo_agent_actions(&made, agent(3), &[1], &[1], ok)
+        .unwrap();
+    let first = last(&e);
+    // The third one is not there any more, so this leaves it alone.
+    let left = e.undo_agent_partly(&made, agent(4), 1, ok).unwrap();
+    assert!(!left.is_empty());
+    let rest = last(&e);
+    assert!(e.project().markers().iter().all(|m| m.tick == 3 * BAR));
+    e.undo_agent_changes(&[rest], agent(5), 4).unwrap();
+    e.undo_agent_changes(&[first], agent(6), 3).unwrap();
+    assert_eq!(e.project().markers().len(), 3);
+    let left = e.undo_agent_actions(&deletion, agent(7), &[2], &[2], ok);
+    assert!(left.unwrap().is_empty());
+    assert!(e.project().markers().iter().any(|m| m.id == marker));
+}
+
 /// Ben's agent has moved a region twice in one step, and he undoes the second move. Carla deletes it
 /// and undoes that. It is where the first move had put it and has followed no section, so it stays
 /// there when Anna undoes her move of the sections.

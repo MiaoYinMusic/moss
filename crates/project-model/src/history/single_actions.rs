@@ -437,8 +437,8 @@ impl Editor {
         is_needed.then_some(apart)
     }
 
-    /// All steps that are undone in part, also those that this is not about: in the copy they
-    /// would count as undone, and nothing would protect what is left of them.
+    /// All steps that are or were undone in part, also those that this is not about: in the copy
+    /// each such undo would count for the whole step, and nothing would protect what is left.
     fn apart_with(&self, ids: &[ChangeId], chosen: Option<Split>) -> Apart {
         let history = &self.history;
         let undone = history.undone();
@@ -449,7 +449,6 @@ impl Editor {
             let actions = step.actions();
             let all = 0..actions.len();
             let is_gone = |i: &usize| undone.has_action(step, &actions, *i);
-            let is_in_parts = all.clone().any(|i| is_gone(&i));
             let left = all
                 .clone()
                 .filter(|i| !actions[*i].is_empty() && !is_gone(i));
@@ -468,7 +467,7 @@ impl Editor {
                 });
             } else if let Some(receipt) = receipt {
                 split.chosen = Some(history.actions_in(receipt, &split));
-            } else if !is_in_parts || left.is_empty() {
+            } else if left.is_empty() {
                 return None;
             }
             (!split.actions.is_empty()).then_some(split)
