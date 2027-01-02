@@ -583,7 +583,24 @@ impl InstrumentPresets {
         good_for: Option<&str>,
         replace: bool,
     ) -> Result<String, SessionError> {
-        let device = device_at(editor.project(), slot)?;
+        let from = editor.project().slot(slot);
+        let from = from.ok_or(EditError::NoSuchSlot(slot))?;
+        let name = self.write(editor, from, name, category, good_for, replace)?;
+        editor.name_preset(slot, &name).map_err(only_the_file)?;
+        Ok(name)
+    }
+
+    /// Only the file. `from` need not be as in the song.
+    fn write(
+        &self,
+        editor: &Editor,
+        from: &Slot,
+        name: &str,
+        category: &str,
+        good_for: Option<&str>,
+        replace: bool,
+    ) -> Result<String, SessionError> {
+        let device = device_at(editor.project(), from.id)?;
         let (mut name, old) = match self.in_the_way(device, name.trim()) {
             // It has its name already, also if no new one could be called like that.
             Some(old) => (old.name.clone(), Some(old)),
@@ -600,11 +617,7 @@ impl InstrumentPresets {
         if !categories.is_empty() && !categories.contains(&category) {
             return Err(SessionError::say("Choose a category for the preset."));
         }
-        let from = editor
-            .project()
-            .slot(slot)
-            .ok_or(EditError::NoSuchSlot(slot))?;
-        editor.check_preset_slot(slot)?;
+        editor.check_preset_slot(from.id)?;
         let mut path = self.path(device, &name);
         let mut description = String::new();
         let mut unknown = Vec::new();
@@ -634,11 +647,6 @@ impl InstrumentPresets {
             .and_then(|()| write_safely(&path, &sound.write_for(device.name())))
             .map_err(|error| SessionError::Io("The preset could not be saved", error))?;
         changed();
-        editor.name_preset(slot, &name).map_err(|error| {
-            SessionError::say(format!(
-                "The preset was saved. Moss couldn’t write its name to the song. {error}"
-            ))
-        })?;
         Ok(name)
     }
 
@@ -815,6 +823,12 @@ pub fn checked(name: &str) -> Result<String, SessionError> {
     Ok(name.to_owned())
 }
 
+fn only_the_file(error: impl std::fmt::Display) -> SessionError {
+    SessionError::say(format!(
+        "The preset was saved. Moss couldn’t write its name to the song. {error}"
+    ))
+}
+
 impl Session {
     pub fn instrument_presets(&self) -> InstrumentPresets {
         InstrumentPresets::of(self.core.profile.folder())
@@ -840,7 +854,26 @@ impl Session {
         )
     }
 
-    /// The same for an agent. The history names it.
+    /// The same with what is heard here. A preset that somebody tries is kept once its sound is in
+    /// the file, so it goes on being tried if that fails.
+    pub fn save_heard_preset(
+        &mut self,
+        slot: SlotId,
+        name: &str,
+        category: &str,
+        replace: bool,
+    ) -> Result<String, SessionError> {
+        let presets = self.instrument_presets();
+        let heard = self.core.slot_heard(slot);
+        let heard = heard.ok_or(EditError::NoSuchSlot(slot))?;
+        let name = presets.write(&self.core.editor, heard, name, category, None, replace)?;
+        self.keep_tried().map_err(only_the_file)?;
+        let named = self.core.editor.name_preset(slot, &name);
+        named.map_err(only_the_file)?;
+        Ok(name)
+    }
+
+    /// The same as [`Self::save_instrument_preset`] for an agent. The history names it.
     pub fn save_instrument_preset_for(
         &mut self,
         slot: SlotId,

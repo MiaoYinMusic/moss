@@ -475,6 +475,30 @@ fn both_tips_turn_one_width(cx: &mut TestAppContext) {
     assert!((found[0] - found[1]).abs() < 0.01);
 }
 
+/// A quiet Mid puts the tips so near the ground that a place in the window is the end of the fan.
+#[gpui::test]
+fn a_tip_at_the_end_of_the_fan_can_be_pulled_further_out(cx: &mut TestAppContext) {
+    let (panels, cx) = open(cx, &[]);
+    let params = parameters(&panels, cx);
+    for (swap, mid) in [(0., -72.), (1., -72.), (0., -95.9)] {
+        for (i, key) in WIDTH_KEYS.into_iter().enumerate() {
+            let changes = [(SWAP, swap), (MID, mid), (SIDE, 0.), (WIDTH, 100.)];
+            test_parts::set(&panels, DEVICE, &changes, cx);
+            let outward = if (i == 0) == (swap == 0.) { -5. } else { 5. };
+            for (by, wanted) in [(outward, 199.0..=200.), (-outward, 0.0..=1.)] {
+                let (_, to) = drag(cx, key, by);
+                let width = cx.read(|cx| params.read(cx).value(WIDTH));
+                assert!(
+                    wanted.contains(&width),
+                    "{swap}, {mid}, {key}, {by}: {width}"
+                );
+                cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+                test_parts::set(&panels, DEVICE, &changes, cx);
+            }
+        }
+    }
+}
+
 #[gpui::test]
 fn a_closed_fan_opens_to_either_side(cx: &mut TestAppContext) {
     let (panels, cx) = open(cx, &[(WIDTH, 0.)]);

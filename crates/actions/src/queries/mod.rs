@@ -1209,7 +1209,9 @@ impl ActionRunner {
             return Err(Problem::new("Give unused only for kind audio."));
         }
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
-            return Err(Problem::new("Give slots only for kind knobs."));
+            return Err(Problem::new(
+                "Give slots only for kind knobs or parameters.",
+            ));
         }
         if q.kind != "presets" && (q.category.is_some() || q.search.is_some()) {
             return Err(Problem::new(
@@ -1222,7 +1224,7 @@ impl ActionRunner {
         let one_device = q.slot.is_some() && matches!(q.kind.as_str(), "knobs" | "parameters");
         if q.kind != "plugins" && !one_device && q.group.is_some() {
             return Err(Problem::new(
-                "Give group only for kind plugins, or for knobs with slot.",
+                "Give group only for kind plugins, or for knobs or parameters with slot.",
             ));
         }
         let skip = q.skip;
@@ -1637,7 +1639,7 @@ impl ActionRunner {
             }
             _ => {
                 return Err(Problem::new(
-                    "choose check, audio, groups, pitches, waveform, zones, presets, project, pointing, midi_activity, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
+                    "choose check, people, audio, groups, pitches, waveform, zones, presets, project, pointing, midi_activity, region, details, takes, flex, strip, knobs, parameters, plugins, templates, automation, tempo, signatures, keys, chords, markers, sections or history",
                 ));
             }
         })

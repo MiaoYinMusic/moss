@@ -431,6 +431,44 @@ fn keeping_a_trial_ends_the_rides_of_its_own_knobs_and_giving_it_up_ends_none() 
 }
 
 #[test]
+fn trying_three_presets_in_write_and_giving_them_up_changes_nothing() {
+    const SEMITONES: u16 = 3020;
+    let knob = TRANSPOSE.parameter(SEMITONES).unwrap();
+    let mut rig = Rig::new("Anna");
+    let slot = insert_preset_device(&mut rig, TRANSPOSE);
+    let track = rig.project().slot(slot).unwrap().track;
+    let of = Automated::Knob(slot, SEMITONES);
+    let presets = [12., 7., -12.].map(|semitones| {
+        rig.turn_knobs(slot, &[(SEMITONES, Some(semitones))])
+            .unwrap();
+        save(&mut rig, slot, TRANSPOSE, &format!("By {semitones}"))
+    });
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-5.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    let steps = rig.editor().history_len();
+    rig.play_from(0);
+    rig.play_for(Duration::from_secs(1));
+    for preset in &presets {
+        rig.try_preset(slot, Some(preset)).unwrap();
+        rig.play_for(Duration::from_secs(1));
+        assert!(rig.is_writing(of));
+        assert_eq!(rig.knob(slot, SEMITONES), Some(-5.));
+    }
+    rig.try_preset(slot, None).unwrap();
+    rig.play_for(Duration::from_secs(1));
+    assert_eq!(rig.editor().history_len(), steps);
+    assert!(rig.is_writing(of));
+    rig.stop();
+    rig.tick();
+    let curve = rig.project().curve(of).unwrap();
+    for eighth in 0..24 {
+        let there = knob.from_unit(curve.at(f64::from(eighth) * BAR as f64 / 8.));
+        assert!((there + 5.).abs() < 1e-6, "{eighth}: {there}");
+    }
+}
+
+#[test]
 fn a_tried_reverb_fits_the_bus_again_when_its_routing_changes() {
     let mut rig = Rig::new("Anna");
     let device = FactoryDevice::Fx(Effect::Reverb);

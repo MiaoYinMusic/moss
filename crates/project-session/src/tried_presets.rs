@@ -105,6 +105,19 @@ impl Session {
         }
     }
 
+    /// The file of the preset in this slot has another name now. If it is only tried, the trial has
+    /// that name, and its sound stays, also if somebody has changed the file meanwhile.
+    pub fn follow_renamed_preset(&mut self, slot: SlotId, name: &str) -> Result<(), SessionError> {
+        if let Some(tried) = (self.core.tried.as_mut()).filter(|tried| tried.heard.id == slot) {
+            tried.preset.name = name.to_owned();
+            tried.heard.preset = name.to_owned();
+            return Ok(());
+        }
+        self.keep_tried()?;
+        self.edit(|e| e.name_preset(slot, name))?;
+        Ok(())
+    }
+
     /// The song or its slot can be different now. The trial goes on over that, or ends if the
     /// preset cannot be loaded there any more.
     pub(crate) fn refresh_tried(&mut self, project_changed: bool) {

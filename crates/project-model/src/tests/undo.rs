@@ -2452,6 +2452,51 @@ fn a_redo_of_one_action_does_not_count_when_it_is_undone_again() {
     assert!(is_there(&band));
 }
 
+/// One action of a step was undone, then the rest that was still there, and then both were redone.
+/// So the step is whole again, and what it has made and another one has deleted comes back with
+/// the undo of that deletion.
+#[test]
+fn what_a_step_has_made_comes_back_after_its_actions_were_undone_and_redone() {
+    let mut e = editor(0);
+    let ok = |_: &Project| Ok(());
+    let last = |e: &Editor| e.history().last().unwrap().id;
+    let add = |e: &mut Editor, tick| {
+        e.begin_action("add_marker");
+        e.add_marker(tick, "Here")
+    };
+    let (made, marker) = as_agent(&mut e, |e| {
+        e.group("Mark", |e| {
+            add(e, 0)?;
+            add(e, BAR)?;
+            add(e, 2 * BAR)
+        })
+        .unwrap()
+    });
+    e.set_agent(Some(agent(2)));
+    e.group("Arrange", |e| {
+        add(e, 3 * BAR)?;
+        e.begin_action("delete_marker");
+        e.delete_markers(&[marker])
+    })
+    .unwrap();
+    e.set_agent(None);
+    let deletion = [e.history().last().unwrap().id];
+    e.undo_agent_actions(&made, agent(3), &[1], &[1], ok)
+        .unwrap();
+    let first = last(&e);
+    // The third one is not there any more, so this leaves it alone.
+    let left = e.undo_agent_partly(&made, agent(4), 1, ok).unwrap();
+    assert!(!left.is_empty());
+    let rest = last(&e);
+    assert!(e.project().markers().iter().all(|m| m.tick == 3 * BAR));
+    e.undo_agent_changes(&[rest], agent(5), 4).unwrap();
+    e.undo_agent_changes(&[first], agent(6), 3).unwrap();
+    assert_eq!(e.project().markers().len(), 3);
+    let left = e.undo_agent_actions(&deletion, agent(7), &[2], &[2], ok);
+    assert!(left.unwrap().is_empty());
+    assert!(e.project().markers().iter().any(|m| m.id == marker));
+}
+
 /// Ben's agent has moved a region twice in one step, and he undoes the second move. Carla deletes it
 /// and undoes that. It is where the first move had put it and has followed no section, so it stays
 /// there when Anna undoes her move of the sections.
@@ -3042,6 +3087,83 @@ fn go_back_after_a_track_was_deleted_can_be_undone() {
     }
 }
 
+fn loop_of(e: &Editor, clip: ClipId) -> (crate::Ticks, crate::Loop) {
+    let clip = e.project().clip(clip).unwrap();
+    (clip.start, clip.looped)
+}
+
+/// Anna does not know yet that Ben has put a section in front. Each time the region comes back, it
+/// is two bars later, and so is the end of its loop.
+#[test]
+fn a_loop_moves_only_once_with_its_region_when_go_back_is_undone_again() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Keys");
+    let verse = e.add_song_section("Verse", 2 * BAR).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .copy_song_sections(&[verse], Some(verse))
+        .unwrap();
+    let e = &mut band.editors[0];
+    let clip = e.add_midi_clip(track, 4 * BAR, BAR, "Riff").unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let without = e.history().last().unwrap().id;
+    undo(e).unwrap();
+    e.loop_clips(&[clip], crate::Loop::Until(8 * BAR)).unwrap();
+    e.go_back_to(without).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    for _ in 0..3 {
+        undo(e).unwrap();
+        let place = loop_of(e, clip);
+        assert_eq!(place, (6 * BAR, crate::Loop::Until(10 * BAR)));
+        redo(e).unwrap();
+        assert!(e.project().clip(clip).is_none());
+    }
+}
+
+/// The agent has moved the region and deleted the track on which it was then. To undo both brings
+/// it back with the track first, two bars later with its section, and then to its old place.
+#[test]
+fn a_loop_moves_only_once_with_its_region_when_two_steps_are_undone() {
+    let mut e = editor(0);
+    let [bass, keys] = ["Bass", "Keys"].map(|name| e.synth_track(name));
+    let verse = e.add_song_section("Verse", 2 * BAR).unwrap();
+    let clip = e.add_midi_clip(bass, 4 * BAR, BAR, "Riff").unwrap();
+    e.loop_clips(&[clip], crate::Loop::Until(8 * BAR)).unwrap();
+    let (ids, ()) = as_agent(&mut e, |e| {
+        e.move_clips(&[to(clip, keys, 4 * BAR)]).unwrap();
+        e.delete_tracks(&[keys]).unwrap();
+    });
+    e.copy_song_sections(&[verse], Some(verse)).unwrap();
+    e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().track, bass);
+    let place = loop_of(&e, clip);
+    assert_eq!(place, (6 * BAR, crate::Loop::Until(10 * BAR)));
+}
+
+/// Go Back puts the region back on a track that was gone in the song then and is gone now, so the
+/// region is gone, too. That is the same when it is done again.
+#[test]
+fn go_back_can_be_redone_if_it_has_put_a_region_on_a_deleted_track() {
+    let mut e = editor(0);
+    let [bass, keys] = ["Bass", "Keys"].map(|name| e.synth_track(name));
+    let clip = e.add_midi_clip(bass, 0, BAR, "Riff").unwrap();
+    e.delete_tracks(&[bass]).unwrap();
+    let deleted = e.history().last().unwrap().id;
+    undo(&mut e).unwrap();
+    e.move_clips(&[to(clip, keys, 0)]).unwrap();
+    e.delete_tracks(&[bass]).unwrap();
+    e.go_back_to(deleted).unwrap();
+    assert!(e.project().clip(clip).is_none());
+    for _ in 0..2 {
+        undo(&mut e).unwrap();
+        assert_eq!(e.project().clip(clip).unwrap().track, keys);
+        assert_eq!(redo(&mut e).unwrap(), "Go Back");
+        assert!(e.project().clip(clip).is_none());
+    }
+}
+
 /// Go Back takes a border back as well, and then the border is dragged again. Whoever undoes Go
 /// Back in the History window and redoes it finds the same places each time.
 #[test]
@@ -3512,4 +3634,41 @@ fn undo_gives_a_later_chord_its_own_shorter_edge_back() {
     anna.undo_changes(&[deletion, longer]).unwrap();
     let ends: Vec<_> = anna.project().chords().iter().map(|it| it.end()).collect();
     assert_eq!(ends, [BAR, 5 * BAR]);
+}
+
+/// One person edits, undoes, redoes and goes back in any order. The name is always from the newest
+/// step that counts.
+#[test]
+fn what_does_not_count_is_never_what_the_song_has() {
+    for seed in 0..150 {
+        let mut random = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "0", None).unwrap();
+        let start = e.history().last().unwrap().id;
+        let (mut edits, mut done) = (vec![(start, "0".to_owned())], Vec::new());
+        for n in 1..14 {
+            match random.below(5) {
+                0 | 1 => {
+                    e.rename_track(track, &n.to_string()).unwrap();
+                    edits.push((e.history().last().unwrap().id, n.to_string()));
+                    done.push(n.to_string());
+                }
+                2 => done.push(format!("{:?}", e.undo(UndoScope::Edits))),
+                3 => done.push(format!("{:?}", e.redo(UndoScope::Edits))),
+                _ => {
+                    let steps: Vec<_> = e.history().iter().map(|step| step.id).collect();
+                    let first = steps.iter().position(|id| *id == start).unwrap();
+                    let to = first + random.below((steps.len() - first) as u64) as usize;
+                    done.push(format!("back to {to}: {:?}", e.go_back_to(steps[to])));
+                }
+            }
+            let Some(now) = e.project().track(track).map(|track| track.name.clone()) else {
+                break;
+            };
+            let gone = e.not_in_the_song(edits.iter().map(|(id, _)| *id).collect());
+            let newest = edits.iter().rev().find(|(id, _)| !gone.contains(id));
+            let newest = newest.map(|(_, name)| name.clone());
+            assert_eq!(newest, Some(now), "{seed}: {done:#?}");
+        }
+    }
 }

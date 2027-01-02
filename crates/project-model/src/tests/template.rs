@@ -807,6 +807,50 @@ fn the_window_and_the_inputs_come_with_it() {
     assert_eq!((local.invite.as_ref(), local.person), (None, person(1).id));
 }
 
+/// Ben lets the alias play the second take while Anna deletes that. It still plays there, but the
+/// other region does not have it any more.
+#[test]
+fn a_region_keeps_its_takes_if_it_plays_one_that_is_deleted() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let keys = anna.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let takes = [60, 64].map(|key| NewMidiTake {
+        end: BAR,
+        notes: vec![note(0, BEAT, key)],
+        ..Default::default()
+    });
+    let clip = anna.record_midi_takes(keys, None, &takes, Some(0)).unwrap();
+    let target = ClipTarget {
+        clip,
+        track: keys,
+        start: BAR,
+    };
+    let alias = anna.copy_clips(&[target], true).unwrap()[0];
+    let takes_of = |e: &Editor, clip| {
+        let clip = e.project().clip(clip).unwrap();
+        e.project().takes_of(clip).cloned()
+    };
+    let second = takes_of(anna, clip).unwrap().takes[1].id;
+    band.sync_all();
+    band.editors[1]
+        .choose_take(alias, Choice::Take(second))
+        .unwrap();
+    band.editors[0].delete_take(Choice::Take(second)).unwrap();
+    band.sync_all();
+    let e = &band.editors[0];
+    let [before, after] = [clip, alias].map(|clip| takes_of(e, clip).unwrap().takes);
+    assert_eq!((before.len(), after.len()), (1, 2));
+    let rack = Rack::new("deleted-take");
+    rack.save(e);
+    let again = rack.begin("Song", 1);
+    let names = |folder: Option<crate::TakeFolder>| {
+        let takes = folder.into_iter().flat_map(|it| it.takes);
+        takes.map(|take| take.name).collect::<Vec<_>>()
+    };
+    assert_eq!(names(takes_of(&again, clip)), ["Take 1"]);
+    assert_eq!(names(takes_of(&again, alias)), ["Take 1", "Take 2"]);
+}
+
 /// The recipe of a print that hears a side chain names the newest file of that strip, also while an
 /// older one is right again.
 #[test]

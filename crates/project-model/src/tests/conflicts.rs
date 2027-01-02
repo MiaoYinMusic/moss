@@ -2724,7 +2724,12 @@ fn what_came_back_in_its_section_stays_there_when_the_sections_go_back() {
             let clip = ben.project().clips().find(is_copied).unwrap().id;
             let half = ben.split_clips(&[clip], 14 * BAR).unwrap()[0];
             way.settle(band);
-            for _ in 0..2 {
+            // The last two undo the change of the sections again, after a redo.
+            for time in 0..4 {
+                if time > 1 {
+                    band.editors[0].redo(UndoScope::Edits).unwrap();
+                    way.settle(band);
+                }
                 band.editors[0].undo(UndoScope::Edits).unwrap();
                 way.settle(band);
                 let p = band.editors[0].project();
@@ -2733,7 +2738,7 @@ fn what_came_back_in_its_section_stays_there_when_the_sections_go_back() {
                     panic!("no copy {how} {:?} {}", way.order, way.late);
                 };
                 let places = [clip, half].map(|id| p.clip(id).unwrap().start - section.start);
-                assert_eq!(places, [BAR, 2 * BAR], "{how} {:?}", way.order);
+                assert_eq!(places, [BAR, 2 * BAR], "{how} {time} {:?}", way.order);
             }
         });
     }

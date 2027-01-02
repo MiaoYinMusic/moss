@@ -39,7 +39,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 
 脚本须已存在，可以是空文件。启动器离线编译 release，默认静音、隐藏、遇错退出。相对路径以输出目录为准，里面有 `stdout.log`、`stderr.log` 和独立的 `settings/`。
 
-两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
+两个启动器的默认超时时间都是 300 秒。超时后最多再给 30 秒收尾，然后强制结束还在运行的子进程，返回 124。时间从编译完以后算起。时限用 `MOSS_DRIVE_TIMEOUT=600` 改。设 `MOSS_DRIVE_BUILD=0` 就不再编译，例如同时启动两个 Moss 时。`run-one-window.sh` 还可设 `MOSS_DRIVE_VISIBLE=1` 和 `MOSS_DRIVE_STRICT=0`。
 
 也可直接运行 `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict`。去掉 `--drive-hidden` 使用真实窗口。用脚本操作的 Moss 总是英文，不管电脑和配置文件夹里选的是什么。`--language zh-Hans` 让它以中文启动，`--language settings` 让它用配置文件夹里选的语言。`--language test` 在每条查过译文的文字两端加上看不见的标记，`--language long` 把这些文字加长 40%。`--interface-size 150` 先把这个大小写进配置文件夹里的设置。正式发布的 Moss 没有这些选项。
 
@@ -63,7 +63,7 @@ scripts/ui-tests/run-one-window.sh target/a a.txt --demo
 MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 ```
 
-两个启动器都会用这个 `--language` 启动 Moss，只有 `languages` 和 `language-setting` 里的甲、`wave-synth` 里的乙例外。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
+两个启动器都会用这个 `--language` 启动 Moss，只有 `languages` 和 `language-setting` 里的甲、`instruments` 和 `wave-synth` 里的乙例外。设为 `test` 时，故事照英文的写法跑，因为脚本看到的文字、ID、菜单和窗口标题都已去掉标记。隐藏的 Moss 退出时会做两件事：
 
 - 标记进了必须保持英文的地方就算失败，包括 ID、文本框、项目、建议的新文件名、给智能体的回答，以及输出目录里的所有文件。`stderr.log` 写明每一处和它的文字。
 - 窗口里没有标记的文字都列在 `unmarked.txt` 里，有标记的句子里填进去的英文也算。文件、插件和人的名字本来就该在里面，其余的是代码里还没标记或还没有译文的。光有这份清单不算失败。但如果其中某段文字已经有译文，就是忘了查，这次运行就算失败，`stderr.log` 会指出是哪段文字。Moss 自带效果器和乐器的名字（例如 Gain）也会列在那里，但不算失败。歌曲里的名字不算，轨道后来删掉了也不算；脚本自己输入的文字也不算。M、S 这样只有一个字母的标签不会列出来。
@@ -75,7 +75,7 @@ MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 ## 更大的界面
 
 ```sh
-MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh menus zoom gain templates
+MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh zoom gain templates
 ```
 
 两个启动器都会用这个 `--interface-size` 启动 Moss，可以是 100、110、125、150、175 或 200。脚本里的坐标不用改，因为它们按 Moss 的点计算。这时隐藏的 Moss 有一块 3840 × 2160 点的屏幕，哪种大小都放得下，截图的像素也更多。`interface-size` 这个故事不要这样跑，它从 100% 开始，自己选择大小。
@@ -116,7 +116,7 @@ UTF-8，每条命令以换行结束。跳过空行和以 `#` 开头的注释。�
 
 - `windows` 在同一行列出窗口，`window 2` 按列表编号选窗口，也可用标题片段或 `main`、`settings`、`start`、`notes`。窗口还没出现时，`window` 最多等 15 秒。当前窗口关掉以后，例如从启动窗口打开了项目，会自动换到新的窗口，没有窗口时最多等 15 秒。
 - `choose 路径或按钮` 回答 macOS 的下一个文件面板或提问，写在触发它的命令之前或之后都行。脚本看不到这些面板。每个提问的文字都写在 `stderr.log` 里。
-- `menu File > New from Template > Rock` 选屏幕顶部菜单栏里的一行，脚本看不到那里。名字照菜单上的写。这一行是灰的时会失败。
+- `menu File > New from Template > Rock` 按名字选菜单栏里的一行。在 Mac 上，脚本看不到菜单栏。名字照菜单上的写。这一行是灰的时会失败。
 - `offer 0.2.7 notes.md` 打开提示新版本的窗口，更新说明取自脚本旁边的这个文件。
 - 脚本里没有动画，免得截到一半的画面：本来会滑动的亮块直接到位。`motion on` 打开动画，`motion reduced` 相当于系统设置里打开了“减弱动态效果”，`motion off` 再关掉。在隐藏的窗口里，截图不占动画的时间，所以轮流写 `shot` 和 `wait 0.016`，就能一帧一帧地看。
 - `size 1120,620` 改变窗口内容的大小。`full-screen` 进入或退出全屏，只能用在看得见的窗口。
@@ -251,7 +251,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "Keys A" --pattern 120 4
 ```
 
-看到 `ready Keys A`，确认接收端已连接后按回车。上例演奏四小节，含力度变化和延音踏板。把 `--pattern 120 4` 换成文件名可播放事件表。省略文件名或用 `-` 时从标准输入读到 EOF 开始播放。
+只能在 Mac 上用，开着的 Moss 也会收到。看到 `ready Keys A`，确认接收端已连接后按回车。上例演奏四小节，含力度变化和延音踏板。把 `--pattern 120 4` 换成文件名可播放事件表。省略文件名或用 `-` 时从标准输入读到 EOF 开始播放。
 
 每行写从起点算起的毫秒数、状态字节、两个数据字节，按时间排序。可用十进制或 `0x` 十六进制。例子中间隔 500 毫秒。
 

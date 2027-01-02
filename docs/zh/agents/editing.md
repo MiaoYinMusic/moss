@@ -178,13 +178,13 @@
 - 自带的乐器和效果器都有[预置](#预置)。`read presets` 的 `good_for` 说明每个适合什么，只有 Synth 没有。`knobs` 在 `preset` 的基础上调整，例如 `{"do":"add_effect","track":"Voice","effect":"Reverb","preset":"Vocal Hall","knobs":{"Decay":"3 s"}}`。预置设定所有旋钮，在 Arpeggiator 里还会换掉画好的音型，所以先载入预置，再拧单个旋钮。侧链、曲线、样本和 Transposer 的 Root 不变。Chord 的逐键和弦也不变，除非预置是 `Per Key`，自带和弦。放在只收发送的总线上时，Dry 保持 0%，Wet 保持 100%。只有自身 Dry 为 0% 的预置才会带来自己的 Wet。在 `knobs` 里给 `Scale` 会关掉预置里的 `More Scales`。
 - Compressor、Limiter、Gate、Gain 和 EQ 的预置适合峰值在 −6 dBFS 左右的声音。更轻或更响时，Compressor 和 Gate 的 `Threshold` 跟着移动同样的分贝数，Limiter 的 `Input Gain` 往相反方向移动，EQ 则对每个有 Range 的频段用 `set_threshold_from_sound`。Gain 没有阈值。这些预置需要 `side_chain`：Compressor 的 `Duck to Side Chain`，Gate 的 `Kick Ducks Bass`、`Kick Ducks Pads` 和 `Voice Ducks Music`，EQ 的 `Room for the Kick` 和 `Room for the Voice`。
 - 只想让一个词有回声时，在 Delay 里载入 `Vocal Throw`，把 `Input` 设为 0，再用 `write_automation` 在那个词上写 100。Delay 和 Reverb 的 `Freeze` 只保持播放中从 Off 变成 On 那一刻的声音，所以那一刻也要写成曲线。
-- `match_loudness` 听 Compressor 五秒钟的音乐，再设好 Makeup Gain，让轨道和不加它时一样响。先调好其他旋钮，从有代表性的地方开始播放，再单独发 `{"do":"match_loudness","slot":"s1"}`。`job` 返回 `makeup_db`。中途停止播放就用已经听到的部分。Compressor 关着、用户正在它上面试听预置，或者 Makeup Gain、Auto Gain 或 Mix 有曲线时拒绝。聆听期间有人转了 Compressor 的其他旋钮、给它们画了曲线、改了侧链、旁通了它、把它移到别的轨道或打开了另一个备选时也拒绝，这时重新发一次。旋钮本来就对时，`step` 是 `null`。
+- `match_loudness` 听 Compressor 五秒钟的音乐，再设好 Makeup Gain 并关掉 Auto Gain，让轨道和不加它时一样响。先调好其他旋钮，从有代表性的地方开始播放，再单独发 `{"do":"match_loudness","slot":"s1"}`。`job` 返回 `makeup_db`。中途停止播放就用已经听到的部分。Compressor 关着、用户正在它上面试听预置，或者 Makeup Gain、Auto Gain 或 Mix 有曲线时拒绝。聆听期间有人转了 Compressor 的其他旋钮、给它们画了曲线、改了侧链、旁通了它、把它移到别的轨道或打开了另一个备选时也拒绝，这时重新发一次。旋钮本来就对时，`step` 是 `null`。
 - 移动效果器时，目标要有空位。同轨换序或移除效果器，保留的曲线跟着各自的实例。带参数曲线的插件跨轨移动时，涉及乐器轨就拒绝。`replace_effect` 换到 Compressor、Gate、EQ 或第三方效果时保留侧链，换到没有侧链的自带效果时用 `lost_side_chains` 列出原连接。
 - `set_effect` 的 `side_chain` 给轨道或总线编号，给 `null` 断开。`set_strip` 可给 `output:"No Output"`。多输出乐器的第 1 对留在原通道，`add_output_bus`、`remove_output_bus` 选 `pair` 或 `all:true`。要删的总线有子轨道时，先展平，整次请求都不删。
-- `add_eq_band` 给 EQ 加一个滤波器，不用先查哪个频段空着，例如 `{"slot":"s1","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}`。旋钮名和 `read knobs` 里的一样，只是不写频段。没写的用平常的值。结果的 `band` 是频段编号，以后用 `set_effect` 和 `Band 3 Gain` 这样的名字修改。Moss 先用没人设过的频段，没有了才用不起作用或关着的。没有空的频段时，先关掉一个。只切一个声道的截频要用频段 3 到 6。
-- EQ 的钟形或搁架有 `Range` 时跟着声音动。`set_threshold_from_sound` 替它找 `Threshold`，例如 `{"slot":"s1","band":3}`。先设好 Range，再从这个频段有事可做的地方开始播放。Moss 听歌曲的三秒钟，`job` 返回 `threshold_db`：最响的那一刻正好把频段推动整个 Range（按 Amount 缩放），比 Attack 还短的瞬间推动得少一些。频段没有听到声音时，什么也不改。EQ 或频段关着、频段不是钟形或搁架、Threshold 上有曲线、Amount 为 0%，或者用户正在这个 EQ 里试听预置时，Moss 立刻拒绝。如果在听的过程中变成这样，有人改了频段的 `On`、`Type`、`Frequency`、`Q`、`Channels`、`Range`、`Threshold`，或者改了 `Amount` 或侧链，或者你打开了另一个备选，任务会报错，什么也不改。
+- `add_eq_band` 给 EQ 加一个滤波器，不用先查哪个频段空着，例如 `{"slot":"s1","knobs":{"Type":"Notch","Frequency":"50 Hz","Q":30}}`。旋钮名和 `read knobs` 里的一样，只是不写频段。没写的用平常的值。结果的 `band` 是频段编号，以后用 `set_effect` 和 `Band 3 Gain` 这样的名字修改。Moss 先用没人设过的频段，没有了才用不起作用或关着的。没有空的频段时，先关掉一个没有曲线的。只切一个声道的截频要用频段 3 到 6。
+- EQ 的钟形或搁架有 `Range` 时跟着声音动。`set_threshold_from_sound` 替它找 `Threshold`，例如 `{"slot":"s1","band":3}`。先设好 Range，再从这个频段有事可做的地方开始播放。Moss 听歌曲的三秒钟，提前停止播放就用已经听到的，`job` 返回 `threshold_db`：最响的那一刻正好把频段推动整个 Range（按 Amount 缩放），比 Attack 还短的瞬间推动得少一些。频段没有听到声音时，什么也不改。EQ 或频段关着、频段不是钟形或搁架、Threshold 上有曲线、Amount 为 0%，或者用户正在这个 EQ 里试听预置时，Moss 立刻拒绝。如果在听的过程中变成这样，有人改了频段的 `On`、`Type`、`Frequency`、`Q`、`Channels`、`Range`、`Threshold`，或者改了 `Amount` 或侧链，或者你打开了另一个备选，任务会报错，什么也不改。
 - MIDI 效果用同一组效果操作，位置从 1 单独计数。例：`{"do":"add_effect","track":"Bass","effect":"Arpeggiator","knobs":{"Rate":"1/8 D","Swing":"60%"}}`。`set_midi_chord` 给 Chord 的 `slot`、输入音名 `key` 和至多六个音名 `notes`。
-- `set_midi_pattern` 画 Arpeggiator 的音型，例如 `{"do":"set_midi_pattern","slot":"s2","steps":"x.xxC-LH","velocity":[100,60,80,60]}`。`steps` 里一个字母是一步：`x` 下一个音，`.` 休止，`-` 延音，`C` 全部按键，`L` 最低的键，`H` 最高的键。`velocity`、`length`（步进长度）、`pitch`、`hits` 和 `chance`（步进几率）各给一串整数。给出的每一行都整行替换。`steps` 同时决定音型的长度。`velocity` 和 `pitch` 可以有别的长度，各自循环。带上从 1 数起的 `from` 时，只改给出的那几步。回答里的 `pattern` 是整个音型。
+- `set_midi_pattern` 画 Arpeggiator 的音型，例如 `{"do":"set_midi_pattern","slot":"s2","steps":"x.xxC-LH","velocity":[100,60,80,60]}`。`steps` 里一个字母是一步：`x` 下一个音，`.` 休止，`-` 延音，`C` 全部按键，`L` 最低的键，`H` 最高的键。`velocity`、`length`（步进长度）、`pitch`、`hits` 和 `chance`（步进几率）各给一串整数。给出的每一行都整行替换。`steps` 同时决定音型的长度。`velocity` 和 `pitch` 可以有别的长度，各自循环。带上从 1 数起的 `from` 时，只改给出的那几步。回答里的 `pattern` 是整个音型，没有画过的行不写。
 - `apply_midi_effects` 写入指定的 `regions`，并旁通该轨上的 MIDI 效果。静音和发声的片段分开处理。重叠片段的音符各归原片段，跨拆分处的长音仍是一个音，录音时跨过两个片段边界按着的键也是。只指定其中一个片段时，琶音、回声和随机的音会被拒绝，请两个都指定。只有踏板跨过边界时也一样，否则回声到边界为止。琶音器一起处理和弦。
 
 ### Drums
@@ -217,7 +217,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 | 操作 | 作用 |
 | --- | --- |
 | `save_preset` | 将 `slot` 的声音以 `name` 存为该设备的预置。名称已经存在时会失败，除非写 `replace:true`。乐器的预置分类别时必须给 `category`。效果器不接受类别，自带预置有类别也一样。可以用 `good_for` 简单说明用途 |
-| `edit_preset` | 给出 `preset` 和设备名称 `device`，例如 Reverb。可以换 `name`、改 `starred`，或用 `delete:true` 把文件移到废纸篓 |
+| `edit_preset` | 给出 `preset` 和设备名称 `device`，例如 Reverb。可以换 `name`、改 `starred`，或用 `delete:true` 把用户自己的预置文件移到废纸篓（Windows 上还不行） |
 
 `save_preset` 和 `edit_preset` 要单独发送。预置文件存在本机配置里，撤销不会改动这些文件。用 `replace:true` 取代文件或移到废纸篓前，先问用户。自带预置可以加星标，也可以换个名称存成自己的预置。
 
@@ -226,7 +226,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 - 读、检查和测量都分清两种情况。声音还在路上时写“on its way”，过几秒再读。不会来的写“missing here”，例如总线和 Stereo Out 上别人的插件。所有者没有连线时写明声音要等谁。
 - 改不了别人的插件和它弹的音符时，`owner` 是所有者，原因里写能做什么：调推子、写通道条的自动化、加自己的效果器、请所有者改，或者用 `copy_regions` 把片段复制到自己的乐器轨道，改那一份。
 - `move_regions` 和 `copy_regions` 之后仍由别人的乐器弹时，`played_by` 列出乐器和所有者。
-- 本机装了这个插件，可以用 `take_over` 接管，和窗口里的“接手”一样，单独发。必须在一起的几个插件一起换所有者，所有者从此不能改，先和所有者说好。历史记录里是一步，可以撤销。
+- 本机装了这个插件，可以用 `take_over` 接手，和窗口里的“接手”一样，单独发。必须在一起的几个插件一起换所有者，所有者从此不能改，先和所有者说好。历史记录里是一步，可以撤销。
 
 ### 插件的参数和撤销
 
@@ -324,7 +324,7 @@ Wave Synth 还没有做完。只有用 `MOSS_WAVE_SYNTH=1` 启动的 Moss 才提
 - `export` 的 `tracks` 给了几轨时，各文件跟混音一样长，给了 `from` 和 `to` 也算上尾音。混音结束后还响着的轨道（如静音的）更长。只给一轨时以它自己的尾音为止。
 - 要把它们加回混音，选直接进 Stereo Out 的通道条，包括混响、延迟的返回，别再加送进总线的原轨。Stereo Out 自己的处理不在分轨里。点名静音的轨道会单独导出，`remarks` 说明它没进混音。因没插乐器而听不到的轨道另列一行，写明轨道名。
 - `export` 写 48 kHz、32 位浮点的 WAV，音量与歌曲一致。可选 `bits`（16 或 24）、`sample_rate`（44100），或 `file:"m4a"`（AAC，256 kbit/s，不给 `bits`，只有 Mac 能写）。`normalize:"on"` 把真峰值调到 0 dBTP，M4A 是 -1。`"overload_protection"` 只调低超过它的。结果里的 `levels` 按 `files` 的顺序给出每个文件的 `loudness_lufs` 和 `true_peak_dbtp`，静音为 `null`。数值与 `measure` 相同，但混音和 `tracks` 的文件包含尾音，`measure` 不算；范围之前的余音，文件算 30 秒，`measure` 算 10 秒。所以有声音还在响时，两者可能不同。
-- `export` 写整首歌，或 `from` 到 `to` 之间的一段。也可以不给它们，改用 `range`，选项与窗口里**文件 → 并轨**的相同：`"song"` 是整首歌，`"cycle"` 是循环范围，循环关着也能用，`"selected"` 是用户所选片段从最早的开头到最晚的结尾这段时间，文件仍是这段时间的完整混音。`regions:"selected"` 是另一回事，给每个所选片段各写一个文件。
+- `export` 写整首歌，或 `from` 到 `to` 之间的一段。也可以不给它们，改用 `range`，选项与**文件 → 并轨 → 项目或部分…**里的相同：`"song"` 是整首歌，`"cycle"` 是循环范围，循环关着也能用，`"selected"` 是用户所选片段从最早的开头到最晚的结尾这段时间，文件仍是这段时间的完整混音。`regions:"selected"` 是另一回事，给每个所选片段各写一个文件。
 - 给了 `tracks` 或 `regions` 时，`name` 决定 `export` 每个文件的名称，例如 `"{number} {name} Night Drive"`。`{name}` 是轨道或片段的名称，`{number}` 是轨道旁边显示的编号，至少两位。没有显示在那里的总线接着往后编。默认是 `{name}`。两个文件重名时，第二个加上 2。结果里的 `files` 有路径。混音总是叫 `Mix`。
 - `export` 加上 `"include_tempo":true` 时，WAV 文件写入速度、四分音符的数量和拍号，放在 `acid` 块里，有些循环软件会读。带尾音或长度不是整拍的文件，标成不重复的。文件中的速度有变化时不写，`remarks` 会说明。M4A 没有地方放。
 - 导出写入项目内新的 `Export N` 目录。取消后若目录为空就删掉。点名的轨道没有可导出的片段，或点名的片段在范围外，整次不做。成批选片段时，范围外的列在 `left_out`。

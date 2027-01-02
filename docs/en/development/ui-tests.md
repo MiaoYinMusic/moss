@@ -39,7 +39,7 @@ Arguments from the third onward go to Moss. With no options you get the start wi
 
 The script file must exist but can be empty. The launcher builds in release mode offline. By default it mutes audio, hides the window and stops on errors. Relative paths in the script start at the output directory, which contains `stdout.log`, `stderr.log` and a separate `settings/`.
 
-Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. Set `MOSS_DRIVE_TIMEOUT=600` to change the limit. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together. `run-one-window.sh` also takes `MOSS_DRIVE_VISIBLE=1` and `MOSS_DRIVE_STRICT=0`.
+Both launchers time out after 300 seconds by default. They allow up to 30 more seconds for cleanup, kill any remaining child processes and return 124. The time begins after the build. Set `MOSS_DRIVE_TIMEOUT=600` to change the limit. Set `MOSS_DRIVE_BUILD=0` to skip rebuilding, for example when starting two copies together. `run-one-window.sh` also takes `MOSS_DRIVE_VISIBLE=1` and `MOSS_DRIVE_STRICT=0`.
 
 You can also run `target/release/moss --mute --drive a.txt --drive-hidden --drive-strict` directly. Omit `--drive-hidden` for a real window. A driven Moss speaks English, whatever the computer and its profile say. `--language zh-Hans` starts it in Chinese, and `--language settings` in the language that its profile names. `--language test` puts invisible marks around each text that was looked up, and `--language long` makes these texts 40% longer. `--interface-size 150` writes that size into the settings of the profile first. Released versions of Moss do not have these options.
 
@@ -63,7 +63,7 @@ Hidden mode creates no plug-in windows. `state` still reports `window open`. Wit
 MOSS_DRIVE_LANGUAGE=test scripts/test-all.sh stories
 ```
 
-Both launchers start Moss with this `--language`, except the first player of `languages` and `language-setting` and the second one of `wave-synth`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
+Both launchers start Moss with this `--language`, except the first player of `languages` and `language-setting` and the second one of `instruments` and `wave-synth`. With `test`, stories run as in English, because the driver takes the marks off before a script sees a text, an ID, a menu or a window title. When a hidden Moss quits, it does two things:
 
 - It fails if marks have reached a place that must stay English. These are IDs, text fields, the project, names proposed for new files, answers to agents and all files in the output directory. `stderr.log` names each place and text.
 - It lists every text that the window showed without marks in `unmarked.txt`, also English values inside a marked sentence. Names of files, plug-ins and people belong there. Anything else has not been marked in the code or has no translation yet. The list alone does not fail a story. But if one of its texts has a translation, the look-up was forgotten. Then the story fails, and `stderr.log` names the text. A name of Moss’s own effects and instruments, such as Gain, is named there, too, but the story passes. Names in the song do not count, even if their track was deleted later, nor does what the story types. Labels of a single letter, such as M and S, are not listed.
@@ -75,7 +75,7 @@ To add a text or a language, see [Languages of the window](../../../crates/ui-ki
 ## A larger interface
 
 ```sh
-MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh menus zoom gain templates
+MOSS_DRIVE_INTERFACE_SIZE=150 scripts/test-all.sh zoom gain templates
 ```
 
 Both launchers start Moss with this `--interface-size`, one of 100, 110, 125, 150, 175 and 200. Scripts keep their coordinates, because these count in points of Moss. A hidden Moss then has a screen of 3840 × 2160 points, so each size fits. Its pictures have more pixels. Leave out the story `interface-size`, which begins at 100% and chooses by itself.
@@ -116,7 +116,7 @@ Use UTF-8 and end each command with a newline. Moss skips blank lines and commen
 
 - `windows` lists windows on one line. `window 2` selects by list number. You can also use part of a title, `main`, `settings`, `start` or `notes`. `window` waits up to 15 seconds for a match. When the current window closes, for example when opening a project from the start window, Moss switches to the new one automatically. It waits up to 15 seconds if none is available.
 - `choose path-or-button` answers the next macOS file dialog or prompt. Put it before or after the command that triggers the dialog. Scripts cannot see these dialogs. `stderr.log` has the text of each question.
-- `menu File > New from Template > Rock` chooses a row of the menu bar at the top of the screen, which scripts cannot see. Write each name as it stands there. It fails if the row is gray.
+- `menu File > New from Template > Rock` chooses a row of the menu bar by its names. On a Mac, scripts cannot see that bar. Write each name as it stands there. It fails if the row is gray.
 - `offer 0.2.7 notes.md` opens the window that offers a new version, with the notes from this file beside the script.
 - A script sees no motion, so that no picture shows something halfway: a light that would slide is at its goal at once. `motion on` lets things move, `motion reduced` as with Reduce Motion in the system settings, and `motion off` stops that again. In a hidden window a picture takes no time of the motion, so `shot` and `wait 0.016` in turn show it frame by frame.
 - `size 1120,620` resizes the content area. `full-screen` goes to full screen and back, only in a visible window.
@@ -251,7 +251,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "Keys A" --pattern 120 4
 ```
 
-When you see `ready Keys A`, check that the receiver has connected, then press Return. This plays four bars with velocity changes and sustain pedal. Replace `--pattern 120 4` with a filename to play an event list. Omit the filename or use `-` to read standard input and start playback at EOF.
+This works only on a Mac, and an open Moss hears it, too. When you see `ready Keys A`, check that the receiver has connected, then press Return. This plays four bars with velocity changes and sustain pedal. Replace `--pattern 120 4` with a filename to play an event list. Omit the filename or use `-` to read standard input and start playback at EOF.
 
 Write one event per line in time order. Give milliseconds from the start, the status byte and two data bytes in decimal or `0x` hexadecimal. These events are 500 ms apart.
 

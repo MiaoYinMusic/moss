@@ -84,7 +84,7 @@ If everything looks too small, for example on a 4K screen, open **Settings → G
 
 ### Language
 
-Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` on a Mac or `Ctrl+,` on Linux to open Settings. Choose **English** under **Language** in the first tab and click the button beside it. If there is no button, start Moss again.
+Moss speaks English and Simplified Chinese. It follows your computer: if the first of its preferred languages is Chinese, simplified or traditional, Moss starts in Simplified Chinese, otherwise in English. To choose for yourself, open **Settings → General**, pick a language under **Language** and click **Restart**. If there is no such button, your choice counts from the next start. **If your window is in Chinese,** press `⌘,` on a Mac or `Ctrl+,` on Windows and Linux to open Settings. Choose **English** under **Language** in the first tab and click the button beside it. If there is no button, start Moss again.
 
 Some texts are English in both languages:
 
@@ -99,7 +99,7 @@ In the start window, type a name under **New Project** and click **Create**.
 - **For keys**, press `⌥⌘S` to add a software instrument track. If the inspector is hidden, press `I`. Click **Instrument** on the channel strip. Choose **Synth**, **Drums**, **Sampler** or an Audio Unit, VST3 or CLAP instrument. The menu adds the format to duplicate names. Play a MIDI keyboard or press `⌘K` to use the computer keyboard. If you played along without pressing `R`, press `⇧R` to keep the part.
 - **For vocals**, press `⌥⌘A` to add an audio track. Pick your interface in **Settings → Audio** and an input in the top slot of the channel strip. **Test Input** in the same settings shows a meter for each input, and says what to check if none of them moves. Press `⌃R` to enable recording on the selected track. Arm several tracks with different inputs to record together. Press `⌃I` or click **I** on the track header or strip to hear yourself through the effects during playback. Wear headphones to avoid feedback. By default, armed tracks also monitor while stopped or recording.
 
-Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. `⌘S` marks a point in History.
+Press `R` to record and Space to stop and keep the performance. Moss saves edits as you go. If a recording is interrupted, Moss offers to recover it when you open the project again. `⌘S` marks a point in History.
 
 **To record several takes**, drag a cycle range in the upper half of the ruler and record. Each pass becomes a take. After the first pass, Moss omits an unfinished last pass shorter than one bar. When you stop, the region expands with the newest take on top. Drag across the best parts to combine them. The arrow in the region title lists all takes. Recording over existing audio adds a take too. To put recordings in separate regions, right-click the Record button and choose **New Region**. The same menu can keep each cycle pass of a MIDI recording as a take. By default MIDI passes merge.
 
@@ -132,7 +132,7 @@ Click **Allow** only for a client you started. It can read and edit the project 
 
 ## Report a problem
 
-Choose **Moss → Report a Problem…** to open a new [issue](https://github.com/MiaoYinMusic/moss/issues) in your browser. Moss fills in its own version and that of your system. Report anything that feels wrong, including crashes.
+Choose **Moss → Report a Problem…**, or **Help → Report a Problem…** on Windows and Linux, to open a new [issue](https://github.com/MiaoYinMusic/moss/issues) in your browser. Moss fills in its own version and that of your system. Report anything that feels wrong, including crashes.
 
 An agent can also file a report from Terminal. Include what happened, what you expected, how to reproduce it and the first command’s output.
 
@@ -147,7 +147,7 @@ Issues are public. Omit invitations (`moss://…` or `moss+tls://…`) and serve
 
 ### Share an arrangement
 
-Work on the verse while your collaborator records a chorus. Listen on your own or click **Together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. Moss skips the undo if it would overwrite the other person's work.
+Work on the verse while your collaborator records a chorus. Listen on your own or click **Together** to follow the same playhead and cycle range. `⌘Z` undoes your own edits. If that would overwrite the other person's work, Moss says so. Press `⌘Z` again to leave that step as it is and undo the one before.
 
 ![Two copies of Moss showing the same arrangement in a shared project](docs/images/together.png)
 
@@ -196,7 +196,7 @@ Press `⇧⌘D` to create a Track Stack from selected tracks. A **Summing Stack*
 
 </details>
 
-Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the cycle range or the whole song to WAV or M4A, and says how loud the file is.
+Press `A` to show automation. Draw changes of volume, pan, send level or a plug-in parameter over the track, or set the track to **Touch** and move the fader while the song plays. You can change every point later. `⌘B` bounces the whole song, the cycle range, the selected regions or any other range to WAV, or on a Mac also to M4A, and says how loud the file is.
 
 Press `⌘E` to export selected tracks or `⇧⌘E` to export every track with regions. Each WAV starts at the same time and excludes sends, buses and Stereo Out. **File → Export → Regions as Audio Files…** writes selected regions separately. To bounce in place to editable audio, press `⌃B` for regions or `⌃⌘B` for tracks. One undo restores the sources.
 

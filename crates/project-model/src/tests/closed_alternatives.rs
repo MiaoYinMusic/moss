@@ -189,6 +189,39 @@ fn a_note_that_is_still_to_be_made_again_is_awaited() {
     assert_eq!(look(&mut band, 0), (BTreeSet::new(), true));
 }
 
+/// Ben has made an alternative just before, without having got what Anna had done. An alternative
+/// does not say what he knew then, so his note must not seem to be older than it.
+#[test]
+fn who_has_made_an_alternative_before_a_note_is_awaited_as_well() {
+    let scratch = Scratch::new("closed-note-after-list");
+    let mut band = band(&scratch, 2);
+    let track = plain_track(&mut band.editors[0]);
+    let clips = [0, 1].map(|bar| band.editors[0].chords(track, bar * BAR, BAR));
+    exchange(&mut band);
+    let [anna, ben] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    anna.add_marker(0, "Verse").unwrap();
+    let source = ben.project().clip(clips[1]).unwrap().source;
+    ben.new_alternative("Slow").unwrap();
+    ben.open_alternative(ChangeId::MAIN).unwrap();
+    let made = ben.take_outgoing();
+    ben.add_notes(source, &[note(0, BAR, 99)]).unwrap();
+    band.sync(0);
+    band.server.extend(made);
+    band.sync(0);
+    // The server gets his note first, but she does not know it yet.
+    band.editors[0].join_clips(&clips).unwrap();
+    band.sync(1);
+    band.sync(0);
+    let settled = settle_a_copy(&band.editors[0], ChangeId::MAIN).unwrap();
+    assert_eq!(settled.kept.awaited, [person(1).id].into());
+    band.sync(1);
+    let count = band.editors[1].history_len();
+    band.editors[1].settle_crossings().unwrap();
+    assert!(band.editors[1].history_len() > count);
+}
+
 /// Somebody else has built on the last step, and Cmd-Z has gone past it.
 #[test]
 fn settling_a_closed_alternative_leaves_undo_where_it_was() {

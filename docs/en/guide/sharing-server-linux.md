@@ -226,7 +226,7 @@ You can end the history of the project before that change. Edits that came after
    ```
 
    If somebody uses a newer Moss than the server, update the server first and ask again. An older server cannot read what a newer Moss writes, but the others can.
-3. Keep only what comes before that change. If it has the number 57, this keeps 56 changes. The others go into the file `changes.cut-1` beside the history.
+3. Keep only what comes before that change. If it has the number 57, this keeps 56 changes. The others go into a file beside the history, such as `changes.cut-1`. The command prints its name.
 
    ```sh
    ssh '<ssh-host>' '~/moss-relay/bin/moss-server --history ~/moss-relay/data 1a2b3c4d --cut-before 57'

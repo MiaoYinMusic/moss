@@ -54,7 +54,7 @@ Click the name of the preset in the window of an EQ to set all of its knobs for 
 
 On a bus fed only by sends, Reverb and Delay start at Dry 0%, Wet 100% because the original sound already comes through the tracks. Elsewhere they start at Dry 100%, Wet 25%.
 
-The window of an instrument or effect of Moss names the preset that was loaded last, also after Undo or when somebody else has loaded another one. The song remembers the name. If some knobs are elsewhere, there is a dot in front of the name. The Wave Synth says “(Edited)” behind the name instead. So does the Synth, which shows the name on a button in the panel header. If the song has no name, because an older Moss loaded the preset or nobody has loaded one, you see the preset that is closest to the knobs. If none is close or two are equally close, it says Default, and the Wave Synth and the button say Presets.
+The window of an instrument or effect of Moss names the preset that was loaded last, also after Undo or when somebody else has loaded another one. The song remembers the name. If some knobs are elsewhere, there is a dot in front of the name. The Synth shows the name on a button in the panel header and says “(Edited)” behind it instead. If the song has no name, because an older Moss loaded the preset or nobody has loaded one, you see the preset that is closest to the knobs. If none is close or two are equally close, it says Default, and the button of the Synth says Presets.
 
 **Update together if a third-party effect follows an instrument or effect of Moss.** Drums, Sampler and the built-in effects sound different from those of Moss 0.2.14 and older, EQ and Gain only if they do something that it cannot do. Whoever still has the older one hears the file that Moss renders for others with the new sound, but the instruments and effects that run on that computer with the old one. Behind a Sampler whose LFOs or random values move something, or with settings of its samples that the older version does not know, and behind an EQ with a side chain that it does not listen to, that version finds no file and plays the track without the third-party effect. The other way round, Moss plays the file of the older version and shows Older sound, until the owner has updated and rendered again.
 
@@ -66,7 +66,7 @@ The window of an instrument or effect of Moss names the preset that was loaded l
 
 **Pull Threshold, Attack, Release, Knee and Ratio right in the picture**, or turn the knobs below, which are the same settings. Escape during a pull gives the old value back.
 
-The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness** does the same for your own track. Play a part and click it. It listens for five seconds, then sets Makeup Gain and turns Auto Gain off, in one step of the history. A second click or another preset ends it before that. Agents can use it, too. **Auto Gain** only guesses from the knobs.
+The presets of the Compressor are about as loud as the sound without it, so you hear what they do. **Match Loudness** does the same for your own track. Play a part and click it. It listens for five seconds, or until you stop the song, then sets Makeup Gain and turns Auto Gain off, in one step of the history. A second click or another preset calls it off. Agents can use it, too. **Auto Gain** only guesses from the knobs.
 
 | Character | What it is good for |
 | --- | --- |
@@ -81,7 +81,7 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 - **Gate**: a gate that has opened stays open for at least 25 ms, so a dying note does not chatter. With Mode on **Duck** it turns the track down while the side chain sounds, by the Range.
 - **Gain** also sets Mid and Side apart, plays one side on both, and removes an offset with DC Filter. **Bass Mono** makes everything below its frequency the same on both sides. It is gentle: an octave below, 7 dB of the sides are gone.
 
-**You can also set a Threshold while the song stands or counts in.** Play an instrument, or speak into an input that you hear. Compressor, Limiter and Gate show the reduction of now, Gate also Open or Closed, and Compressor and Gate the dot on the curve. Gain shows its bars, the stereo picture and Correlation. A moment after the last sound they go back to the dash. A sound below −60 dB counts as silence. The last eight quarters, Max, Integrated, True Peak and Peak Change count only what the song plays. Short-Term and Momentary wait, but for up to three seconds after Play they can still include what you played just before.
+**You can also set a Threshold while the song stands or counts in.** Play an instrument, or speak into an input that you hear. Compressor, Limiter and Gate show the reduction of now, Gate also Open or Closed, or Ducking on Duck, and Compressor and Gate the dot on the curve. Gain shows its bars, the stereo picture and Correlation. A moment after the last sound they go back to the dash. A sound below −60 dB counts as silence. The last eight quarters, Max, Integrated, True Peak and Peak Change count only what the song plays. Short-Term and Momentary wait, but for up to three seconds after Play they can still include what you played just before.
 
 **Limiter** shows the peaks in silver and the limited signal in green. Gold shows the tips it cuts off. Pull Input Gain or Ceiling in the picture. **Max** shows the greatest reduction since you first opened the window or another alternative, or last clicked Max. Click it to clear the reading. Loudness shows Integrated, Short-Term, Momentary and True Peak. The measurement continues across Stop and Play until Reset, and begins anew when you open another alternative. To measure the whole song, go to its beginning, click Reset, then play it through.
 
@@ -91,13 +91,13 @@ The presets of the Compressor are about as loud as the sound without it, so you 
 
 A very fast Release still follows the waves of a deep bass and roughens it. Digital and VCA without Auto Release are clean from 50 ms on. Opto needs about 75 ms for 42 Hz, and the lowest string of a five-string bass is not quite clean even at 150 ms.
 
-Moss 0.2.13 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is quieter by the Range until the side chain sounds.
+Moss 0.2.14 and older opens such a song and keeps all of these settings, but plays its own older sound. It plays VCA as Opto, and leaves out Range of the Compressor, Hold of the Compressor, Lookahead, Delta and the new knobs of Gain. **A Gate on Duck plays there as a gate**: the track is quieter by the Range until the side chain sounds.
 
 ### The bands of an EQ
 
 Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a Notch or a Tilt. A new EQ begins with a low cut and a high cut that are off, two shelves and four bells. To show a band's settings below the graph, click its strip button or point. When Tab has reached the points, Left and Right choose the band.
 
-**Drag a point** sideways for Frequency and up or down for Gain, or for Q on a cut with Q. Dragging an off band turns it on. Drag either of the two Q grips sideways to change the width of the band. Press Esc during a drag to restore the old settings.
+**Drag a point** sideways for Frequency and up or down for Gain, or for Q on a cut with Q. Dragging an off band turns it on. Turn the mouse wheel over a point to change its Frequency, or double-click the point to type it. Drag either of the two Q grips sideways to change the width of the band. Press Esc during a drag to restore the old settings.
 
 **Analyzer** shows the input spectrum as a line and the output as a shaded area. Choose **Before**, **After** or **Before and After**. **Scale** sets the graph to ±6, ±12 or ±24 dB. The thick curve shows what you hear. When automation or the sound moves a band, a thin curve stays where the knobs are. On a band that follows the sound, **Now** shows its current gain.
 
@@ -109,11 +109,11 @@ Each of the eight bands can be a Bell, a Low or High Shelf, a Low or High Cut, a
 - **Auto Gain** makes up for the loudness that the bands add or take, so that you hear their tone and not their level. It follows the knobs, not the sound, and counts on the spectrum of a full mix. On a single voice or a bass, a few dB can remain.
 - **Amount** scales the Gain of bells, shelves and tilts and the Range of bells and shelves. At 0% only cuts and notches remain. At 200% Gain and Range double up to the band's limits.
 
-Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Auto Gain, Amount, Channels or Range. A band of another type sounds there like the band it was at first: a bell on Band 1 becomes a low cut.
+Moss 0.2.14 and older opens such a song and keeps all of these settings, but does not play Auto Gain, Amount, Channels or Range. A band of another type sounds there like the band it was at first: a bell on Band 1 becomes a low cut.
 
 ### Reverb
 
-**Click Presets in the panel and choose by purpose.** There are 17 for voices, drums, bass, guitars, piano, strings, pads and a whole mix. On a track each is about as loud as the sound without Reverb. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%, and there some are louder than others.
+**Click the name of the preset in the window and choose by purpose.** There are 17 for voices, drums, bass, guitars, piano, strings, pads and a whole mix. On a track each is about as loud as the sound without Reverb. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%, and there some are louder than others.
 
 **The panel draws the tail as a landscape.** From left to right is the time, from the front to the back are the lows and the highs, and the height is how loud it begins. At the end of the bright line each frequency has lost 60 dB. The lines on the left are the first reflections, and the grey one is the dry sound. While the song plays, each new sound runs along the tail as a crest, **Reverb Level** says how loud the tail is without the dry sound, and in gold you see how far Ducking turns it down.
 
@@ -135,7 +135,7 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but doe
 
 ### Delay
 
-**Click Presets in the panel and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%.
+**Click the name of the preset in the window and choose by purpose.** There are 13 for voices, guitars, drums, bass, synths and pads. Hold the pointer over one to see what it is good for. On a track, with the sound it is meant for, each is about as loud as the sound without Delay. A preset sets all knobs in one step of the history. A knob with an automation curve goes on following it. On a bus fed only by sends each preset sets Dry to 0% and Wet to 100%.
 
 **The panel draws each echo as a wall.** From left to right is the time, with the bars of the song below, and the height is how loud the echo is. From the front to the back of a wall are the lows and the highs, so you see what Low Cut, High Cut and Character take away each time it comes round. The bright line over the walls shows how the echoes fade, and the grey bar on the left is the dry sound. When left and right are not the same, each has a lane of its own. While the song plays, a wall lights up when you hear its echo, **Delay Level** says how loud the echoes are without the dry sound, and in gold you see how far Ducking turns them down.
 
@@ -156,7 +156,7 @@ Moss 0.2.13 and older opens such a song and keeps all of these settings, but doe
 - **Input** says how much of the sound goes into the echo. To throw a single word, draw Input at 0% and raise it to 100% on that word. Its echoes ring on.
 - **Freeze** repeats the last sounds in the echo without an end, and you can play over them. The panel then says Held and draws the loop up to the right edge, and the knobs that do nothing to it are pale. A new Time does not make the loop longer. If nothing has just sounded, there is nothing to hold. Stop ends the hold. Switch Freeze off and on again for a new one. If a hold goes on behind the last region, so do a bounce and a frozen track, until automation switches Freeze off. After 30 seconds the hold fades out there.
 
-Moss 0.2.13 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
+Moss 0.2.14 and older opens such a song and keeps all of these settings, but does not play Character, Drive, Modulation Rate, Diffusion, Dual, Width, Input, Freeze and Ducking.
 
 ## Who can do what in a shared project
 
@@ -197,7 +197,7 @@ Parameter names include their group in the plug-in, such as “Filter Cutoff” 
 
 With playback stopped, Touch, Latch and Write place one point at the playhead only if a curve already exists.
 
-After a click in Touch, or once you let go in Latch, a knob keeps writing its value until playback stops. Loading a preset into the device ends that, and what was written stays. The knob goes to the value of the preset, or back to its curve if it had one. In Write, the value of the preset is written from there on. A knob that you still hold stays in your hand.
+After a click in Touch, or once you let go in Latch, a knob keeps writing its value until playback stops. Loading a preset into the device ends that, and what was written stays. The knob goes to the value of the preset, or back to its curve if it had one. In Write, the value of the preset is written from there on. If you undo the preset while the song plays, Write goes on with the value from before it, and what the preset wrote until then stays. Undoing something else changes nothing about what is being written. A knob that you still hold stays in your hand.
 
 If two people write the same control over separate ranges, both passes survive. If ranges overlap or touch, the first pass to reach the server wins. Moss rolls back the entire later step and names the control and bar in a notice. For example, if one person writes bars 2–4 and the other writes bars 3–6, Moss won’t splice the second half onto the first curve.
 

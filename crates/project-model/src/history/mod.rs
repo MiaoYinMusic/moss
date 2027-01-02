@@ -363,6 +363,14 @@ impl History {
                 .flat_map(|step| step.change.writes.iter().map(|w| (w.object, w.field)))
                 .collect();
             let earlier = self.earlier_values(redo);
+            let places: HashMap<_, _> = (redo.change.writes.iter().zip(&redo.before))
+                .filter_map(|(w, before)| match (&w.value, before) {
+                    (Value::Placement(place), Some(before)) => {
+                        Some((w.object, (place.at, w.origin, before)))
+                    }
+                    _ => None,
+                })
+                .collect();
             for (write, before) in redo.change.writes.iter().zip(&redo.before) {
                 let key = (write.object, write.field);
                 if older.contains(&key) {
@@ -376,7 +384,19 @@ impl History {
                     .filter(|e| e.origin <= id || !undone.includes(e.origin, key))
                     .max_by_key(|e| e.stamp)
                 {
-                    values.insert(key, entry.clone());
+                    let mut entry = entry.clone();
+                    // The undo took the region along with its section, and its loop. The redo has
+                    // put it back where it was, so the loop ends there, too.
+                    if key.1 == Field::LOOP
+                        && let Some((at, origin, before)) = places.get(&key.0)
+                        && let Value::Placement(had_followed) = &before.value
+                        && let Value::Loop(crate::Loop::Until(end)) = &mut entry.value
+                        && before.stamp == entry.stamp
+                        && *origin == Some(before.origin)
+                    {
+                        *end -= had_followed.at - at;
+                    }
+                    values.insert(key, entry);
                 }
             }
         }
@@ -574,11 +594,16 @@ impl History {
     }
 
     pub(crate) fn undone(&self) -> Undone {
+        self.undone_without(&HashSet::new())
+    }
+
+    /// As if these undos and redos had not been made.
+    fn undone_without(&self, left: &HashSet<ChangeId>) -> Undone {
         let mut state = Undone::default();
         for step in self.in_order() {
             let change = &step.change;
             // An undo or redo that was taken back counts as little as what took it back.
-            if self.taken_back.contains_key(&change.id) {
+            if self.taken_back.contains_key(&change.id) || left.contains(&change.id) {
                 continue;
             }
             if let Some(gone) = change.takes_back().and_then(|id| self.step(id))
@@ -1200,6 +1225,35 @@ impl Editor {
         values
     }
 
+    /// A region can have come back and gone along with its section, and its loop. If its place is
+    /// one from before now, its loop ends as far from there as it did.
+    fn leave_loops(&mut self, values: &[Restored]) {
+        let has_loop: HashSet<_> = { values.iter() }
+            .filter(|v| v.field == Field::LOOP)
+            .map(|v| v.object)
+            .collect();
+        let places = values.iter().filter(|v| v.field == Field::PLACEMENT);
+        for object in places.map(|v| v.object).filter(|o| !has_loop.contains(o)) {
+            let entry = |field| self.document.entry(object, field);
+            if let Some(place) = entry(Field::PLACEMENT)
+                && let Some(end) = entry(Field::LOOP)
+                && let Value::Placement(now) = &place.value
+                && let Value::Loop(crate::Loop::Until(until)) = end.value
+                && place.stamp == end.stamp
+                && place.stamp != place.origin
+                && let Some(step) = self.history.step(place.origin)
+                && let mut writes = step.change.writes.iter()
+                && let Some(was) =
+                    writes.find(|w| (w.object, w.field) == (object, Field::PLACEMENT))
+                && let Value::Placement(was) = &was.value
+            {
+                let until = Value::Loop(crate::Loop::Until(until - (now.at - was.at)));
+                let origin = end.origin;
+                self.put_from(object, Field::LOOP, until, Some(origin));
+            }
+        }
+    }
+
     /// An agent redoes by undoing its undo, so the same must be true as for any undo.
     fn redo_for_agent(
         &mut self,
@@ -1582,6 +1636,7 @@ impl Editor {
             .iter()
             .any(|v| self.is_section(v.object))
             .then(|| self.project.song_sections().to_vec());
+        self.leave_loops(&values);
         for value in values {
             self.put_from(value.object, value.field, value.value, Some(value.origin));
         }
@@ -1705,7 +1760,17 @@ impl Editor {
             is_clip && !is_deleted(*clip) && self.project.clip(*clip).is_none()
         });
         // Go Back also writes to regions that nobody has seen since their track went.
-        let hidden = self.hidden_before(&lost, made);
+        let mut hidden = self.hidden_at(&lost, made, false);
+        // It can also have hidden one itself, as in the song that it went back to.
+        let undone = gone.iter().flat_map(|id| self.history.undone_by(*id));
+        let mut undone: Vec<_> = undone.copied().collect();
+        undone.sort_unstable();
+        let mut left = lost.clone();
+        for step in undone.iter().rev().filter_map(|id| self.history.step(*id)) {
+            let written: HashSet<_> = step.change.writes.iter().map(|w| w.object).collect();
+            let of_it: Vec<_> = left.extract_if(.., |c| written.contains(&c.0)).collect();
+            hidden.extend(self.hidden_at(&of_it, step.change.id, true));
+        }
         for clip in lost {
             let track = match self.document.value(clip.0, Field::PLACEMENT) {
                 Value::Placement(placement) => placement.track.0,
