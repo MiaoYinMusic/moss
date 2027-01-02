@@ -2402,6 +2402,56 @@ fn a_redo_makes_nothing_of_others_newer() {
     assert!(is_there(&band));
 }
 
+/// Ben's agent has cut a region and deleted the half. He undoes the deletion alone, redoes it and
+/// undoes it again, and the cut stays. So the redo is no deletion of the half any more, and Anna
+/// gets it back when she undoes her own.
+#[test]
+fn a_redo_of_one_action_does_not_count_when_it_is_undone_again() {
+    let mut band = Band::new(3);
+    let [anna, ben, carla] = [0, 1, 2];
+    let e = &mut band.editors[anna];
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.chords(track, 0, 2 * BAR);
+    band.sync_all();
+    let ok = |_: &Project| Ok(());
+    let e = &mut band.editors[ben];
+    let (ids, half) = as_agent(e, |e| {
+        e.group("Cut and delete", |e| {
+            e.begin_action("split_regions");
+            let half = e.split_clips(&[clip], BAR)?[0];
+            e.begin_action("delete_regions");
+            e.delete_clips(&[half])?;
+            Ok(half)
+        })
+        .unwrap()
+    });
+    e.undo_agent_actions(&ids, agent(2), &[1], &[2], ok)
+        .unwrap();
+    let with_it = e.history().last().unwrap().id;
+    band.sync_all();
+    let is_there = |band: &Band| band.editors[anna].project().clip(half).is_some();
+    assert!(is_there(&band));
+    band.editors[anna].delete_clips(&[half]).unwrap();
+    band.sync(anna);
+    band.sync(carla);
+    band.editors[carla].set_clock_correction(1000);
+    band.editors[carla].go_back_to(with_it).unwrap();
+    band.sync(carla);
+    // Ben knows of neither.
+    let e = &mut band.editors[ben];
+    e.set_clock_correction(2000);
+    e.undo_agent_changes(&[with_it], agent(3), 2).unwrap();
+    e.undo_agent_actions(&ids, agent(4), &[1], &[2], ok)
+        .unwrap();
+    band.sync_all();
+    assert!(is_there(&band));
+    band.editors[anna].set_clock_correction(3000);
+    band.editors[anna].delete_clips(&[half]).unwrap();
+    undo(&mut band.editors[anna]).unwrap();
+    band.sync_all();
+    assert!(is_there(&band));
+}
+
 /// One takes back what they have made while the other one uses it. The other one is told, and
 /// a redo brings back all of both.
 #[test]

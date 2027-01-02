@@ -487,9 +487,11 @@ impl History {
         let counts = |change: &Change, w: &Write| match change.kind {
             ChangeKind::Undo(_) => false,
             ChangeKind::Redo(_) => {
-                // It can also have left there what somebody else has written.
+                // It can also have left there what somebody else has written. And what an action of
+                // an agent has deleted can be undone again while the rest of its step stays.
                 let is_redone = |maker| self.edits_of(change).contains(&maker);
-                w.field == Field::DELETED && w.origin.is_some_and(is_redone)
+                let is_gone = undone.is_whole(change.id);
+                w.field == Field::DELETED && !is_gone && w.origin.is_some_and(is_redone)
             }
             _ => true,
         };
