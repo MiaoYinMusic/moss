@@ -274,6 +274,8 @@ fn call_beside_an_upload(route: Route) {
         );
         // A busy machine can delay or drop some of them. Waiting behind the file would do it to all.
         assert!(median < Duration::from_millis(30), "{median:?}");
+        // One that stands still for 700 ms drops 30, and the shortest call has 100.
+        assert!(heard * 10 >= said.len() * 7, "{heard} of {}", said.len());
     }
     for guest in [&ann, &ben] {
         assert_eq!(guest.client.route(), Some(route));

@@ -59,6 +59,11 @@ pub struct Recorded(pub Vec<ClipId>);
 
 impl EventEmitter<Recorded> for Workspace {}
 
+/// Regions are selected now that were not before.
+pub struct RegionsChosen;
+
+impl EventEmitter<RegionsChosen> for Workspace {}
+
 /// The length of the cycle range before anybody has changed it.
 const CYCLE_BARS: i64 = 4;
 
@@ -388,6 +393,9 @@ impl Workspace {
         let track = track.filter(|id| project.track(*id).is_some());
         let mut selected = HashSet::new();
         regions.retain(|id| project.clip(*id).is_some() && selected.insert(*id));
+        if !selected.is_subset(&self.selected) {
+            cx.emit(RegionsChosen);
+        }
         self.selected = selected;
         self.overviews.get_mut().clear();
         let was_armed = self.armed_by_key.filter(|id| track != Some(*id));

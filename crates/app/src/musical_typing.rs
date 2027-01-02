@@ -136,15 +136,8 @@ impl EventEmitter<TypingEvent> for MusicalTyping {}
 impl MusicalTyping {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle();
-        cx.on_blur(&focus, window, |this, window, cx| {
-            // A click on a pad of the Drums takes the focus, and the keys still play notes.
-            let around = window.context_stack();
-            let has = |name| around.iter().any(|it| it.contains(name));
-            if has("TextField") || !has("PanelKeys") {
-                this.release_all(cx);
-            }
-        })
-        .detach();
+        cx.on_blur(&focus, window, |this, _, cx| this.release_all(cx))
+            .detach();
         cx.on_focus_lost(window, |this, _, cx| this.release_all(cx))
             .detach();
         cx.observe_window_activation(window, |this, window, cx| {

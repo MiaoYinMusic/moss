@@ -470,60 +470,6 @@ fn a_pointer_press_moves_focus_only_after_it_enters_the_panel(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn lent_keys_go_back_at_the_next_press_and_those_of_tab_stay(cx: &mut TestAppContext) {
-    let (view, p, cx) = panel(cx, false);
-    let lend = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| p.update(cx, |p, cx| p.lend_keys("custom", w, cx)));
-    };
-    let give_back = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| p.update(cx, |p, cx| p.return_keys(w, cx)));
-    };
-    let told = |cx: &mut VisualTestContext| {
-        cx.update(|w, cx| {
-            let params = p.read(cx);
-            let has_tracks = view.read(cx).tracks.is_focused(w);
-            (params.has_focus(w), params.has_lent_keys(w), has_tracks)
-        })
-    };
-    for _ in 0..2 {
-        lend(cx);
-        assert_eq!(told(cx), (true, true, false));
-        give_back(cx);
-        assert_eq!(told(cx), (false, false, true));
-    }
-    // From there Tab goes on, and then they are here to stay.
-    lend(cx);
-    tab(&p, cx);
-    lend(cx);
-    assert_eq!(told(cx), (true, false, false));
-    give_back(cx);
-    assert_eq!(told(cx), (true, false, false));
-    // A window that closes gives them back, too.
-    cx.update(|w, cx| p.update(cx, |p, cx| p.leave(w, cx)));
-    lend(cx);
-    cx.update(|w, cx| p.update(cx, |p, cx| p.leave(w, cx)));
-    assert_eq!(told(cx), (false, false, true));
-}
-
-/// A dialog that a key opens takes the keys from the stop and gives them back to it. Nobody has
-/// gone there with Tab, so the next press ends it.
-#[gpui::test]
-fn lent_keys_stay_lent_while_a_dialog_has_them(cx: &mut TestAppContext) {
-    let (view, p, cx) = panel(cx, false);
-    let dialog = cx.update(|w, cx| {
-        p.update(cx, |p, cx| p.lend_keys("custom", w, cx));
-        let before = w.focused(cx).unwrap();
-        cx.focus_handle().focus(w, cx);
-        before
-    });
-    cx.update(|w, cx| p.update(cx, |p, cx| p.return_keys(w, cx)));
-    cx.update(|w, cx| dialog.focus(w, cx));
-    assert!(cx.update(|w, cx| p.read(cx).has_lent_keys(w)));
-    cx.update(|w, cx| p.update(cx, |p, cx| p.return_keys(w, cx)));
-    assert!(cx.update(|w, cx| view.read(cx).tracks.is_focused(w)));
-}
-
-#[gpui::test]
 fn escape_dismisses_the_list_field_and_pull_in_that_order(cx: &mut TestAppContext) {
     let (_, p, cx) = panel(cx, false);
     let mut events = cx.events::<Edit, _>(&p);

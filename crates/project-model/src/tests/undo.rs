@@ -3513,3 +3513,40 @@ fn undo_gives_a_later_chord_its_own_shorter_edge_back() {
     let ends: Vec<_> = anna.project().chords().iter().map(|it| it.end()).collect();
     assert_eq!(ends, [BAR, 5 * BAR]);
 }
+
+/// One person edits, undoes, redoes and goes back in any order. The name is always from the newest
+/// step that counts.
+#[test]
+fn what_does_not_count_is_never_what_the_song_has() {
+    for seed in 0..150 {
+        let mut random = SplitMix64(seed);
+        let mut e = editor(0);
+        let track = e.add_track(TrackKind::Instrument, "0", None).unwrap();
+        let start = e.history().last().unwrap().id;
+        let (mut edits, mut done) = (vec![(start, "0".to_owned())], Vec::new());
+        for n in 1..14 {
+            match random.below(5) {
+                0 | 1 => {
+                    e.rename_track(track, &n.to_string()).unwrap();
+                    edits.push((e.history().last().unwrap().id, n.to_string()));
+                    done.push(n.to_string());
+                }
+                2 => done.push(format!("{:?}", e.undo(UndoScope::Edits))),
+                3 => done.push(format!("{:?}", e.redo(UndoScope::Edits))),
+                _ => {
+                    let steps: Vec<_> = e.history().iter().map(|step| step.id).collect();
+                    let first = steps.iter().position(|id| *id == start).unwrap();
+                    let to = first + random.below((steps.len() - first) as u64) as usize;
+                    done.push(format!("back to {to}: {:?}", e.go_back_to(steps[to])));
+                }
+            }
+            let Some(now) = e.project().track(track).map(|track| track.name.clone()) else {
+                break;
+            };
+            let gone = e.not_in_the_song(edits.iter().map(|(id, _)| *id).collect());
+            let newest = edits.iter().rev().find(|(id, _)| !gone.contains(id));
+            let newest = newest.map(|(_, name)| name.clone());
+            assert_eq!(newest, Some(now), "{seed}: {done:#?}");
+        }
+    }
+}

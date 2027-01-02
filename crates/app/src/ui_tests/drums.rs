@@ -106,6 +106,171 @@ fn after_a_click_on_a_pad_copy_means_the_pad_until_something_else_is_clicked(
         r.tick();
         assert_eq!(clips(&mut r), before + n + 1, "{n}: the region is copied");
     }
+    // Keys can choose something else, too. All regions of the song come with the last one.
+    for key in ["cmd-x", "cmd-a"] {
+        let before = clips(&mut r);
+        r.click_and_draw("pad-36");
+        r.press(key, false);
+        r.press("cmd-c", false);
+        r.press("cmd-v", false);
+        r.tick();
+        let now = clips(&mut r);
+        assert!(
+            if key == "cmd-x" {
+                now == before
+            } else {
+                now > before
+            },
+            "{key}"
+        );
+    }
+}
+
+/// Something else is chosen without a key and without a press in the window, as in the menu bar of
+/// the Mac.
+#[gpui::test]
+fn copy_means_the_regions_again_that_a_command_has_selected_after_a_click_on_a_pad(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 2, 0);
+    r.click(region);
+    assert_eq!(r.selected().len(), 1);
+    open_drums(&mut r);
+    let clips = |r: &mut Rig| r.project(|p| p.clips().count());
+    let before = clips(&mut r);
+    r.click_and_draw("pad-36");
+    r.cx.dispatch_action(crate::commands::SelectAll);
+    r.frames();
+    assert!(r.selected().len() > 1);
+    r.press("cmd-c", false);
+    r.press("cmd-v", false);
+    r.tick();
+    assert!(clips(&mut r) > before);
+}
+
+/// For the window below, a press in the one above is not outside.
+#[gpui::test]
+fn a_click_in_a_window_that_lies_over_the_pads_ends_their_copy(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 2, 0);
+    r.click(region);
+    assert_eq!(r.selected().len(), 1);
+    let bounds = |r: &mut Rig, slot: SlotId| {
+        let window: &str = format!("effect-{}", slot.raw()).leak();
+        r.cx.debug_bounds(window).unwrap()
+    };
+    let drums = open_drums(&mut r);
+    r.click_and_draw("pad-36");
+    let above = r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| {
+            let track = s.project().tracks_in_order()[0].id;
+            let gain = moss_project_session::Effect::Gain;
+            s.insert_effect(track, gain, None).unwrap()
+        })
+    });
+    r.shell.update(r.cx, |s, cx| s.open_plugin(above, cx));
+    r.frames();
+    let title = bounds(&mut r, above).origin + point(px(4.), px(4.));
+    assert!(bounds(&mut r, drums).contains(&title));
+    r.click(title);
+    r.frames();
+    let clips = |r: &mut Rig| r.project(|p| p.clips().count());
+    let before = clips(&mut r);
+    r.press("cmd-c", false);
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(clips(&mut r), before + 1);
+}
+
+/// The menu is open without a press of the mouse, and its keys are for nothing else.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_open_menu_keeps_the_keys_from_the_pad_that_was_clicked(cx: &mut TestAppContext) {
+    let tune = [0, 1].map(|pad| knobs_of_pad(pad)[Of::Tune as usize]);
+    let mut r = Rig::new(cx);
+    r.cx.update(|_, cx| {
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
+        cx.set_menus(menus);
+        crate::app_menu::pretend_x11(cx);
+    });
+    let is_open = |r: &mut Rig| {
+        r.cx.update(|window, cx| crate::app_menu::is_open(window, cx))
+    };
+    let slot = open_drums(&mut r);
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.turn_knobs(slot, &[(tune[0], Some(5.))]).unwrap());
+    });
+    r.tick();
+    r.click_and_draw("pad-36");
+    r.press("cmd-c", false);
+    r.click_and_draw("pad-38");
+    r.press("f10", false);
+    r.frames();
+    assert!(is_open(&mut r));
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), None);
+    r.press("escape", false);
+    r.frames();
+    assert!(!is_open(&mut r));
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), Some(5.));
+}
+
+/// The song keeps the keys at a click on a pad, here a note in the Piano Roll. Before, they went to
+/// Musical Typing, which was closed by then.
+#[gpui::test]
+fn delete_after_a_click_on_a_pad_is_for_the_view_that_had_the_keys(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let body = r.at(BAR / 4, 0);
+    r.double_click(body);
+    r.tick();
+    let source = r.project(|p| p.clip(MIDI).unwrap().source);
+    let notes = |r: &mut Rig| r.project(|p| p.notes(source).len());
+    let clips = |r: &mut Rig| r.project(|p| p.clips().count());
+    let note = r.project(|p| p.notes(source).iter().min_by_key(|n| n.start).unwrap().id);
+    let roll = r.shell(|shell| shell.roll.clone());
+    let at = r.cx.read(|cx| roll.read(cx).middle_of(note.raw()).unwrap());
+    r.click(at);
+    let slot = open_drums(&mut r);
+    let window: &str = format!("effect-{}", slot.raw()).leak();
+    let title = r.cx.debug_bounds(window).unwrap().origin + point(px(4.), px(4.));
+    let before = (notes(&mut r), clips(&mut r));
+    r.press("cmd-k", false);
+    r.frames();
+    r.click_and_draw("pad-38");
+    // Neither the note nor its region.
+    r.press("cmd-c", false);
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!((notes(&mut r), clips(&mut r)), before);
+    r.press("cmd-k", false);
+    r.click(title);
+    r.frames();
+    r.press("backspace", false);
+    r.tick();
+    assert_eq!((notes(&mut r), clips(&mut r)), (before.0 - 1, before.1));
+}
+
+/// One hears the kits of the list, and copies a pad from there.
+#[gpui::test]
+fn a_click_on_a_pad_copies_it_also_while_one_searches_a_preset(cx: &mut TestAppContext) {
+    let tune = [0, 1].map(|pad| knobs_of_pad(pad)[Of::Tune as usize]);
+    let mut r = Rig::new(cx);
+    let slot = open_drums(&mut r);
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.turn_knobs(slot, &[(tune[0], Some(5.))]).unwrap());
+    });
+    r.tick();
+    r.click_and_draw("preset-name");
+    r.click_and_draw("pad-36");
+    r.press("cmd-c", false);
+    r.click_and_draw("pad-38");
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), Some(5.));
 }
 
 #[gpui::test]
@@ -182,6 +347,16 @@ fn a_click_on_a_pad_ends_no_note_of_musical_typing(cx: &mut TestAppContext) {
         keystroke: crate::commands::pressed_keystroke("a"),
     });
     r.tick();
+    assert!(!is_held(&mut r));
+    // A dialog that takes the keys ends the note, because nobody hears then that the key comes up.
+    r.press("a", false);
+    r.click_and_draw("pad-38");
+    r.tick();
+    assert!(is_held(&mut r));
+    r.press("/", false);
+    r.frames();
+    r.tick();
+    assert!(r.shell(|shell| shell.entry.is_some()));
     assert!(!is_held(&mut r));
 }
 

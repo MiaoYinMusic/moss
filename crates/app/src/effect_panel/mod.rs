@@ -92,8 +92,8 @@ use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Context, CursorStyle, Div, Entity, EventEmitter, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Size, StyleRefinement, Window, canvas, div, point, prelude::*,
-    px, size,
+    MouseDownEvent, Pixels, Point, Size, StyleRefinement, Subscription, Window, canvas, div, point,
+    prelude::*, px, size,
 };
 #[cfg(any(test, feature = "capture"))]
 use moss_effects::Meters;
@@ -447,14 +447,6 @@ impl Panels {
             let active = self.stack.remove(i);
             self.stack.push(active);
             cx.notify();
-        }
-    }
-
-    /// Those that a press has brought here. Each other press gives them back to the song.
-    fn return_keys(&self, slot: u128, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(view) = self.get(slot) {
-            let params = view.panel.read(cx).parameters.clone();
-            params.update(cx, |params, cx| params.return_keys(w, cx));
         }
     }
 
@@ -877,7 +869,20 @@ fn room(window: &Window) -> Pixels {
 impl Render for Panels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let mut layer = div().absolute().inset_0();
+        // A press in a window that lies over another one is not outside of that one, so this hears
+        // each press, before the pads do.
+        let panels = cx.weak_entity();
+        let presses = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = panels.update(cx, |panels, cx| panels.end_copy_keys(cx));
+                    }
+                });
+            },
+        );
+        let mut layer = div().absolute().inset_0().child(presses.absolute());
         for (index, f) in self.stack.iter_mut().enumerate() {
             let slot = f.slot;
             let panel = f.panel.read(cx);
@@ -914,7 +919,6 @@ impl Render for Panels {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
-                    this.return_keys(slot, w, cx);
                     if this.in_hand.replace(slot) != Some(slot) {
                         for other in this.stack.iter().filter(|f| f.slot != slot) {
                             other.panel.update(cx, |p, cx| p.give_up_keys(w, cx));
@@ -933,8 +937,7 @@ impl Render for Panels {
                     }
                     w.prevent_default();
                 }))
-                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
-                    this.return_keys(slot, w, cx);
+                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
                     let Some(panel) = this.get(slot).map(|f| f.panel.clone()) else {
                         return;
                     };
@@ -1043,6 +1046,8 @@ struct Panel {
     solo: bool,
     running: Option<Running>,
     layers: parts::over::Layers,
+    /// See [`Self::copy_after_press`]. Each other press ends it, and so do newly selected regions.
+    copy_keys: Option<Subscription>,
 }
 
 impl EventEmitter<PanelEvent> for Panel {}
@@ -1237,6 +1242,7 @@ impl Panel {
             solo: false,
             running: None,
             layers: parts::over::Layers::new(cx),
+            copy_keys: None,
         };
         panel.follow_power(cx);
         panel.follow_family(cx);

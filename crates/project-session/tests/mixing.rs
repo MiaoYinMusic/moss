@@ -843,6 +843,128 @@ fn undo_of_a_preset_counts_also_when_the_cycle_has_begun_again() {
     assert_written(&rig, of, &wanted, "second");
 }
 
+/// A busy computer notices the new lap and the Undo in the same tick.
+#[test]
+fn undo_right_after_the_cycle_has_begun_again_leaves_what_the_preset_played() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.set_cycle(Some((0, 2 * BAR)), true);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let put = rig.value_of(of).unwrap();
+    assert!((put - 0.5).abs() > 0.05);
+    rig.play_for(BAR_TIME - BAR_TIME / 16);
+    rig.let_pass(BAR_TIME / 4);
+    assert!(rig.playhead() < BAR as f64);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+    rig.play_for(BAR_TIME / 2);
+    rig.stop();
+    rig.tick();
+    let wanted = [(0, put), (BAR / 8, put), (BAR / 4, 0.5), (BAR / 2, 0.5)];
+    assert_written(&rig, of, &wanted, "the second lap");
+}
+
+/// Go Back can bring back a preset that was undone, and an undo that was done again.
+#[test]
+fn go_back_behind_an_undo_gives_write_what_the_song_has_again() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let load = rig.history().last().unwrap().id;
+    let put = rig.value_of(of).unwrap();
+    assert!((put - 0.5).abs() > 0.05);
+    rig.play_for(BAR_TIME);
+    rig.undo(UndoScope::Edits).unwrap();
+    let undo = rig.history().last().unwrap().id;
+    rig.play_for(BAR_TIME);
+    for to in [load, undo] {
+        rig.edit(|e| e.go_back_to(to)).unwrap();
+        rig.play_for(BAR_TIME);
+    }
+    rig.stop();
+    rig.tick();
+    let wanted = [0.5, put, 0.5, put, 0.5].into_iter().enumerate();
+    let wanted: Vec<_> = wanted
+        .map(|(bar, value)| (BAR * bar as Ticks + BAR / 2, value))
+        .collect();
+    assert_written(&rig, of, &wanted, "the pass");
+}
+
+/// Go Back to the moment of a Go Back that was undone since takes the preset out again.
+#[test]
+fn go_back_behind_the_undo_of_go_back_takes_the_preset_from_what_write_writes() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    let last = |rig: &Rig| rig.history().last().unwrap().id;
+    let start = last(&rig);
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let put = rig.value_of(of).unwrap();
+    assert!((put - 0.5).abs() > 0.05);
+    rig.play_for(BAR_TIME);
+    rig.edit(|e| e.go_back_to(start)).unwrap();
+    let back = last(&rig);
+    rig.play_for(BAR_TIME);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.edit(|e| e.go_back_to(back)).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.stop();
+    rig.tick();
+    let wanted = [0.5, put, 0.5, put, 0.5].into_iter().enumerate();
+    let wanted: Vec<_> = wanted
+        .map(|(bar, value)| (BAR * bar as Ticks + BAR / 2, value))
+        .collect();
+    assert_written(&rig, of, &wanted, "the pass");
+}
+
+/// The second load is no step, because the song has the preset already.
+#[test]
+fn undo_of_a_preset_that_was_loaded_again_over_a_hand_gives_back_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let put = rig.value_of(of).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.set_value(of, 0.25).unwrap();
+    rig.play_for(BAR_TIME);
+    let steps = rig.history().len();
+    rig.load_preset(slot, 1).unwrap();
+    assert_eq!(rig.history().len(), steps);
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+    rig.play_for(BAR_TIME);
+    rig.stop();
+    rig.tick();
+    let wanted = [0.5, put, 0.25, put, 0.25].into_iter().enumerate();
+    let wanted: Vec<_> = wanted
+        .map(|(bar, value)| (BAR * bar as Ticks + BAR / 2, value))
+        .collect();
+    assert_written(&rig, of, &wanted, "the pass");
+}
+
 /// Each preset gives back the one before it, and only its own undo does.
 #[test]
 fn undo_of_something_else_leaves_the_preset_that_write_writes() {

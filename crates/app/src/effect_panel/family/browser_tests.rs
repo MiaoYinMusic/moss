@@ -1410,6 +1410,17 @@ fn renaming_what_somebody_tries_does_not_keep_it(cx: &mut TestAppContext) {
     paint(cx);
     click(cx, line(&rig, "Halo Verse"));
     let tried = heard(&rig, slot);
+    // The same preset gets another sound in the window of another song.
+    let file = |name: &str| {
+        let files = rig.borrow().instrument_presets();
+        files
+            .named(REVERB, name)
+            .unwrap()
+            .file()
+            .unwrap()
+            .to_owned()
+    };
+    std::fs::copy(file("Close Booth"), file("Halo Verse")).unwrap();
     let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
     cx.update(|w, cx| {
         panel.update(cx, |p, cx| p.open_form(Some("Halo Verse".into()), w, cx));
