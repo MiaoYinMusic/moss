@@ -474,16 +474,17 @@ impl Editor {
         at < place && is_from_here || change.is_made_after(place, at, &steps[at])
     }
 
-    /// Which of these regions were on a track that was already gone in the song in which the step
-    /// was made.
-    pub(super) fn hidden_before(&self, clips: &[ClipId], id: ChangeId) -> HashSet<ClipId> {
+    /// Which of these regions were on a track that was gone in the song in which the step was
+    /// made, or `after` it.
+    pub(super) fn hidden_at(&self, clips: &[ClipId], id: ChangeId, after: bool) -> HashSet<ClipId> {
         let Some(place) = self.history.place(id).filter(|_| !clips.is_empty()) else {
             return HashSet::new();
         };
         let clips: HashSet<_> = clips.iter().copied().collect();
         let mut before = HashMap::<_, (ChangeId, &Value)>::new();
         let steps = self.history.steps.iter().enumerate();
-        for (_, step) in steps.filter(|(at, _)| self.is_known(*at, place)) {
+        for (_, step) in steps.filter(|(at, _)| self.is_known(*at, place) || after && *at == place)
+        {
             let id = step.change.id;
             for w in &step.change.writes {
                 let is_place = w.field == Field::PLACEMENT && clips.contains(&ClipId(w.object));

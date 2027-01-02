@@ -3042,6 +3042,28 @@ fn go_back_after_a_track_was_deleted_can_be_undone() {
     }
 }
 
+/// Go Back puts the region back on a track that was gone in the song then and is gone now, so the
+/// region is gone, too. That is the same when it is done again.
+#[test]
+fn go_back_can_be_redone_if_it_has_put_a_region_on_a_deleted_track() {
+    let mut e = editor(0);
+    let [bass, keys] = ["Bass", "Keys"].map(|name| e.synth_track(name));
+    let clip = e.add_midi_clip(bass, 0, BAR, "Riff").unwrap();
+    e.delete_tracks(&[bass]).unwrap();
+    let deleted = e.history().last().unwrap().id;
+    undo(&mut e).unwrap();
+    e.move_clips(&[to(clip, keys, 0)]).unwrap();
+    e.delete_tracks(&[bass]).unwrap();
+    e.go_back_to(deleted).unwrap();
+    assert!(e.project().clip(clip).is_none());
+    for _ in 0..2 {
+        undo(&mut e).unwrap();
+        assert_eq!(e.project().clip(clip).unwrap().track, keys);
+        assert_eq!(redo(&mut e).unwrap(), "Go Back");
+        assert!(e.project().clip(clip).is_none());
+    }
+}
+
 /// Go Back takes a border back as well, and then the border is dragged again. Whoever undoes Go
 /// Back in the History window and redoes it finds the same places each time.
 #[test]

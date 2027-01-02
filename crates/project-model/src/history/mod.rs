@@ -1705,7 +1705,20 @@ impl Editor {
             is_clip && !is_deleted(*clip) && self.project.clip(*clip).is_none()
         });
         // Go Back also writes to regions that nobody has seen since their track went.
-        let hidden = self.hidden_before(&lost, made);
+        let mut hidden = self.hidden_at(&lost, made, false);
+        // It can also have hidden one itself, as in the song that it went back to.
+        let undone = gone.iter().flat_map(|id| self.history.undone_by(*id));
+        let mut undone: Vec<_> = undone.copied().collect();
+        undone.sort_unstable();
+        for clip in &lost {
+            let has_it = |id: &&ChangeId| {
+                let step = self.history.step(**id);
+                step.is_some_and(|step| step.change.writes.iter().any(|w| w.object == clip.0))
+            };
+            if let Some(newest) = undone.iter().rev().find(has_it) {
+                hidden.extend(self.hidden_at(&[*clip], *newest, true));
+            }
+        }
         for clip in lost {
             let track = match self.document.value(clip.0, Field::PLACEMENT) {
                 Value::Placement(placement) => placement.track.0,
