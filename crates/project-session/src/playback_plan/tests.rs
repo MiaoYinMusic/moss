@@ -1972,6 +1972,32 @@ fn a_print_with_the_settings_of_now_counts_more_than_a_newer_one() {
     assert_eq!(heard(&[1, 2]), (vec![1], vec![1], older));
 }
 
+/// Nobody makes the older print again after an undo, because it is there.
+#[test]
+fn an_undo_of_the_owner_brings_the_older_print_back() {
+    let mut song = Behindhand::new();
+    song.print(song.slot, 1);
+    song.print(song.slot, 2);
+    song.editor.set_slot_state(song.slot, file(1)).unwrap();
+    song.no_print_is_exact();
+    let mut material = Fake::default().with_file(file(2), FRAMES_PER_BAR);
+    let mut planner = Planner::default();
+    let older = RegionSound::Older;
+    assert_eq!(
+        song.heard(&mut planner, &material),
+        (vec![2], vec![1, 2], older)
+    );
+    material.add(file(1), FRAMES_PER_BAR);
+    planner.forget(&Dirty::default(), &[file(1)], &[]);
+    for _ in 0..2 {
+        assert_eq!(
+            song.heard(&mut planner, &material),
+            (vec![1], vec![1], older)
+        );
+        planner.forget(&Dirty::default(), &[file(1), file(2)], &[]);
+    }
+}
+
 /// Two people have a plug-in on the track, and the last file of the second one is nowhere.
 #[test]
 fn the_newer_print_of_the_first_of_two_plugins_is_loaded_too() {
