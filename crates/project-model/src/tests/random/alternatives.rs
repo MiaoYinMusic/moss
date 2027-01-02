@@ -521,11 +521,16 @@ impl Versions {
                 let (parent, had) = (e.alternative(), members(e));
                 let document = e.document().clone();
                 let is_withheld = |change: &Change| self.withheld.contains(&change.id);
+                let is_struck = self.s.is_struck;
                 let id = match e.new_alternative(name) {
                     Ok(id) => id,
                     Err(error) => {
-                        let is_long = error.to_string().contains("history of this project");
-                        assert!(is_long || e.unsent().any(is_withheld), "{error}");
+                        let why = error.to_string();
+                        let is_long = why.contains("history of this project");
+                        // This one was made after such a change, so it has a time like that.
+                        let is_late = is_struck && why.contains("a time that no clock shows");
+                        let is_refused = is_long || is_late || e.unsent().any(is_withheld);
+                        assert!(is_refused, "{error}");
                         return;
                     }
                 };
