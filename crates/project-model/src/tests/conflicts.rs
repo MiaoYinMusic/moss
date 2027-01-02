@@ -2698,6 +2698,47 @@ fn what_comes_back_is_in_its_section_also_with_a_whole_track() {
     }
 }
 
+/// Ben copies a section to the end and cuts the region in it, while Anna changes the sections
+/// before it and deletes the track. With the track the copy comes back in its section, and when
+/// Anna undoes the change of the sections, too, it stays in it.
+#[test]
+fn what_came_back_in_its_section_stays_there_when_the_sections_go_back() {
+    for how in 0..3 {
+        every_way(2, |band, way| {
+            let e = &mut band.editors[0];
+            let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+            let mut section = |name| e.add_song_section(name, 4 * BAR).unwrap();
+            let [intro, verse, chorus] = ["Intro", "Verse", "Chorus"].map(&mut section);
+            e.chords(track, 9 * BAR, 2 * BAR);
+            way.part(band);
+            let anna = &mut band.editors[0];
+            match how {
+                0 => anna.remove_song_sections(&[verse]).unwrap(),
+                1 => drop(anna.copy_song_sections(&[intro], Some(intro)).unwrap()),
+                _ => drop(anna.add_song_section("Outro", 4 * BAR).unwrap()),
+            }
+            anna.delete_tracks(&[track]).unwrap();
+            let ben = &mut band.editors[1];
+            let copy = ben.copy_song_sections(&[chorus], None).unwrap()[0];
+            let is_copied = |clip: &&crate::Clip| clip.start == 13 * BAR;
+            let clip = ben.project().clips().find(is_copied).unwrap().id;
+            let half = ben.split_clips(&[clip], 14 * BAR).unwrap()[0];
+            way.settle(band);
+            for _ in 0..2 {
+                band.editors[0].undo(UndoScope::Edits).unwrap();
+                way.settle(band);
+                let p = band.editors[0].project();
+                let section = p.song_sections().iter().find(|s| s.id == copy);
+                let Some(section) = section else {
+                    panic!("no copy {how} {:?} {}", way.order, way.late);
+                };
+                let places = [clip, half].map(|id| p.clip(id).unwrap().start - section.start);
+                assert_eq!(places, [BAR, 2 * BAR], "{how} {:?}", way.order);
+            }
+        });
+    }
+}
+
 /// So is whoever undoes a move, and of two moves one is taken back.
 #[test]
 fn a_region_comes_back_in_its_section_after_a_move_that_did_not_stay() {
@@ -4211,6 +4252,88 @@ fn a_recording_goes_where_somebody_drags_it_also_if_its_beginning_is_cut_off() {
             assert!(told.iter().all(Vec::is_empty), "{told:?}");
         });
     }
+}
+
+/// Ben and Carla cut a recording at the same place while Anna removes its section, and Carla also
+/// trims her half. Where Ben's cut is taken back, the half that both have made loses the place that
+/// Ben gave it. Carla's stays where she trimmed it, also if the section and the first half are gone.
+#[test]
+fn a_trimmed_half_stays_when_the_same_cut_of_somebody_else_is_taken_back() {
+    every_way(3, |band, way| {
+        let anna = &mut band.editors[0];
+        let sections = ["Intro", "Verse", "Chorus"];
+        let sections = sections.map(|name| anna.add_song_section(name, 2 * BAR).unwrap());
+        let (_, clip) = region(anna, 1);
+        way.part(band);
+        band.editors[0]
+            .remove_song_sections(&sections[..1])
+            .unwrap();
+        band.editors[1].split_clips(&[clip], BAR).unwrap();
+        let carla = &mut band.editors[2];
+        let half = carla.split_clips(&[clip], BAR).unwrap()[0];
+        carla.trim_left(&[(half, BAR + BEAT)]).unwrap();
+        way.settle(band);
+        // Only if Anna is the first does her removal stay.
+        let mut expected = vec![(0, BAR), (BAR + BEAT, 2 * BAR)];
+        if way.order[0] == 0 {
+            expected.remove(0);
+        }
+        for e in &band.editors {
+            assert_eq!(regions(e), expected, "{:?} {}", way.order, way.late);
+            assert_eq!(e.project().clip(half).unwrap().start, BAR + BEAT);
+        }
+    });
+}
+
+/// Ben, Carla and Dan cut a region at the same place, and Carla loops her half until a fixed time.
+/// Dan has moved the region by a bar before. Ben's cut is taken back with his move of a section,
+/// which crosses Anna's, and the end of the loop still goes along with what Dan has moved.
+#[test]
+fn a_loop_goes_along_when_the_same_cut_of_somebody_else_is_taken_back() {
+    let mut band = Band::new(4);
+    let [anna, ben, carla, dan] = [0, 1, 2, 3];
+    let e = &mut band.editors[anna];
+    let sections = ["Intro", "Verse", "Chorus", "Outro"];
+    let [_, verse, chorus, outro] = sections.map(|name| e.add_song_section(name, 4 * BAR).unwrap());
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.chords(track, 0, 2 * BAR);
+    band.sync_all();
+    for (who, e) in band.editors.iter_mut().enumerate() {
+        e.settle_crossings().unwrap();
+        e.set_clock_correction(1000 * who as i64);
+    }
+    band.editors[anna]
+        .move_song_sections(&[chorus], Some(verse))
+        .unwrap();
+    band.sync(anna);
+    band.sync(dan);
+    band.editors[ben]
+        .group("Cut and move", |e| {
+            e.split_clips(&[clip], BAR)?;
+            e.move_song_sections(&[outro], Some(verse))
+        })
+        .unwrap();
+    let e = &mut band.editors[carla];
+    let half = e.split_clips(&[clip], BAR).unwrap()[0];
+    e.loop_clips(&[half], Loop::Until(4 * BAR)).unwrap();
+    let e = &mut band.editors[dan];
+    let start = BAR;
+    e.move_clips(&[ClipTarget { clip, track, start }]).unwrap();
+    e.split_clips(&[clip], 2 * BAR).unwrap();
+    for who in [ben, carla, dan, ben] {
+        band.sync(who);
+    }
+    assert!(!band.editors[ben].settle_crossings().unwrap().is_empty());
+    band.sync(ben);
+    for _ in 0..3 {
+        for who in [carla, anna, ben, dan] {
+            band.sync(who);
+            band.editors[who].settle_crossings().unwrap();
+        }
+    }
+    band.sync_all();
+    let expected = [(BAR, 2 * BAR), (2 * BAR, 5 * BAR)];
+    assert_eq!(regions(&band.editors[anna]), expected);
 }
 
 /// Without this one half goes with its section, and the other one stays in what is there
