@@ -722,6 +722,17 @@ impl MidiChain {
         self
     }
 
+    /// The numbers of its first effect as a strike at this tick meets them, also those that a curve
+    /// moves. What somebody has drawn or given to single keys is not among them.
+    pub fn knobs_at(&self, tick: Ticks) -> BTreeMap<u16, f64> {
+        let knobs = |stage: &Stage| {
+            let all = stage.effect.knobs().iter().enumerate();
+            all.map(|(n, knob)| (knob.id, stage.value(n, tick).into()))
+                .collect()
+        };
+        self.stages.first().map(knobs).unwrap_or_default()
+    }
+
     /// The same chain, but Chance leaves nothing out. So it strikes a key whenever the chain
     /// itself does, and more often. A note can end earlier, with the next strike of its key.
     pub fn letting_all(mut self) -> Self {
