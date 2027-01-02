@@ -3,6 +3,8 @@
 
 mod cut_logs;
 mod nothing_is_lost;
+mod overwritten;
+mod use_mine;
 
 use super::project_folder::{Scratch, ends_of_records, without_records};
 use super::*;
@@ -1338,7 +1340,8 @@ fn of_two_keys_for_the_same_place_the_later_one_holds() {
                 e.set_key(at, Some(key(name)), false).unwrap();
             }
             let told = way.settle(band);
-            assert!(told.iter().all(Vec::is_empty), "{told:?}");
+            assert!(told[way.late].is_empty(), "{told:?}");
+            assert_eq!(outcomes(&told[1 - way.late]), [Outcome::Overwritten]);
             let wanted = key(["Bb", "Gm"][way.late]);
             for e in &band.editors {
                 assert_eq!(e.project().keys().chosen_at(at), Some(wanted));

@@ -198,7 +198,7 @@ When concurrent edits affect the same place, `others` also includes `yours`. It 
 
 The person also sees a notice in the window, except for `made_again`. For many conflicts, the window shows the first three and the total. If Moss closes before the agent asks, only the window notice reaches the person. Each entry looks like `{"step":12,"outcome":"taken_back","text":"…"}`. The `text` field explains who did what and what to do next.
 
-There are six possible values for `outcome`.
+There are seven possible values for `outcome`.
 
 | `outcome` | Meaning |
 |---|---|
@@ -207,6 +207,7 @@ There are six possible values for `outcome`.
 | `not_in_the_song` | Someone deleted or merged the object you edited. You can no longer hear the change |
 | `made_again` | Someone merged the region at the same time. Moss recreated the notes in the new region with new numbers |
 | `other_place` | The step stayed in place while the surrounding sections moved |
+| `overwritten` | Someone gave the same thing another value, and theirs counts. `text` names one of these things, with both values. That can be a place, volume, send level, pan, gain, mute, name, key, time signature or the tempo of the song. Nobody is told about other values, so read what you need before you go on |
 | `recording_brought_back` | Someone deleted a region that contained a new recording. Moss restored the region |
 
 A step that Moss took back needs no undo. To restore it, make the edit again. `undo` can’t restore it. Undo other steps as usual. See [Collaboration](../features/collaboration.md) for the rules.

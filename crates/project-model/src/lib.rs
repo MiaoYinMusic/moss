@@ -52,7 +52,7 @@ pub use change::{
     offer_stack_regions,
 };
 pub use change_table::Document;
-pub use conflicts::{EditConflict, Outcome};
+pub use conflicts::{EditConflict, LostValue, Outcome};
 pub use edit::{
     Apart, AutomationPass, ClipTarget, FilePlace, MAX_SENDS, Moves, NO_CUT, NewControl,
     NewMidiTake, NewNote, NewRecording, NewTake, NewTakes, NewVersion, NoteCopies, OutOfStep,

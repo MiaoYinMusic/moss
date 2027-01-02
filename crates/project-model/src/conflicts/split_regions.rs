@@ -264,7 +264,7 @@ impl Editor {
 
     /// Whether my computer has made this step for me, see [`Self::do_to_parts`]: it only moves
     /// regions, but is called like an edit of the sections.
-    fn is_moved_along(&self, id: ChangeId) -> bool {
+    pub(super) fn is_moved_along(&self, id: ChangeId) -> bool {
         let Some(step) = self.history.step(id).filter(|step| self.is_by_me(step)) else {
             return false;
         };

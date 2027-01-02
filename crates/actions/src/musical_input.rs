@@ -263,34 +263,7 @@ impl Pitch {
 
 /// As [`Position`] reads it, without what is 1 at the end.
 pub fn position(tick: Ticks, bars: &Bars) -> String {
-    let tick = tick.max(0);
-    let bar = bars.at(tick);
-    let beat = bar.signature.beat_length();
-    let in_beat = (tick - bar.start) % beat;
-    let parts = [
-        bar.index,
-        (tick - bar.start) / beat,
-        in_beat / SIXTEENTH,
-        in_beat % SIXTEENTH / TICKS_PER_SHOWN_TICK,
-    ];
-    let fraction = in_beat % TICKS_PER_SHOWN_TICK;
-    let shown = match fraction {
-        0 => parts
-            .iter()
-            .rposition(|p| *p != 0)
-            .map_or(1, |last| last + 1),
-        _ => parts.len(),
-    };
-    let mut text: Vec<_> = parts[..shown]
-        .iter()
-        .map(|part| (part + 1).to_string())
-        .collect();
-    if fraction > 0 {
-        // A sixteenth of a tick is 0.0625, so these digits are exact.
-        let decimal = (fraction as f64 / TICKS_PER_SHOWN_TICK as f64).to_string();
-        text.push(decimal.trim_start_matches("0.").to_owned());
-    }
-    text.join(".")
+    bars.position(tick)
 }
 
 /// As [`Length`] reads it.

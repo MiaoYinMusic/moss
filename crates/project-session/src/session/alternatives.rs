@@ -257,6 +257,7 @@ mod tests {
             },
             outcome: Outcome::TakenBack,
             text: "It was taken back.".to_owned(),
+            lost: Vec::new(),
         };
         rig.crossings.push(crossing);
         rig.loops_failed = true;
@@ -283,6 +284,7 @@ mod tests {
             author: moss_project_model::Author { person, agent },
             outcome: Outcome::TakenBack,
             text: format!("Edit {number}."),
+            lost: Vec::new(),
         };
         let mut crossings = vec![crossing(0, None)];
         crossings.extend((1..=5).map(|number| crossing(number, Some(agent.clone()))));
@@ -325,6 +327,7 @@ mod tests {
             },
             outcome: Outcome::TakenBack,
             text: text.to_owned(),
+            lost: Vec::new(),
         }
     }
 

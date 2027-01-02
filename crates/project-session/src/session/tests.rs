@@ -12,7 +12,7 @@ use moss_project_model::{
 use super::free_folder;
 use crate::support::{Rig, TempFolder, difference, effect, instrument, peak};
 use crate::test_server::TestServer;
-use crate::{Session, SessionError};
+use crate::{Offer, Session, SessionError};
 
 const BAR: i64 = 4 * TICKS_PER_QUARTER;
 
@@ -695,6 +695,35 @@ fn ten_crossed_edits_give_three_details_and_a_total() {
     );
     ben.tick();
     assert_eq!(ben.notices(), notices);
+}
+
+/// Two tracks can have the same name, so the same is told of both.
+#[test]
+fn one_button_brings_back_all_that_identical_notices_stand_for() {
+    let (mut anna, mut ben) = (Rig::new("Anna"), Rig::new("Ben"));
+    let tracks = [(); 2].map(|()| {
+        anna.edit(|e| e.add_track(TrackKind::Instrument, "Bass", None))
+            .unwrap()
+    });
+    sync_edits(&mut anna, &mut ben);
+    anna.core.editor.set_clock_correction(60_000);
+    for (rig, db) in [(&mut ben, -9.0), (&mut anna, -3.0)] {
+        for track in tracks {
+            rig.edit(|e| e.set_volume(track, db)).unwrap();
+        }
+    }
+    sync_edits(&mut anna, &mut ben);
+    ben.tick();
+    let notices = ben.notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].ends_with("Repeated 2 times."), "{notices:?}");
+    let [Offer::UseMine(lost)] = &ben.offers()[..] else {
+        panic!("{:?}", ben.offers());
+    };
+    ben.edit(|e| e.use_mine(lost)).unwrap();
+    for track in tracks {
+        assert_eq!(ben.project().track(track).unwrap().volume_db, -9.0);
+    }
 }
 
 #[test]

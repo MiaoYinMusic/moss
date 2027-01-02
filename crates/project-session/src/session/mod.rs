@@ -28,7 +28,7 @@ use crate::state::{
     TrackState, file_hash, key_of, media_hash,
 };
 use crate::voice_chat::Call;
-use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
+use crate::{FavoritesFile, Notice, Offer, SAMPLE_RATE, SessionError, Transport};
 
 type AddedSends = (TrackId, Vec<(TrackId, moss_project_model::SendId)>);
 
@@ -208,20 +208,33 @@ const SHOWN_CROSSINGS: usize = 3;
 #[derive(Default)]
 struct CrossingNotices {
     place: Option<usize>,
-    details: Vec<(String, usize)>,
+    details: Vec<(Notice, usize)>,
     edits: HashSet<ChangeId>,
     reports: usize,
 }
 
 impl CrossingNotices {
-    fn add(&mut self, why: String, changes: Vec<ChangeId>, place: usize) {
+    fn add(&mut self, notice: Notice, changes: Vec<ChangeId>, place: usize) {
         self.place = Some(place);
         self.edits.extend(changes);
         self.reports += 1;
-        if let Some((_, count)) = self.details.iter_mut().find(|(text, _)| *text == why) {
+        let mut shown = self.details.iter_mut();
+        if let Some((same, count)) = shown.find(|(it, _)| it.text == notice.text) {
             *count += 1;
+            // One button stands for all of them, or there is none.
+            same.offer = match (same.offer.take(), notice.offer) {
+                (Some(Offer::UseMine(mut all)), Some(Offer::UseMine(more))) => {
+                    for lost in more {
+                        if !all.contains(&lost) {
+                            all.push(lost);
+                        }
+                    }
+                    Some(Offer::UseMine(all))
+                }
+                _ => None,
+            };
         } else if self.details.len() < SHOWN_CROSSINGS {
-            self.details.push((why, 1));
+            self.details.push((notice, 1));
         }
     }
 
@@ -230,13 +243,12 @@ impl CrossingNotices {
             return;
         };
         let end = core.changed.notices.len();
-        for (why, n) in self.details {
-            if n == 1 {
-                core.notice(why);
-            } else {
+        for (mut notice, n) in self.details {
+            if n > 1 {
                 let repeated = format!("Repeated {n} times.");
-                core.notice(format!("{why} {repeated}"));
+                notice.text = format!("{} {repeated}", notice.text);
             }
+            core.notice(notice);
         }
         if self.reports > SHOWN_CROSSINGS {
             let n = self.edits.len();
@@ -413,8 +425,12 @@ impl Session {
             let is_new = self.told_crossings.insert(key);
             let Some(agent) = &crossing.author.agent else {
                 if is_new {
+                    // An edit goes into the open alternative, not into the one that this is about.
+                    let can_return = closed.is_none() && !crossing.lost.is_empty();
+                    let offer = can_return.then_some(Offer::UseMine(crossing.lost));
+                    let text = self.in_place(closed, crossing.text);
                     notices.add(
-                        self.in_place(closed, crossing.text),
+                        Notice { text, offer },
                         crossing.changes,
                         self.core.changed.notices.len(),
                     );

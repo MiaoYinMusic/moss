@@ -25,8 +25,9 @@ use moss_project_model::{
 use moss_project_session::eq_bands::take_band;
 use moss_project_session::{
     AutomationMode, Effect, EqBand, EqChannels, EqType, FactoryDevice, FileState, Format,
-    Instrument, JobKind, MidiEffect, MidiEvent, PersonState, Preferences, RegionSound, Session,
-    SharingStatus, SlotStatus, TrackSetup, TracksToAdd, built_in_parameters, midi_parameters,
+    Instrument, JobKind, MidiEffect, MidiEvent, Offer, PersonState, Preferences, RegionSound,
+    Session, SharingStatus, SlotStatus, TrackSetup, TracksToAdd, built_in_parameters,
+    midi_parameters,
 };
 use moss_sharing::Invite;
 use moss_sharing::test_relay::{Held, Relay};
@@ -1032,6 +1033,66 @@ fn arranged(rig: &mut Rig) -> (Vec<SongSectionId>, Vec<ClipId>) {
         parts.collect()
     })
     .unwrap()
+}
+
+/// The one who was offline can be the one who loses the value or the one who replaces it. The
+/// server gets Anna's first both times.
+#[test]
+fn whoever_loses_a_volume_while_offline_is_told_and_the_other_one_is_not() {
+    let (mut a, mut b) = together();
+    let track = add_track(&mut a, "Bass");
+    agree(&mut a, &mut b);
+    let volume = |rig: &mut Rig, db: f64| rig.edit(|e| e.set_volume(track, db)).unwrap();
+    let there = |rig: &Rig| rig.project().track(track).unwrap().volume_db;
+
+    // Ben is offline, and Anna's is the later one.
+    a.close();
+    b.until("Ben notices", is_offline);
+    volume(&mut b, -9.0);
+    b.close();
+    a.open();
+    volume(&mut a, -3.0);
+    b.open();
+    agree(&mut a, &mut b);
+    assert_eq!((there(&a), there(&b)), (-3.0, -3.0));
+    assert_eq!(crossed(&a), [""; 0]);
+    let told = crossed(&b);
+    assert_eq!(told.len(), 1, "{told:?}");
+    let text = "is at −3.0 dB now, and yours was −9.0 dB.";
+    assert!(told[0].contains(text), "{told:?}");
+    let [Offer::UseMine(lost)] = &b.offers()[..] else {
+        panic!("{:?}", b.offers());
+    };
+    b.edit(|editor| editor.use_mine(lost)).unwrap();
+    agree(&mut a, &mut b);
+    assert_eq!((there(&a), there(&b)), (-9.0, -9.0));
+    assert_eq!(crossed(&a), [""; 0], "Ben had seen hers");
+
+    // Now Anna's agent is first, and Ben changes it later without knowing that.
+    b.close();
+    let by = a.agent_edit("Codex", "Quieter bass");
+    a.edit(|editor| {
+        editor.set_agent(Some(by.agent.clone()));
+        let done = editor.set_volume(track, -12.0);
+        editor.set_agent(None);
+        done
+    })
+    .unwrap();
+    a.close();
+    b.open();
+    b.until("Ben notices", is_offline);
+    volume(&mut b, 2.0);
+    a.open();
+    agree(&mut a, &mut b);
+    assert_eq!((there(&a), there(&b)), (2.0, 2.0));
+    assert_eq!(crossed(&b).len(), 1, "only the one from before");
+    let told = crossed(&a);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("For Codex: "), "{told:?}");
+    assert_eq!(a.offers(), [], "nobody has asked Anna for this value");
+    let (told, _) = a.take_crossings(9, |agent| agent.name == "Codex");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].outcome, moss_project_model::Outcome::Overwritten);
 }
 
 /// What somebody is told about edits of the others at the same moment.

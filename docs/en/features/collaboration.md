@@ -50,13 +50,16 @@ In Main, **People** names the instruments and effects that can sound different o
 | A deletes a track while B adds a region to it | The region hides with the track and returns with it |
 | Each duplicates the same region | Both copies remain, one for each person |
 | Rearrange sections and edit an existing chord in a section | Both edits apply. The edited chord moves with the section |
-| Change the key or time signature in the same bar | The later change wins. History marks it |
+| Change the key or time signature in the same bar | The later change wins. History marks both |
+| Set the same volume, gain, name or other value | The later change wins. History marks both |
+
+If you lose a place, volume, send level, pan, gain, mute, name, key, time signature or the tempo of the song, Moss tells you what is there now and what you had chosen. Other values, such as fades and notes, are only marked in History. It does not matter whose change reaches the server first. For the place and gain of regions and for the volume, pan and mute of tracks, the message has a button: **Use Mine** sets your value again for everybody. That is a new edit, which you can undo. The button stays in Messages until somebody changes the value again. A message that also counts something else, such as a send level, the mute of a region, a name or the tempo, has no button.
 
 Splitting one region at different positions leaves both cuts. Two cuts at the same position make one split. When both people move sections, the first operation to reach the server stands. Moss rolls back the later operation as a whole, including changes that depend on it.
 
 If someone else has already built on that work, both operations stand. Moss tells you where to check. Recordings always survive. See the [simultaneous edits table](../development/project-model.md#when-two-people-edit-at-once) for more cases.
 
-When Moss reports crossed edits together, it shows up to three details across the alternatives. Identical messages show how often they occurred. If there are more than three reports before grouping, a final message gives the total number of affected edits and points to Undo History.
+When Moss reports crossed edits together, it shows up to three details across the alternatives. Identical messages show how often they occurred, and **Use Mine** then sets all of these values. If there are more than three reports before grouping, a final message gives the total number of affected edits and points to Undo History.
 
 ### A step is not taken back yet
 

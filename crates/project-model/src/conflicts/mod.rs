@@ -24,9 +24,15 @@
 //!   recording brings its region back or gets one of its own, unless somebody who knew it has
 //!   hidden it. A step that a computer only repeats knows no more than the edit that it repeats,
 //!   see [`Change::repeats`].
+//! * If both have given the same thing another value, the table keeps the later one. The author
+//!   of the other one is told, see [`overwritten`].
 
+mod overwritten;
 mod reapply_edits;
 mod split_regions;
+mod use_mine;
+
+pub use use_mine::LostValue;
 
 use std::cell::{OnceCell, Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -50,7 +56,7 @@ use crate::{
 };
 
 /// Edits of mine that have crossed one of somebody else, and what has become of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct EditConflict {
     /// Mine, the oldest first. All of one person, or of one task of an agent.
     pub changes: Vec<ChangeId>,
@@ -60,6 +66,9 @@ pub struct EditConflict {
     pub outcome: Outcome,
     /// What happened and what to do now, in plain words.
     pub text: String,
+    /// The values that were replaced, for [`Editor::use_mine`]. Empty if it cannot bring back
+    /// everything that the text counts.
+    pub lost: Vec<LostValue>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -74,6 +83,8 @@ pub enum Outcome {
     Recovered,
     /// The song has changed around them, and they stand in another part of it.
     Moved,
+    /// The other edit has given the same things other values, and those count.
+    Overwritten,
     /// The other edit has put copies of their notes into another region, and they were made
     /// again there. Only agents are told, because they know the ids of the notes.
     MadeAgain,
@@ -83,6 +94,8 @@ pub enum Outcome {
 thread_local! {
     /// How often everything that was ever written has been looked through to take something back.
     pub(crate) static HISTORY_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How often a whole step has been read to see what it has done.
+    pub(crate) static SHAPES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How far the history has been looked through.
@@ -364,8 +377,10 @@ struct Past {
 }
 
 impl Past {
-    const FIELDS: [Field; 6] = [
+    const FIELDS: [Field; 8] = [
         Field::PLACEMENT,
+        Field::REVERSE,
+        Field::FLEX,
         Field::START,
         Field::LEFT,
         Field::RIGHT,
@@ -563,6 +578,7 @@ struct Met {
     outcome: Outcome,
     /// For the text. What it says depends on the outcome.
     what: String,
+    lost: Vec<LostValue>,
 }
 
 impl Entry {
@@ -787,7 +803,7 @@ impl Editor {
         self.renew_written_over(count)?;
         let mut copied = self.gone_with_undo(&mut met);
         copied.extend(self.copied_without(count, &met));
-        self.look_at_news(staying, count..end, copied, &mut met)?;
+        self.look_at_news(staying.clone(), count..end, copied, &mut met)?;
         self.tell_of_notes_gone_with_parts(end, &mut met);
         // Only now, or a part of a region in another section would belong to a cut that
         // knows the new order already, and its author would not be told.
@@ -797,6 +813,7 @@ impl Editor {
                 self.meet(&mut met, id, winner, Outcome::TakenBack, String::new());
             }
         }
+        self.tell_of_values(self.looked.told, count, &staying, &mut met);
         let end = self.first_open().unwrap_or(self.history.steps.len());
         self.told_until(self.alternatives.before(end));
         // The next start goes on from here. If it looked at the same steps again, it could decide
@@ -946,6 +963,8 @@ impl Editor {
 
     /// `before` is what the writes of the change replaced, see [`Step::before`].
     fn shape(&self, change: &Change, before: &[Option<Entry>]) -> Shape {
+        #[cfg(test)]
+        SHAPES.set(SHAPES.get() + 1);
         let born = change.writes.iter().filter(|w| w.field == Field::BIRTH);
         let born: HashSet<_> = born.map(|w| w.object).collect();
         let mut frames = Frames::Same;
@@ -3036,6 +3055,7 @@ impl Editor {
                 theirs,
                 outcome,
                 what,
+                lost: Vec::new(),
             }),
         }
     }
@@ -3098,6 +3118,9 @@ impl Editor {
             Outcome::Recovered => {
                 format!("Your recording is safe: {what} was brought back for it.")
             }
+            Outcome::Overwritten => {
+                format!("Yours was replaced: {what} Do it again if you want it back.")
+            }
             Outcome::Moved => format!(
                 "Yours was not changed, but the song around it was: {what} Move it if it belongs \
                  somewhere else."
@@ -3113,6 +3136,7 @@ impl Editor {
             theirs: met.theirs,
             outcome: met.outcome,
             text,
+            lost: met.lost,
         }
     }
 }

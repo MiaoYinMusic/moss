@@ -1629,6 +1629,21 @@ msgstr "这台 Mac 上没有安装“{name}”。"
                 ),
                 "给 Codex 的消息：Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑没有改变，但它周围的歌曲变了：片段“Kit”在第 5 小节，这里以前在“Verse”里，现在在编配之外。另外 1 处也是这样。如果它应该在别的位置，请移动它。",
             ),
+            (
+                &format!(
+                    "{crossed} Yours was replaced: the region “Kit” is on “Low” at 17.3 now, and \
+                     you had put it on “High” at 9. So it is for 2 other values. Do it again if \
+                     you want it back."
+                ),
+                "Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑被替换了：片段“Kit”现在在“Low”上的 17.3，你原来放在“High”上的 9。另外 2 个值也是这样。如果想恢复，请再做一次。",
+            ),
+            (
+                &format!(
+                    "{crossed} Yours was replaced: the track “Kit” is at −5.0 dB now, and yours \
+                     was +2.0 dB. Do it again if you want it back."
+                ),
+                "Ann 的“更改输出”与你的“移动片段”同时发生。你的编辑被替换了：轨道“Kit”现在是 −5.0 dB，你原来设的是 +2.0 dB。如果想恢复，请再做一次。",
+            ),
         ] {
             assert_eq!(table.say("", english), expected);
         }

@@ -107,11 +107,11 @@ impl Notices {
         self.until.and_then(|_| self.all.back())
     }
 
-    /// Another alternative is open. What a button does about frozen tracks would be done there.
+    /// Another alternative is open. What a button does to the song would be done there.
     pub fn song_changed(&mut self) {
         for notice in &mut self.all {
             notice.offer.take_if(|it| match it {
-                Offer::Unfreeze(_) | Offer::FreezeAgain => true,
+                Offer::Unfreeze(_) | Offer::FreezeAgain | Offer::UseMine(_) => true,
                 Offer::MonitorAnyway | Offer::RestoreAlternative(_) => false,
             });
         }
@@ -171,6 +171,18 @@ mod tests {
         assert_eq!(notices.unread(), 2);
         notices.read();
         assert_eq!(notices.unread(), 0);
+    }
+
+    #[test]
+    fn a_button_that_edits_the_song_goes_away_with_its_alternative() {
+        let mut notices = Notices::default();
+        for offer in [Offer::UseMine(Vec::new()), Offer::MonitorAnyway] {
+            let text = format!("{offer:?}");
+            notices.tell(moss_project_session::Notice::offering(text, offer));
+        }
+        notices.song_changed();
+        let offers: Vec<_> = notices.newest_first().map(|n| n.offer.clone()).collect();
+        assert_eq!(offers, [Some(Offer::MonitorAnyway), None]);
     }
 
     #[test]

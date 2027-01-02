@@ -8015,6 +8015,10 @@ msgid "So it is for one other thing."
 msgid_plural "So it is for {n} other things."
 msgstr[0] "另外 {n} 处也是这样。"
 
+msgid "So it is for one other value."
+msgid_plural "So it is for {n} other values."
+msgstr[0] "另外 {n} 个值也是这样。"
+
 msgid "Soft"
 msgstr "柔和"
 
@@ -9931,6 +9935,9 @@ msgstr "使用"
 msgid "Use 1/1, 1/2, 1/4, 1/8, 1/16 or 1/8T."
 msgstr "请使用 1/1、1/2、1/4、1/8、1/16 或 1/8T。"
 
+msgid "Use Mine"
+msgstr "使用我的"
+
 msgid "Use Track Color"
 msgstr "使用轨道颜色"
 
@@ -10519,6 +10526,9 @@ msgstr "你的编辑现在不在歌曲里：{why}。如果 {who} 撤销那项更
 
 msgid "Yours was not changed, but the song around it was: {why} Move it if it belongs somewhere else."
 msgstr "你的编辑没有改变，但它周围的歌曲变了：{why}如果它应该在别的位置，请移动它。"
+
+msgid "Yours was replaced: {why} Do it again if you want it back."
+msgstr "你的编辑被替换了：{why}如果想恢复，请再做一次。"
 
 msgctxt "preset"
 msgid "Zap Electro"
@@ -11516,6 +11526,9 @@ msgctxt "control"
 msgid "the pan"
 msgstr "声像"
 
+msgid "the pan of {thing} is {now} now, and yours was {yours}."
+msgstr "{thing} 的声像现在是 {now}，你原来设的是 {yours}。"
+
 msgctxt "thing"
 msgid "the pitch note"
 msgstr "Flex Pitch 音符"
@@ -11545,6 +11558,9 @@ msgstr "项目的时钟已达到上限。请恢复出现错误时间之前的备
 
 msgid "the project has been damaged since it was opened"
 msgstr "项目在打开之后已损坏"
+
+msgid "the project is called “{now}” now, and you had called it “{yours}”."
+msgstr "项目现在叫“{now}”，你原来起的名称是“{yours}”。"
 
 msgid "the project on the disk is damaged, or the disk cannot be read: {error}. What is open here is still complete. Use Save As to keep it, before you close the project"
 msgstr "磁盘上的项目已损坏，或者无法读取磁盘：{error}。这里打开的内容仍然完整。请在关闭项目之前，用“保存为…”保留它"
@@ -11639,6 +11655,9 @@ msgstr "速度"
 msgid "the tempo is not written like a fader. Write its changes with write_tempo"
 msgstr "速度不能像推子那样写入。请使用速度轨道"
 
+msgid "the tempo is {now} BPM now, and yours was {yours} BPM."
+msgstr "速度现在是 {now} BPM，你原来设的是 {yours} BPM。"
+
 msgctxt "thing"
 msgid "the time signature"
 msgstr "拍号"
@@ -11729,6 +11748,9 @@ msgstr "这条曲线在自动化点处直接切换，没有连线，所以不能
 
 msgid "this group was deleted. Choose another group"
 msgstr "这个组已删除。请选取其他组"
+
+msgid "this has changed again since, so look at what is there now"
+msgstr "这里后来又改变了，请看看现在的内容"
 
 msgid "this is beyond the longest time that a project can have"
 msgstr "这超出了项目的最大长度"
@@ -12331,6 +12353,9 @@ msgctxt "why"
 msgid "{thing} at bar {bar} has changed with the sections"
 msgstr "第 {bar} 小节的 {thing} 随段落改变了"
 
+msgid "{thing} at bar {bar} is {now} now, and yours was {yours}."
+msgstr "第 {bar} 小节的 {thing} 现在是 {now}，你原来设的是 {yours}。"
+
 msgid "{thing} belongs to {who}; {advice}"
 msgstr "{thing} 属于 {who}。{advice}"
 
@@ -12351,6 +12376,15 @@ msgstr "{thing} 在第 {bar} 小节，也就是{place}，但位置和之前不�
 msgid "{thing} is at bar {bar}, which was {then} and is {now} now."
 msgstr "{thing} 在第 {bar} 小节，这里以前{then:place}，现在{now:place}。"
 
+msgid "{thing} is at {now} now, and you had put it at {yours}."
+msgstr "{thing} 现在在 {now}，你原来放在 {yours}。"
+
+msgid "{thing} is at {now} now, and yours was {yours}."
+msgstr "{thing} 现在是 {now}，你原来设的是 {yours}。"
+
+msgid "{thing} is called that now, and you had called it “{yours}”."
+msgstr "{thing} 现在用这个名称，你原来起的是“{yours}”。"
+
 msgid "{thing} is damaged. Restore it from a good copy."
 msgstr "{thing} 已损坏。请从完好的副本恢复。"
 
@@ -12362,6 +12396,15 @@ msgstr "{thing} 正在载入（{percent}%）。请稍等一会儿再试。"
 
 msgid "{thing} is missing here, and nobody online can send it now. Ask somebody who has the file to come online together with this {computer}, or put the file back."
 msgstr "这里缺少 {thing}，现在在线的人也都无法发送它。请让有这个文件的人和这台 {computer} 同时在线，或将文件放回原处。"
+
+msgid "{thing} is muted now, and you had unmuted it."
+msgstr "{thing} 现在已静音，你原来取消了静音。"
+
+msgid "{thing} is not muted now, and you had muted it."
+msgstr "{thing} 现在没有静音，你原来将它静音了。"
+
+msgid "{thing} is on “{track}” at {now} now, and you had put it on “{other}” at {yours}."
+msgstr "{thing} 现在在“{track}”上的 {now}，你原来放在“{other}”上的 {yours}。"
 
 msgctxt "why"
 msgid "{thing} was deleted"
