@@ -111,3 +111,19 @@ fn each_effect_draws_what_it_does(cx: &mut TestAppContext) {
     let pressed = line(&[(6602, -40.), (6603, 8.)], 4, &[0.1, 1.]);
     assert!(pressed[1] > still[1] + 0.3, "{pressed:?}, {still:?}");
 }
+
+#[gpui::test]
+fn the_dot_of_the_bell_stands_on_the_line(cx: &mut TestAppContext) {
+    let (layer, cx) = setup(cx);
+    open(cx, "Effects");
+    let live = live(&layer, cx);
+    for hz in [60., 1000., 8000.] {
+        let bell = [(6500, 1.), (6504, hz), (6505, 12.)];
+        rings::set(&layer, rings::assigned(&bell, &[]), cx);
+        live.read_with(cx, |live, _| {
+            let [_, (x, y), _] = live.eq_dots();
+            let line = live.effect_line(3).unwrap()(x);
+            assert!((line - y).abs() < 0.005, "{hz} Hz: {line}, {y}");
+        });
+    }
+}

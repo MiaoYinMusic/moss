@@ -10,12 +10,13 @@ use std::time::Duration;
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{
-    Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote, NewTake, NewTakes,
-    OverlappingAudio, OverlappingMidi, Person, PersonId, SlotId, SourceId, Stroke,
-    TICKS_PER_QUARTER as BEAT, TakeId, Ticks, TrackId, TrackKind, UndoScope,
+    Automated, Choice, Clip, ClipId, ClipTarget, ControlKind, EditError, FileHash, NewNote,
+    NewTake, NewTakes, OverlappingAudio, OverlappingMidi, Person, PersonId, SlotId, SourceId,
+    Stroke, TICKS_PER_QUARTER as BEAT, TakeId, Ticks, TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, Session, SessionError,
+    AutomationMode, Effect, LiveEvent, MidiEvent, OfflineInput, Preferences, SAMPLE_RATE, Session,
+    SessionError,
 };
 use support::{Rig, TICK, hold, instrument, peak};
 
@@ -302,6 +303,27 @@ fn the_count_in_is_only_for_warming_up() {
     assert_played(&rig, track, &[(0, end, 60)]);
 }
 
+/// Nothing is written before the first bar, but the knob waits for it.
+#[test]
+fn a_preset_in_the_count_in_ends_what_a_hand_has_left() {
+    let (mut rig, track) = pianist();
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.record().unwrap();
+    rig.play_for(BEAT_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BEAT_TIME);
+    assert_eq!(rig.knob(slot, 0), Some(-50.));
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0);
+    assert_eq!(rig.knob(slot, 0), put);
+    rig.stop();
+    rig.tick();
+    let of = Automated::Knob(slot, 0);
+    assert!(rig.project().points(of).is_empty());
+}
+
 #[test]
 fn what_is_down_when_the_recording_begins_belongs_to_it() {
     let (mut rig, track) = pianist();
@@ -486,11 +508,11 @@ fn what_is_clicked_on_the_screen_is_not_transposed() {
         key: 60,
         velocity: 80,
     });
-    rig.play_pad(pads, 36, true).unwrap();
+    rig.play_pad(pads, 36, None).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36, 60]));
     rig.play_live(LiveEvent::NoteOff { key: 60 });
-    rig.play_pad(pads, 36, false).unwrap();
+    rig.release_pad(pads, 36);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
 }
@@ -506,13 +528,34 @@ fn a_pad_whose_instrument_is_deleted_lets_go_of_its_key() {
         .insert_instrument(drums, moss_project_session::Instrument::Drums)
         .unwrap();
     rig.select_track(Some(track));
-    rig.play_pad(pads, 36, true).unwrap();
+    rig.play_pad(pads, 36, None).unwrap();
     rig.tick();
     assert!(rig.held_keys().eq([36]));
     rig.edit(|e| e.remove_slot(pads)).unwrap();
-    rig.play_pad(pads, 36, false).unwrap();
+    rig.release_pad(pads, 36);
     rig.tick();
     assert!(rig.held_keys().next().is_none());
+}
+
+#[test]
+fn the_keyboard_comes_back_from_a_pad_whose_instrument_is_gone() {
+    let (mut rig, track) = pianist();
+    let drums = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Kit", None))
+        .unwrap();
+    let pads = rig
+        .insert_instrument(drums, moss_project_session::Instrument::Drums)
+        .unwrap();
+    rig.select_track(Some(track));
+    rig.play_pad(pads, 36, None).unwrap();
+    rig.edit(|e| e.remove_slot(pads)).unwrap();
+    rig.release_pad(pads, 36);
+    assert!(rig.held_keys().next().is_none());
+    rig.play_live(LiveEvent::NoteOn {
+        key: 60,
+        velocity: 80,
+    });
+    assert!(peak(&rig.play_for(BEAT_TIME)) > 0.);
 }
 
 #[test]
@@ -892,7 +935,7 @@ fn hand_to_partner(rig: &mut Rig, slot: SlotId) {
 
 #[test]
 fn recovered_knobs_and_notes_match_stop_across_cycle_passes() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for overlapping_midi in OverlappingMidi::ALL {
         let (mut rig, track) = pianist();
         let preferences = Preferences {
@@ -932,7 +975,7 @@ fn recovered_knobs_and_notes_match_stop_across_cycle_passes() {
 
 #[test]
 fn recovered_knobs_still_in_hand_need_no_notes_on_either_track() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for mode in OverlappingMidi::ALL {
         let (mut rig, keys) = pianist();
         let first = rig.plugin();
@@ -975,7 +1018,7 @@ fn recovered_knobs_still_in_hand_need_no_notes_on_either_track() {
 
 #[test]
 fn recovered_knobs_skip_only_the_removed_or_foreign_effect() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for removed in [true, false] {
         let (mut rig, keys) = pianist();
         let instrument = rig.plugin();
@@ -1010,7 +1053,7 @@ fn recovered_knobs_skip_only_the_removed_or_foreign_effect() {
 /// records.
 #[test]
 fn moving_an_effect_while_recording_costs_neither_track_its_notes() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for goes_back in [false, true] {
         let (mut rig, keys) = pianist();
         let (pad, _) = rig.add_instrument("Pad");
@@ -1052,7 +1095,7 @@ fn moving_an_effect_while_recording_costs_neither_track_its_notes() {
 
 #[test]
 fn a_stop_keeps_the_knob_of_an_effect_that_somebody_has_taken_over() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     let (mut rig, keys) = pianist();
     let slot = rig.insert_plugin(keys, support::effect(), None).unwrap();
     rig.set_automation_mode(&[keys], AutomationMode::Touch);
@@ -1070,7 +1113,7 @@ fn a_stop_keeps_the_knob_of_an_effect_that_somebody_has_taken_over() {
 /// There may be a region or the plug-in again later, so the only copy stays.
 #[test]
 fn knobs_that_fit_nowhere_are_kept_with_a_reason() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for (overlapping, case) in OverlappingMidi::ALL
         .into_iter()
         .flat_map(|it| [(it, "removed"), (it, "foreign"), (it, "no region")])
@@ -1119,7 +1162,6 @@ fn knobs_that_fit_nowhere_are_kept_with_a_reason() {
 /// What a partner has drawn since the hand took the knob stays, as after a stop.
 #[test]
 fn recovered_knobs_leave_what_a_partner_has_drawn_meanwhile() {
-    use moss_project_model::Automated;
     use moss_project_session::{AutomationMode, Instrument, ParameterEdit};
     let mut anna = Rig::new("Anna");
     let add = anna.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
@@ -1194,7 +1236,7 @@ fn recovered_knobs_leave_what_a_partner_has_drawn_meanwhile() {
 /// Such as one of a newer version.
 #[test]
 fn a_ride_that_makes_no_sense_costs_only_itself() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     let (mut rig, keys) = pianist();
     rig.set_automation_mode(&[keys], AutomationMode::Touch);
     rig.record().unwrap();
@@ -1228,7 +1270,7 @@ fn a_ride_that_makes_no_sense_costs_only_itself() {
 
 #[test]
 fn an_older_reader_skips_rides_and_a_torn_ride_leaves_the_previous_one() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     let (mut rig, keys) = pianist();
     rig.set_automation_mode(&[keys], AutomationMode::Touch);
     rig.record().unwrap();
@@ -2430,21 +2472,25 @@ fn a_take_that_is_undone_at_once_can_be_done_again() {
     singer.wait();
     assert_eq!(singer.clips().len(), 1);
 
-    // The second step back is the one before. It can be done again as well, so the
-    // take does not come into the project any more.
+    // The second step back is the one before. The take has to be in the project first, so that
+    // both can be done again.
     singer.rig.seek(0);
     record(&mut singer, 0.3);
-    let before = singer.rig.history().len();
-    for _ in 0..2 {
-        assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
-    }
-    assert!(singer.clips().is_empty());
-    singer.wait();
-    let discarded = singer.rig.song().join("unfinished/discarded");
-    (singer.rig).until("it is put away", |_| discarded.exists());
-    assert_eq!(singer.rig.history().len(), before + 1);
-    singer.rig.redo(UndoScope::Edits).unwrap();
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    let early = singer.rig.undo(UndoScope::Edits).unwrap_err().to_string();
+    assert!(early.contains("still being written"), "{early}");
     assert_eq!(singer.clips().len(), 1);
+    singer.wait();
+    (singer.rig).until("it is there, and undone", |s| {
+        s.editor().redo_label(UndoScope::Edits).is_some()
+    });
+    assert_eq!(singer.rig.undo(UndoScope::Edits).unwrap(), "Record");
+    assert!(singer.clips().is_empty());
+    for _ in 0..2 {
+        assert_eq!(singer.rig.redo(UndoScope::Edits).unwrap(), "Record");
+    }
+    let discarded = singer.rig.song().join("unfinished/discarded");
+    assert!(!discarded.exists(), "a take was put away");
 
     // Recording does not wait for what is undone.
     singer.rig.seek(0);
@@ -3413,7 +3459,7 @@ fn a_clicked_note_sounds_with_its_own_instrument_and_gets_into_no_recording() {
 
 #[test]
 fn a_region_with_only_the_movement_of_a_knob_has_the_recording_too() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for overlapping_midi in OverlappingMidi::ALL {
         for bars_with_notes in [&[][..], &[0], &[1]] {
             let (mut rig, keys) = pianist();
@@ -3473,7 +3519,7 @@ fn a_region_with_only_the_movement_of_a_knob_has_the_recording_too() {
 
 #[test]
 fn a_knob_held_over_several_regions_is_in_all_of_them() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     let (mut rig, keys) = pianist();
     let preferences = Preferences {
         count_in_bars: 0,
@@ -3501,7 +3547,7 @@ fn a_knob_held_over_several_regions_is_in_all_of_them() {
 /// Both parts of a region that was split share a source. Only the upper one gets the ride.
 #[test]
 fn a_knob_moved_where_parts_of_a_region_overlap_is_in_the_upper_one() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     let (mut rig, keys) = pianist();
     let preferences = Preferences {
         count_in_bars: 0,
@@ -3537,7 +3583,7 @@ fn a_knob_moved_where_parts_of_a_region_overlap_is_in_the_upper_one() {
 
 #[test]
 fn a_knob_still_in_hand_lands_with_both_parts_of_the_punch() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     let (mut singer, keys) = duet();
     singer
         .rig
@@ -4175,7 +4221,7 @@ fn a_whole_punch_between_two_session_ticks_still_counts() {
 
 #[test]
 fn cycles_before_the_punch_count_neither_during_the_wait_nor_between_passes() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for (again, resume) in [(false, false), (false, true), (true, true)] {
         let (mut rig, track) = pianist();
         rig.set_overlapping_midi(OverlappingMidi::TakeFolder);
@@ -4277,7 +4323,7 @@ fn a_crash_offers_no_recording_in_which_nothing_was_played() {
 
 #[test]
 fn a_crash_in_the_wait_offers_nothing_and_two_punches_recover_as_played() {
-    use moss_project_session::{AutomationMode, ParameterEdit};
+    use moss_project_session::ParameterEdit;
     for (wait, mode) in [
         (true, OverlappingMidi::Merge),
         (true, OverlappingMidi::TakeFolder),

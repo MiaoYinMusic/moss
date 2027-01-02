@@ -3,8 +3,10 @@
 mod support;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request};
-use moss_project_session::Format;
+use moss_project_model::ClipId;
+use moss_project_session::{Format, LiveEvent};
 use serde_json::{Value, json};
+use std::time::Duration;
 use support::Rig;
 
 fn perform(d: &mut ActionRunner, s: &mut Rig, actions: Value) -> Result<Value, Problem> {
@@ -121,6 +123,46 @@ fn an_export_has_the_numbers_of_measure() {
     let silent = job(&mut d, &mut s, json!({"do":"export","from":"6","to":"7"}));
     let nothing = json!([{"loudness_lufs":null,"true_peak_dbtp":null}]);
     assert_eq!(silent["levels"], nothing);
+}
+/// Somebody clicks Reset in the window of the Limiter, plays the whole song and stops once.
+#[test]
+fn a_limiter_counts_a_song_with_a_stop_as_measure_does() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    // 12 bars of 2 seconds: soft, loud, and in between.
+    let notes: Vec<Value> = (0..48)
+        .flat_map(|beat| {
+            let at = format!("{}.{}", 1 + beat / 4, 1 + beat % 4);
+            let velocity = [30, 120, 70][beat / 16];
+            let key = move |key| json!([at, "1/8", key, velocity]);
+            ["C2", "G3", "E4"].map(key)
+        })
+        .collect();
+    perform(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"add_track","kind":"instrument","instrument":"Synth","name":"Pad"},
+            {"do":"add_region","track":"Pad","at":"1","length":"12 bars","notes":notes},
+            {"do":"add_effect","track":"Stereo Out","effect":"Limiter","knobs":{"Input Gain":12}}
+        ]),
+    )
+    .unwrap();
+    s.tick();
+    let slots = s.project().slots_in_use();
+    let limiter = { slots }.find(|slot| s.effect_loudness(slot.id).is_some());
+    let slot = limiter.expect("the Limiter").id;
+    s.play_from(0);
+    s.restart_effect_loudness(slot);
+    s.play_for(Duration::from_millis(13_300));
+    s.stop();
+    s.play_for(Duration::from_secs(5));
+    s.play();
+    s.play_for(Duration::from_millis(10_700));
+    let counted = s.effect_loudness(slot).unwrap().integrated;
+    s.stop();
+    let measured = job(&mut d, &mut s, json!({"do":"measure","from":"1","to":"13"}));
+    let measured = measured["loudness_lufs"].as_f64().unwrap();
+    assert!((counted - measured).abs() < 0.2, "{counted} and {measured}");
 }
 #[test]
 fn midi_region_explains_the_track_range() {
@@ -298,20 +340,44 @@ fn collected_results_are_repeatable_and_unknown_jobs_list_pending_numbers() {
     assert!(d.job(&mut s, n).is_err());
 }
 #[test]
+fn missing_import_files_fail_in_the_job() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let before = s.editor().document().clone();
+    for (action, name) in [
+        ("import_audio", "Missing.wav"),
+        ("import_midi", "Missing.mid"),
+    ] {
+        let path = s.folder().join(name);
+        let n = start(&mut d, &mut s, json!({"do":action,"path":path,"at":"1"}));
+        let r = finish(&mut d, &mut s, n);
+        let error = r["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("File not found at {}.", path.display())),
+            "{r}"
+        );
+        assert!(r["result"].is_null(), "{r}");
+        assert_eq!(&before, s.editor().document());
+    }
+}
+#[test]
 fn many_paths_are_one_edit_or_none() {
     let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
     let a = clicks(&s, "Z.wav");
     let b = clicks(&s, "A.wav");
     let missing = s.folder().join("missing.wav");
     let before = s.editor().document().clone();
-    let why = perform(
+    let n = start(
         &mut d,
         &mut s,
         json!({"do":"import_audio","paths":[a,missing],"at":"2"}),
-    )
-    .unwrap_err();
-    assert!(why.text.contains("file not found") && why.text.contains("missing.wav"));
+    );
+    let r = finish(&mut d, &mut s, n);
+    let error = format!("Check file 2. File not found at {}.", missing.display());
+    assert!(r["error"].as_str().unwrap().starts_with(&error), "{r}");
+    assert!(r["result"].is_null(), "{r}");
     assert_eq!(&before, s.editor().document());
+    let store = moss_media_files::Store::open(s.song().join("files")).unwrap();
+    assert!(store.list().unwrap().is_empty());
     let r = job(
         &mut d,
         &mut s,
@@ -492,23 +558,154 @@ fn unwritable_inputs_leave_both_arms_untouched() {
     assert_eq!(s.track_input(ids[0].id).first, 0);
     assert!(s.track_state(ids[1].id).armed);
 }
+
+fn backing_alias() -> (ActionRunner, Rig, ClipId) {
+    let (mut d, mut s) = chord();
+    perform(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"copy_regions","regions":"r1","alias":true,"to":"4","as":"alias"},
+            {"do":"set_region","regions":"alias","name":"Backing"}
+        ]),
+    )
+    .unwrap();
+    let alias = s
+        .project()
+        .clips()
+        .find(|c| c.name == "Backing")
+        .unwrap()
+        .id;
+    (d, s, alias)
+}
+
 #[test]
 fn a_recording_protects_the_existing_notes() {
-    let (mut d, mut s) = chord();
+    let (mut d, mut s, alias) = backing_alias();
     let (other, _) = s.add_instrument("Keys");
     s.arm_track(other, true);
+    let backing = s.project().clip(alias).unwrap().clone();
+    assert!(
+        s.project()
+            .clips()
+            .any(|c| c.id != alias && c.source == backing.source)
+    );
+    let notes = s.project().notes(backing.source);
+    s.play_from(backing.start);
     s.record().unwrap();
+    let beat = std::time::Duration::from_millis(500);
+    s.play_for(beat);
+    s.play_live(LiveEvent::NoteOn {
+        key: 64,
+        velocity: 80,
+    });
     let before = s.editor().document().clone();
+    let history = s.editor().history_len();
+    let stretch = json!({"do":"stretch_midi","regions":"r2","ratio":0.5});
     for a in [
         json!({"do":"delete_notes","regions":"r1"}),
         json!({"do":"change_notes","regions":"r1","velocity":25}),
+        json!([
+            {"do":"delete_notes","regions":"r1"},
+            {"do":"delete_regions","regions":["r1","r2"]}
+        ]),
+        stretch.clone(),
     ] {
         let err = perform(&mut d, &mut s, a).unwrap_err();
-        assert!(err.text.contains("Stop recording"));
+        assert!(err.text.contains("Stop recording"), "{err}");
         assert_eq!(&before, s.editor().document());
+        assert_eq!(s.editor().history_len(), history);
+        let clip = s.project().clip(alias).unwrap();
+        assert_eq!(clip.source, backing.source);
+        assert_eq!(s.project().notes(clip.source), notes);
     }
+    s.play_for(beat);
+    s.play_live(LiveEvent::NoteOff { key: 64 });
+    s.stop();
+    let take = s.project().performance(other).notes;
+    assert_eq!(take.len(), 1);
+    assert_eq!(take[0].key, 64);
+
+    let done = perform(&mut d, &mut s, stretch).unwrap();
+    assert!(done["step"].is_number(), "{done}");
+    let clip = s.project().clip(alias).unwrap();
+    assert_ne!(clip.source, backing.source);
+    assert_eq!(clip.length, backing.length / 2);
+    assert_eq!(
+        s.project().notes(clip.source)[0].length,
+        notes[0].length / 2
+    );
+    assert_eq!(s.project().notes(backing.source), notes);
+}
+
+#[test]
+fn a_recording_allows_an_alias_to_get_identical_notes() {
+    let (mut d, mut s, alias) = backing_alias();
+    let (other, _) = s.add_instrument("Keys");
+    s.arm_track(other, true);
+    let source = s.project().clip(alias).unwrap().source;
+    s.record().unwrap();
+    let copy = json!({"do":"make_independent","regions":"r2"});
+    let done = perform(&mut d, &mut s, copy).unwrap();
+    let step = done["step"].as_u64().unwrap();
+    assert_ne!(s.project().clip(alias).unwrap().source, source);
+    d.undo(&mut s, step).unwrap();
+    assert_eq!(s.project().clip(alias).unwrap().source, source);
     s.cancel_recording();
 }
+
+#[test]
+fn a_recording_protects_the_original_notes_when_their_regions_get_copies() {
+    let (mut d, mut s, alias) = backing_alias();
+    let (other, _) = s.add_instrument("Keys");
+    s.arm_track(other, true);
+    let source = s.project().clip(alias).unwrap().source;
+    let actions = json!([
+        {"do":"copy_regions","regions":"r1","alias":true,"to":"7","as":"linked"},
+        {"do":"make_independent","regions":["r1","r2"]},
+        {"do":"delete_notes","regions":"linked"}
+    ]);
+    s.record().unwrap();
+    let before = s.editor().document().clone();
+    let history = s.editor().history_len();
+    let err = perform(&mut d, &mut s, actions.clone()).unwrap_err();
+    assert!(err.text.contains("Stop recording"), "{err}");
+    assert_eq!(s.editor().document(), &before);
+    assert_eq!(s.editor().history_len(), history);
+    s.cancel_recording();
+
+    let done = perform(&mut d, &mut s, actions).unwrap();
+    assert!(done["step"].is_number(), "{done}");
+    assert_ne!(s.project().clip(alias).unwrap().source, source);
+    assert!(s.project().notes(source).is_empty());
+    assert!(s.project().clips().any(|c| c.source == source));
+}
+
+#[test]
+fn a_recording_protects_an_alias_from_undo_and_redo_of_a_stretch() {
+    let (mut d, mut s, alias) = backing_alias();
+    let (other, _) = s.add_instrument("Keys");
+    s.arm_track(other, true);
+    let original = s.project().clip(alias).unwrap().source;
+    let stretch = json!({"do":"stretch_midi","regions":"r2","ratio":0.5});
+    let done = perform(&mut d, &mut s, stretch).unwrap();
+    let mut step = done["step"].as_u64().unwrap();
+    let stretched = s.project().clip(alias).unwrap().source;
+    assert_ne!(stretched, original);
+    for (before, after) in [(stretched, original), (original, stretched)] {
+        s.record().unwrap();
+        let history = s.editor().history_len();
+        let err = d.undo(&mut s, step).unwrap_err();
+        assert!(err.text.contains("Stop recording"), "{err}");
+        assert_eq!(s.editor().history_len(), history);
+        assert_eq!(s.project().clip(alias).unwrap().source, before);
+        s.cancel_recording();
+
+        step = d.undo(&mut s, step).unwrap()["step"].as_u64().unwrap();
+        assert_eq!(s.project().clip(alias).unwrap().source, after);
+    }
+}
+
 #[test]
 fn permission_names_only_the_winners_of_each_input() {
     let (mut d, mut s) = inputs();
@@ -629,6 +826,20 @@ fn a_refused_microphone_leaves_new_tracks_that_can_be_taken_back() {
 }
 
 #[test]
+fn an_unknown_monitor_track_rolls_back_the_edits_before_it() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let mut actions = new_microphones();
+    actions[3]["tracks"] = json!(["Missing"]);
+    let before = s.editor().document().clone();
+    let error = perform(&mut d, &mut s, actions).unwrap_err();
+    assert!(
+        error.text.contains("action 4") && error.text.contains("Missing"),
+        "{error}"
+    );
+    assert_eq!(s.editor().document(), &before);
+}
+
+#[test]
 fn only_what_prepares_a_recording_can_follow_edits() {
     let (mut d, mut s) = inputs();
     let before = s.editor().document().clone();
@@ -697,6 +908,53 @@ fn hit_analysis_waits_inside_the_job() {
     };
     let r = finish(&mut d, &mut s, answer["job"].as_u64().unwrap());
     assert_eq!(r["result"]["rows"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_hit_is_measured_on_the_side_of_a_cut_where_it_is_loudest() {
+    for (at_the_start, reversed) in [(false, false), (true, false), (true, true)] {
+        let mut s = Rig::new("Anna");
+        let (whole, found) = s.import_growing_hits(&[27_024, 51_024]);
+        let hit = found.transients[1];
+        // Up to 0.2.14, Moss has sliced at the loudest moment.
+        let cut = if at_the_start { hit.frame } else { hit.loudest };
+        let cuts = [cut as i64, 60_000];
+        let pieces = s.edit(|e| e.slice_clip(whole, &cuts)).unwrap();
+        if reversed {
+            s.edit(|e| e.set_region_reverse(&pieces[1..2], true))
+                .unwrap();
+        }
+        let mut d = ActionRunner::new("Band");
+        d.look(&s, &Pointing::default());
+        for region in ["r1", "r2"] {
+            let question = json!({"do":"measure","region":region,"each":"hit"});
+            let answer = job(&mut d, &mut s, question);
+            let rows = answer["rows"].as_array().map(Vec::len);
+            assert_eq!(
+                rows,
+                Some(1),
+                "{region}, {at_the_start}, {reversed}: {answer}"
+            );
+        }
+    }
+}
+
+/// Played backwards, the attack is the end of the sound.
+#[test]
+fn a_reversed_hit_is_measured_while_it_is_heard() {
+    let mut s = Rig::new("Anna");
+    let (clip, _) = s.import_growing_hits(&[27_024]);
+    let mut d = ActionRunner::new("Band");
+    d.look(&s, &Pointing::default());
+    let mut peak = |s: &mut Rig| {
+        let question = json!({"do":"measure","region":"r1","each":"hit"});
+        let answer = job(&mut d, s, question);
+        answer["rows"][0][3].as_f64()
+    };
+    let forwards = peak(&mut s).unwrap();
+    s.edit(|e| e.set_region_reverse(&[clip], true)).unwrap();
+    let backwards = peak(&mut s).expect("not silence");
+    assert!((forwards - backwards).abs() < 3., "{forwards} {backwards}");
 }
 
 #[test]
@@ -958,4 +1216,105 @@ fn unattended_import_finishes_once_and_is_replayable_after_reconnect() {
     next.undo(&mut s, replay["result"]["step"].as_u64().unwrap())
         .unwrap();
     assert_eq!(s.project().clips().len(), 0);
+}
+
+fn cancel_measurements(d: &mut ActionRunner, s: &mut Rig, count: usize) {
+    for _ in 0..count {
+        let n = start(d, s, json!({"do":"measure","region":"r1"}));
+        assert!(d.cancel(s, n));
+        assert!(finish(d, s, n)["error"].is_string());
+    }
+}
+
+#[test]
+fn an_import_id_returns_its_step_after_the_job_result_expires() {
+    let (mut d, mut s) = (ActionRunner::new("Band"), Rig::new("Anna"));
+    let path = clicks(&s, "Bridge.wav");
+    let request = Request::parse(json!({
+        "id":"import", "label":"Import",
+        "actions":[{"do":"import_audio","path":path,"at":"1"}]
+    }))
+    .unwrap();
+    let p = Pointing::default();
+    let Outcome::Done(start) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a job")
+    };
+    let n = start["job"].as_u64().unwrap();
+    let imported = finish(&mut d, &mut s, n);
+    assert!(imported["error"].is_null(), "{imported}");
+    let step = imported["result"]["step"].as_u64().unwrap();
+    assert_eq!(s.project().clips().len(), 1);
+
+    let shared = d.shared();
+    let mut meter = ActionRunner::with_shared("Meter", shared.clone());
+    cancel_measurements(&mut meter, &mut s, 99);
+    let Outcome::Done(retained) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected the retained result")
+    };
+    assert_eq!(retained["job"], n);
+    assert_eq!(retained["finished"], true);
+    assert_eq!(retained["result"], imported["result"]);
+
+    cancel_measurements(&mut meter, &mut s, 1);
+    assert!(d.job(&mut s, n).is_err());
+    drop(d);
+    let mut next = ActionRunner::with_shared("Band", shared);
+    let Outcome::Done(replay) = next.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a reply for the same id")
+    };
+    assert!(replay["repeated"].is_string(), "{replay}");
+    assert!(replay.get("job").is_none(), "{replay}");
+    assert!(replay["done"][0].get("queued").is_none(), "{replay}");
+    assert_eq!(replay["step"], step);
+    assert_eq!(s.project().clips().len(), 1);
+    let undone = next.undo(&mut s, step).unwrap();
+    let undo = undone["step"].as_u64().unwrap();
+    let why = next.perform(&mut s, &p, &request).unwrap_err();
+    assert!(why.text.contains("undone"), "{why}");
+    assert_eq!(s.project().clips().len(), 0);
+
+    next.undo(&mut s, undo).unwrap();
+    let Outcome::Done(redone) = next.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a reply for the redone step")
+    };
+    assert_eq!(redone["repeated"], replay["repeated"]);
+    assert_eq!(redone["step"], step);
+    assert!(redone.get("job").is_none(), "{redone}");
+    assert_eq!(s.project().clips().len(), 1);
+}
+
+#[test]
+fn a_cancelled_import_id_points_to_history_after_the_job_result_expires() {
+    let (mut d, mut s) = audio();
+    let path = clicks(&s, "Bridge.wav");
+    let request = Request::parse(json!({
+        "id":"import", "label":"Import",
+        "actions":[{"do":"import_audio","path":path,"at":"1"}]
+    }))
+    .unwrap();
+    let p = Pointing::default();
+    let Outcome::Done(start) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a job")
+    };
+    let n = start["job"].as_u64().unwrap();
+    assert!(d.cancel(&mut s, n));
+    assert_eq!(finish(&mut d, &mut s, n)["error"], "Cancelled");
+
+    let Outcome::Done(retained) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected the retained result")
+    };
+    assert_eq!(retained["job"], n);
+    assert_eq!(retained["finished"], true);
+    assert_eq!(retained["error"], "Cancelled");
+
+    cancel_measurements(&mut d, &mut s, 100);
+    assert!(d.job(&mut s, n).is_err());
+    let Outcome::Done(replay) = d.perform(&mut s, &p, &request).unwrap() else {
+        panic!("expected a reply for the same id")
+    };
+    assert!(replay.get("job").is_none(), "{replay}");
+    assert!(replay.get("step").is_none(), "{replay}");
+    let repeated = replay["repeated"].as_str().unwrap();
+    assert!(repeated.contains("no longer kept") && repeated.contains("history"));
+    assert_eq!(s.project().clips().len(), 1);
 }

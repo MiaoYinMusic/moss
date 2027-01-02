@@ -13,12 +13,13 @@ use gpui::{
 };
 
 use moss_project_model::{InputChannels, MIN_VOLUME_DB, Tap, fader_decibels, fader_position};
-use moss_project_session::AutomationMode;
+use moss_project_session::{AutomationMode, Silence};
 
 use crate::commands::{ArmTrack, Command, MonitorTrack, held};
 pub use crate::mixer::plugin_menu::PluginChoice;
 use crate::mixer::plugin_menu::{Dismiss, PluginCatalog, PluginMenu, Target};
 use crate::settings::input_name;
+use crate::timeline::track_header::ink;
 use crate::widgets::icons::{Icon, icon};
 use crate::{widgets, widgets::theme};
 
@@ -28,9 +29,9 @@ const ROW: f32 = 21.;
 const PAN_HEIGHT: f32 = 44.;
 const ROUTING: f32 = ROW * 3.;
 const MIN_FADER: f32 = 120.;
-const MIN_RACK: f32 = 49.;
 const FOOT: f32 = 84.;
 const CAP: f32 = 11.;
+const MIN_BELOW_RACK: f32 = ROUTING + PAN_HEIGHT + MIN_FADER + FOOT;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StripData {
@@ -48,9 +49,9 @@ pub struct StripData {
     /// Where the fader is now, which a curve or a hand may have moved.
     pub volume_db: f32,
     pub pan: f32,
-    pub muted: bool,
+    /// Also changes with a curve or a hand, perhaps on a stack around it.
+    pub silence: Option<Silence>,
     pub soloed: bool,
-    pub silenced_by_solo: bool,
     pub armed: Option<bool>,
     pub monitoring: bool,
     /// What an audio track records from.
@@ -88,7 +89,7 @@ pub struct SendData {
 pub struct Positions {
     pub volume_db: f32,
     pub pan: f32,
-    pub muted: bool,
+    pub silence: Option<Silence>,
     /// The levels of the sends, in their order.
     pub sends: Vec<f32>,
 }
@@ -266,7 +267,7 @@ impl StripData {
         Positions {
             volume_db: self.volume_db,
             pan: self.pan,
-            muted: self.muted,
+            silence: self.silence,
             sends: self.sends.iter().map(|send| send.level_db).collect(),
         }
     }
@@ -277,8 +278,8 @@ impl StripData {
     }
 
     fn follow(&mut self, new: &Positions, held: Option<Field>) -> bool {
-        let mut changed = self.muted != new.muted;
-        self.muted = new.muted;
+        let mut changed = self.silence != new.silence;
+        self.silence = new.silence;
         let mut apply = |field, value: &mut f32, next| {
             if Some(field) != held && *value != next {
                 *value = next;
@@ -343,24 +344,32 @@ impl RackRows {
         7. + ROW * (1 + self.midi + self.effects + self.sends) as f32 + 16.
     }
 
-    /// Leave room for the instrument and one audio insert even when all
-    /// eight MIDI inserts are in use. Longer audio racks scroll as usual.
-    pub(crate) fn preferred_height(self) -> f32 {
-        let rows = Self {
-            midi: self.midi,
+    fn first_slots(midi: usize) -> Self {
+        Self {
+            midi,
             effects: 1,
             sends: 0,
-        };
-        min_height() - MIN_RACK + rows.height() + 1.
+        }
+    }
+
+    pub(crate) fn minimum_height(self) -> f32 {
+        MIN_BELOW_RACK + self.minimum_rack_height()
+    }
+
+    fn minimum_rack_height(self) -> f32 {
+        Self::first_slots(self.midi.min(1)).height()
+    }
+
+    /// Leave room for all MIDI inserts when opening the mixer, if the window fits them.
+    pub(crate) fn preferred_height(self) -> f32 {
+        MIN_BELOW_RACK + Self::first_slots(self.midi).height() + 1.
     }
 
     fn space(self) -> Div {
-        div().h(px(self.height())).min_h(px(MIN_RACK))
+        div()
+            .h(px(self.height()))
+            .min_h(px(self.minimum_rack_height()))
     }
-}
-
-pub(crate) fn min_height() -> f32 {
-    MIN_RACK + ROUTING + PAN_HEIGHT + MIN_FADER + FOOT
 }
 
 /// Keep the expensive controls and the small meter in separate cache entries.
@@ -485,6 +494,15 @@ impl ChannelStrip {
         })
     }
 
+    pub(super) fn shows_menu(&self, cx: &App) -> bool {
+        let controls = self.controls.read(cx);
+        controls.menu.is_some()
+            || controls
+                .group_menu
+                .as_ref()
+                .is_some_and(|(_, panel)| !panel.read(cx).settings_open())
+    }
+
     pub(crate) fn close_popups(&self, cx: &mut App) {
         self.controls.update(cx, |controls, cx| {
             controls.menu = None;
@@ -509,7 +527,7 @@ impl Render for ChannelStrip {
             .flex_none()
             .w(px(WIDTH))
             .h_full()
-            .min_h(px(min_height()))
+            .min_h(px(self.rows.minimum_height()))
             .child(self.controls.clone().cached(full.clone()))
             // The meter and the fader must gain height together when the rack fits.
             .child(
@@ -593,6 +611,10 @@ struct Controls {
 }
 
 impl Controls {
+    fn ink(&self) -> Hsla {
+        ink(self.data.silence)
+    }
+
     fn field(&self, field: Field) -> Option<Entity<crate::widgets::text_field::TextField>> {
         self.edit
             .as_ref()
@@ -761,7 +783,8 @@ impl Controls {
 
     fn wheel(&mut self, field: Field, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(12.));
-        if delta.y == px(0.) || delta.x.abs() > delta.y.abs() {
+        let dy = widgets::vertical_wheel(delta, event.modifiers);
+        if dy == px(0.) || delta.x.abs() > dy.abs() {
             return;
         }
         cx.stop_propagation();
@@ -771,13 +794,18 @@ impl Controls {
         let Some(value) = self.data.value_mut(field).copied() else {
             return;
         };
-        let step = delta.y / px(if event.modifiers.shift { 6000. } else { 600. });
+        let step = dy / px(if event.modifiers.shift { 6000. } else { 600. });
         let db = decibels(fraction(value) + step);
         self.change(field, db, true, cx);
     }
 
     fn pan(&self, cx: &Context<Self>) -> Div {
         let pan = self.data.pan;
+        let ink = self.ink();
+        let arc = match self.data.silence {
+            Some(_) => theme::text_dim(),
+            None => theme::accent(),
+        };
         let value = pan_number(pan);
         let number = if value == 0 {
             "0".into()
@@ -805,7 +833,7 @@ impl Controls {
                     let a = i as f32 / 16.;
                     let angle = a * 2.35;
                     let lit = a >= pan.min(0.) && a <= pan.max(0.);
-                    let color = if lit { theme::accent() } else { theme::lcd() };
+                    let color = if lit { arc } else { theme::lcd() };
                     let at = middle + point(px(17. * angle.sin()), px(-17. * angle.cos()));
                     let dot = fill(Bounds::centered_at(at, size(px(2.), px(2.))), color);
                     window.paint_quad(dot.corner_radii(px(1.)));
@@ -814,10 +842,7 @@ impl Controls {
                 for i in 5..=11 {
                     let at =
                         middle + point(px(i as f32 * angle.sin()), px(-i as f32 * angle.cos()));
-                    window.paint_quad(fill(
-                        Bounds::centered_at(at, size(px(2.), px(2.))),
-                        theme::text(),
-                    ));
+                    window.paint_quad(fill(Bounds::centered_at(at, size(px(2.), px(2.))), ink));
                 }
             },
         )
@@ -834,7 +859,7 @@ impl Controls {
                     cx.listener(|this, e, w, cx| this.press(Field::Pan, e, 80., w, cx)),
                 )
                 .child(knob)
-                .child(div().w(px(28.)).text_center().child(number)),
+                .child(div().w(px(28.)).text_center().text_color(ink).child(number)),
         );
         row
     }
@@ -842,6 +867,10 @@ impl Controls {
     fn fader(&self, cx: &Context<Self>) -> Stateful<Div> {
         let view = cx.weak_entity();
         let value = fraction(self.data.volume_db);
+        let handle = match self.data.silence {
+            Some(_) => theme::handle_silent(),
+            None => theme::handle(),
+        };
         let drawing = canvas(
             |bounds, w, _| w.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
             move |bounds, hitbox, window, _| {
@@ -862,7 +891,7 @@ impl Controls {
                     }
                 }
                 window.paint_quad(fill(rect(value, 24., 24.), theme::lcd()).corner_radii(px(6.)));
-                window.paint_quad(fill(rect(value, 22., 22.), rgb(0xc9cdcf)).corner_radii(px(5.)));
+                window.paint_quad(fill(rect(value, 22., 22.), handle).corner_radii(px(5.)));
                 window.paint_quad(fill(rect(value, 14., 2.), theme::window()));
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, w, cx| {
                     if phase.bubble() && e.button == MouseButton::Left && hitbox.is_hovered(w) {
@@ -927,8 +956,9 @@ impl Controls {
                 .px_0()
                 .rounded_full()
                 .when(d.selected && !on, |d| d.bg(theme::panel()))
+                .when(!on, |d| d.text_color(self.ink()))
         };
-        let muted = d.muted;
+        let muted = d.silence == Some(Silence::Muted);
         let is_output = d.kind == StripKind::Output;
         let mut switches = div()
             .flex()
@@ -939,7 +969,7 @@ impl Controls {
             .child(
                 button("M", muted, theme::mute())
                     .when(!is_output, |d| d.rounded_r_none())
-                    .when(d.silenced_by_solo && !muted, |d| {
+                    .when(d.silence.is_some() && !muted, |d| {
                         d.text_color(theme::mute())
                             .border_1()
                             .border_color(theme::mute())
@@ -1027,6 +1057,7 @@ impl Controls {
             .justify_center()
             .rounded(px(5.))
             .bg(theme::lcd())
+            .text_color(self.ink())
             .cursor_row_resize()
             .on_mouse_down(
                 MouseButton::Left,
@@ -1035,18 +1066,23 @@ impl Controls {
             .on_scroll(cx.listener(|this, e, _, cx| this.wheel(Field::Volume, e, cx)))
             .child(db_text(d.volume_db));
         let name = d.name.clone();
+        let is_selected = self.group.selected == Some(true);
+        // The gray of a silent track is hard to read on the green of a selected one.
+        let ink = match is_selected {
+            true => theme::text(),
+            false => self.ink(),
+        };
         let label = div()
             .id("strip-name")
             .debug_selector(|| "strip-name".into())
-            .when(self.group.selected == Some(true), |label| {
-                label.bg(theme::accent_soft())
-            })
+            .when(is_selected, |label| label.bg(theme::accent_soft()))
             .w_full()
             .px_1()
             .h(px(25.))
             .line_height(px(25.))
+            .text_color(ink)
             .cursor_pointer()
-            .tooltip(move |_, cx| cx.new(|_| widgets::Tip(name.clone())).into())
+            .tooltip(widgets::tip(name))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1089,7 +1125,7 @@ impl Controls {
                                 Icon::TriangleDown
                             },
                             16.,
-                            theme::text(),
+                            ink,
                         ))
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1132,7 +1168,10 @@ impl Controls {
                 Some(field) => field.into_any_element(),
                 None => label.into_any_element(),
             })
-            .child(div().mt_auto().h(px(4.)).bg(d.color))
+            .child(div().mt_auto().h(px(4.)).bg(match d.silence {
+                Some(_) => theme::text_dim(),
+                None => d.color,
+            }))
     }
 
     fn add_to_selected(&self, event: &StripEvent, cx: &mut Context<Self>) -> bool {
@@ -1362,7 +1401,7 @@ impl Controls {
                 d.border_1().border_color(theme::text())
             })
             .when(slot.is_off(), |d| d.text_color(theme::text_dim()))
-            .tooltip(move |_, cx| cx.new(|_| widgets::Tip(tip.clone())).into())
+            .tooltip(widgets::tip(tip))
             .child(
                 div()
                     .absolute()
@@ -1588,11 +1627,24 @@ impl Controls {
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
-            .on_scroll(move |event, window, _| {
+            .on_scroll(move |event, window, cx| {
+                let delta = event.delta.pixel_delta(window.line_height());
+                let end = scroll.max_offset().y;
+                if end <= px(0.) || delta.y == px(0.) {
+                    return;
+                }
                 // A wheel event invalidates just one strip. The other cached
                 // racks share its offset and need to be painted too.
-                if scroll.max_offset().y > px(0.) && event.delta.pixel_delta(px(12.)).y != px(0.) {
-                    window.refresh();
+                window.refresh();
+                // A short mixer scrolls as well. It waits until the rack is at its end.
+                let before = scroll.offset().y - delta.y;
+                let has_moved = if delta.y < px(0.) {
+                    before > -end
+                } else {
+                    before < px(0.)
+                };
+                if has_moved && delta.y.abs() >= delta.x.abs() {
+                    cx.stop_propagation();
                 }
             })
             .child(rack)
@@ -1843,7 +1895,7 @@ fn menu_slot(
             }
         }))
         .on_click(cx.listener(move |_, event: &ClickEvent, _, cx| {
-            if !event.modifiers().control {
+            if widgets::is_primary_click(event.modifiers()) {
                 cx.emit(action(corner.get(), event.modifiers().alt));
             }
         }));
@@ -2215,7 +2267,7 @@ mod tests {
     use gpui::{Modifiers, ScrollDelta, TestAppContext, VisualTestContext};
 
     #[test]
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     fn track_switch_tips_name_the_mac_keys() {
         assert_eq!(
             record_tip(),
@@ -2225,13 +2277,13 @@ mod tests {
     }
 
     #[test]
-    #[cfg(target_os = "linux")]
-    fn track_switch_tips_name_the_linux_keys() {
+    #[cfg(not(target_os = "macos"))]
+    fn track_switch_tips_name_the_pc_keys() {
         assert_eq!(
             record_tip(),
-            "Record Enable (Ctrl+Alt+R) · Alt-click to disarm other tracks"
+            "Record Enable (Ctrl+Shift+R) · Alt-click to disarm other tracks"
         );
-        assert_eq!(monitor_tip(), "Input Monitoring (Ctrl+Alt+I)");
+        assert_eq!(monitor_tip(), "Input Monitoring (Shift+I)");
     }
 
     #[test]
@@ -2427,7 +2479,7 @@ mod tests {
             let mut next = Positions {
                 volume_db: -20.,
                 pan: 1.,
-                muted: true,
+                silence: Some(Silence::Muted),
                 sends: vec![-30.],
             };
             view.update(cx, |v, cx| v.follow(&next, cx));
@@ -2494,6 +2546,32 @@ mod tests {
         cx.simulate_mouse_up(end, MouseButton::Left, none);
         assert_eq!(events.try_recv().unwrap(), level(db, true));
         assert!(events.try_recv().is_err());
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn shift_wheel_turns_a_fader_in_finer_steps(cx: &mut TestAppContext) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let mut data = strip(1);
+        data.sends.truncate(1);
+        view.update(cx, |v, cx| v.set_data(data, cx));
+        cx.run_until_parked();
+        let position = center(cx, "send-level");
+        cx.simulate_event(ScrollEvent {
+            position,
+            modifiers: Modifiers::shift(),
+            delta: ScrollDelta::Lines(point(1., 0.)),
+            ..Default::default()
+        });
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::SetSendLevel {
+                send: 101,
+                db: decibels(fraction(-12.) + 0.002),
+                finished: true,
+            }
+        );
     }
 
     #[gpui::test]
@@ -2800,6 +2878,24 @@ mod tests {
                 track: 5,
                 choice: catalog().choices[7].clone(),
                 position: 0
+            }
+        );
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[gpui::test]
+    fn ctrl_click_on_an_output_slot_opens_the_same_picker_as_a_plain_click(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = setup(cx, 1);
+        let mut events = cx.events(&view);
+        let bounds = cx.debug_bounds("output-slot").unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::control());
+        assert_eq!(
+            events.try_recv().unwrap(),
+            StripEvent::OpenOutputs {
+                track: 1,
+                at: bounds.bottom_left()
             }
         );
     }
@@ -3117,8 +3213,7 @@ mod tests {
             events.try_recv().unwrap(),
             StripEvent::RemovePlugin { slot: 3 }
         );
-        // The same with Control, as on a trackpad without a right button.
-        cx.simulate_click(slot, Modifiers::control());
+        crate::ui_tests::context_click(cx, slot);
         assert!(cx.debug_bounds("menu-No Plug-in").is_some());
         // Another press just closes it.
         right(cx, slot);

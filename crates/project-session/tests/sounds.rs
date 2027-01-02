@@ -13,15 +13,15 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, MAX_EVENTS, NoteEvent, NoteKind, Transport};
 use moss_media_files::{Sound, write_wav};
 use moss_project_model::{
-    Bpm, ClipId, FileHash, Loop, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER, TrackId,
-    TrackKind, UndoScope,
+    Bpm, ChangeId, ClipId, FileHash, Loop, NewNote, Plugin, SlotId, SourceId, TICKS_PER_QUARTER,
+    TrackId, TrackKind, UndoScope,
 };
 use moss_project_session::{
-    AudioConfig, BounceRange, ExportOptions, FileFormat, FileKind, FileRate, FileState, Format,
-    JobKind, KeyPress, LoadedPlugin, NamedRange, NamedRanges, PluginHost, RegionSound,
-    RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
+    AudioConfig, BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate,
+    FileState, FilesPerBounce, Format, InPlaceOptions, JobKind, KeyPress, LoadedPlugin, NamedRange,
+    NamedRanges, PluginHost, RegionSound, RenderOptions, Reply, SAMPLE_RATE, Session, SlotStatus,
 };
-use support::{FakePlugins, Rig, difference, effect, instrument, peak};
+use support::{FakePlugin, FakePlugins, Rig, Saving, difference, effect, instrument, peak};
 
 const BEAT: i64 = TICKS_PER_QUARTER;
 const BAR: i64 = 4 * BEAT;
@@ -60,6 +60,95 @@ fn song(rig: &mut Rig) -> (TrackId, SlotId, ClipId) {
     let (clip, _) = add_region(rig, track, 0, 69);
     rig.until("the instrument is ready", |session| is_ready(session, slot));
     (track, slot, clip)
+}
+
+#[test]
+fn late_blocks_add_up_by_track_and_outlast_the_plugins() {
+    let mut rig = Rig::new("Anna");
+    let (keys, _, _) = song(&mut rig);
+    let organ = rig.plugin();
+    let gain = rig.insert_plugin(keys, effect(), None).unwrap();
+    rig.until("the effect is ready", |session| is_ready(session, gain));
+    let effect = rig.plugin();
+    rig.plugins.timing.set(moss_plugin_host::Timing {
+        silent: 40,
+        ..Default::default()
+    });
+    let (bass, slot) = rig.add_instrument("Bass");
+    add_region(&mut rig, bass, 0, 45);
+    rig.until("the bass is ready", |session| is_ready(session, slot));
+    let bass_plugin = rig.plugin();
+    assert_eq!(rig.plugin_dropouts(), (0, None));
+
+    rig.play_from(0);
+    organ.miss_blocks(2);
+    bass_plugin.miss_blocks(3);
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.plugin_dropouts(), (5, Some(bass)));
+
+    effect.miss_blocks(2);
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.plugin_dropouts(), (7, Some(keys)));
+
+    rig.remove_plugin(gain).unwrap();
+    rig.tick();
+    // The engine still has the effect for its bypass fade.
+    effect.miss_blocks(1);
+    rig.advance(Duration::from_millis(10));
+    assert_eq!(effect.missed_blocks(), 3);
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+
+    rig.stop();
+    let alternative = rig.new_alternative("Alternate").unwrap();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+    rig.edit(|editor| editor.delete_tracks(&[keys])).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(bass)));
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+    rig.redo(UndoScope::Edits).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(bass)));
+    rig.edit(|editor| editor.delete_tracks(&[bass])).unwrap();
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (8, None));
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(rig.plugin_dropouts(), (8, Some(keys)));
+    rig.open_alternative(alternative).unwrap();
+    assert_eq!(rig.plugin_dropouts(), (8, None));
+    rig.close();
+    rig.open();
+    assert_eq!(rig.plugin_dropouts(), (0, None));
+}
+
+#[test]
+fn a_moved_plugin_counts_late_blocks_on_the_track_that_played_them() {
+    let mut rig = Rig::new("Anna");
+    let (keys, _, _) = song(&mut rig);
+    let (bass, instrument) = rig.add_instrument("Bass");
+    add_region(&mut rig, bass, 0, 45);
+    rig.until("the bass is ready", |session| is_ready(session, instrument));
+    let gain = rig.insert_plugin(keys, effect(), None).unwrap();
+    rig.until("the effect is ready", |session| is_ready(session, gain));
+    let effect = rig.plugin();
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(50));
+
+    rig.move_plugin(gain, bass, 0).unwrap();
+    rig.tick();
+    effect.miss_blocks(1);
+    rig.advance(Duration::from_millis(10));
+    assert_eq!(effect.missed_blocks(), 1);
+    rig.tick();
+    assert_eq!(rig.plugin_dropouts(), (1, Some(keys)));
+
+    effect.miss_blocks(2);
+    rig.until("the effect plays on the bass", |session| {
+        session.plugin_dropouts().0 == 3
+    });
+    assert_eq!(rig.plugin_dropouts(), (3, Some(bass)));
 }
 
 /// Plays the first second from the start, and stops again.
@@ -376,6 +465,94 @@ fn closing_keeps_the_last_turn_of_a_knob() {
 }
 
 #[test]
+fn closing_keeps_an_edit_that_the_open_plugin_did_not_report() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let original = state(&rig, slot);
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    rig.plugin().turn_silently(7);
+    rig.close();
+
+    rig.open();
+    rig.until("it is ready", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 7);
+    let saved = state(&rig, slot);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), original);
+    rig.redo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), saved);
+}
+
+#[test]
+fn closing_after_undo_does_not_save_the_previous_plugin_state() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let original = state(&rig, slot);
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    rig.plugin().turn_knob(5);
+    rig.until("the knob is saved", |session| {
+        state(session, slot) != original
+    });
+    rig.plugin().turn_silently(9);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), original);
+    assert_eq!(
+        rig.plugin().knob(),
+        9,
+        "the plug-in has yet to restore Undo"
+    );
+    rig.close();
+
+    rig.open();
+    assert_eq!(state(&rig, slot), original);
+}
+
+#[test]
+fn a_silent_plugin_edit_stays_in_the_alternative_where_it_was_made() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let original = state(&rig, slot);
+    let slow = rig.new_alternative("Slow").unwrap();
+    rig.open_plugin_window(slot).unwrap();
+    rig.until("the window is open", |session| {
+        session.slot_state(slot).window_is_open
+    });
+    rig.plugin().turn_silently(7);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.close();
+
+    rig.open();
+    assert_eq!(state(&rig, slot), original);
+    rig.open_alternative(slow).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    assert_eq!(rig.plugin().knob(), 7);
+}
+
+#[test]
+fn closing_names_an_open_plugin_whose_silent_edit_cannot_be_saved() {
+    for saving in [Saving::Refused, Saving::NoAnswer] {
+        let mut rig = Rig::new("Anna");
+        let (_, slot, _) = song(&mut rig);
+        rig.open_plugin_window(slot).unwrap();
+        rig.until("the window is open", |session| {
+            session.slot_state(slot).window_is_open
+        });
+        let plugin = rig.plugin();
+        plugin.turn_silently(7);
+        plugin.saving.set(saving);
+        let told = rig.try_to_close().unwrap().unwrap();
+        assert!(told.contains("last settings of “Fake Organ” on “Keys”"));
+    }
+}
+
+#[test]
 fn closing_names_a_plugin_that_does_not_give_its_settings() {
     let mut rig = Rig::new("Anna");
     let (track, organ, _) = song(&mut rig);
@@ -396,6 +573,231 @@ fn closing_names_a_plugin_that_does_not_give_its_settings() {
              last settings of “Fake Gain” on “Keys”. Open “{name}” again and check the sound."
         )
     );
+}
+
+fn turn_without_saving(plugin: &FakePlugin) {
+    plugin.saving.set(Saving::Refused);
+    plugin.turn_knob(plugin.knob() ^ 128);
+}
+
+#[test]
+fn closing_the_same_song_names_a_plugin_only_once() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    let moved = rig.folder().join("Moved.moss");
+    std::fs::rename(rig.song(), &moved).unwrap();
+    rig.open_song(&moved);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.plugin().keeps_settings.set(true);
+    rig.plugin().turn_knob(99);
+    assert_eq!(rig.try_to_close().unwrap(), None);
+
+    rig.restart();
+    rig.open_song(&moved);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+}
+
+#[test]
+fn closing_names_a_plugin_again_after_it_saves() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    let started = state(&rig, slot);
+    let plugin = rig.plugin();
+    let initial_knob = plugin.knob();
+    plugin.turn_knob(initial_knob ^ 128);
+    until_saved(&mut rig, slot);
+    rig.undo(UndoScope::Everything).unwrap();
+    assert_eq!(state(&rig, slot), started);
+    rig.until("the instrument has its old settings", |session| {
+        is_ready(session, slot) && plugin.knob() == initial_knob
+    });
+    drop(plugin);
+    rig.close();
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_does_not_name_a_plugin_again_after_the_log_refuses_its_settings() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    let started = state(&rig, slot);
+    rig.edit(|editor| {
+        editor.folder_mut().unwrap().break_log();
+        Ok(())
+    })
+    .unwrap();
+    rig.plugin().turn_knob(7);
+    support::wait_for_message([&mut rig], "the log has refused the settings", |[rig]| {
+        rig.notices()
+            .iter()
+            .any(|text| text.contains("The change could not be saved and was not made"))
+    });
+    assert_eq!(state(&rig, slot), started);
+
+    turn_without_saving(&rig.plugin());
+    rig.edit(|editor| {
+        editor.folder_mut().unwrap().mend_log();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_a_plugin_again_after_it_saves_its_first_settings() {
+    let mut rig = Rig::new("Anna");
+    rig.plugins.saving.set(Saving::Refused);
+    let (_, slot) = rig.add_instrument("Keys");
+    rig.until("the instrument is ready", |session| {
+        session.slot_state(slot).status == SlotStatus::Ready
+    });
+    assert_eq!(state(&rig, slot), None);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.plugins.saving.set(Saving::Works);
+    rig.open();
+    rig.until("the instrument is ready", |session| {
+        session.slot_state(slot).status == SlotStatus::Ready
+    });
+    rig.prepare_parameter_edit(slot).unwrap();
+    rig.until("the first settings are in the song", |session| {
+        is_ready(session, slot)
+    });
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_only_the_new_loss_on_the_same_track() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let first = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("the effect is ready", |session| is_ready(session, first));
+    turn_without_saving(&rig.plugin());
+    let told = rig.try_to_close().unwrap().unwrap();
+
+    rig.open();
+    rig.until("the first effect is ready", |session| {
+        is_ready(session, first)
+    });
+    let second = rig.insert_plugin(track, effect(), None).unwrap();
+    rig.until("the second effect is ready", |session| {
+        is_ready(session, second)
+    });
+    for plugin in rig.plugins.running() {
+        turn_without_saving(&plugin);
+    }
+    assert_eq!(rig.try_to_close().unwrap().as_deref(), Some(told.as_str()));
+}
+
+#[test]
+fn closing_names_a_loss_in_a_copy_of_the_song() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    let copy = rig.folder().join("Copy.moss");
+    rig.save_as(&copy).unwrap();
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open_song(&copy);
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    rig.plugin().turn_knob(7);
+    until_saved(&mut rig, slot);
+    rig.close();
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn closing_names_a_loss_in_another_alternative() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    let other = rig.new_alternative("Alternate").unwrap();
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.open_alternative(other).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
+}
+
+#[test]
+fn dropping_a_session_leaves_its_first_close_warning() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, _) = song(&mut rig);
+    rig.close();
+
+    let (mut session, _) = Session::open(&rig.song(), rig.setup()).unwrap();
+    for () in support::attempts() {
+        session.tick();
+        if is_ready(&session, slot) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(is_ready(&session, slot));
+    turn_without_saving(&rig.plugin());
+    drop(session);
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert!(rig.try_to_close().unwrap().unwrap().contains("Fake Organ"));
+
+    rig.open();
+    rig.until("the instrument is ready", |session| is_ready(session, slot));
+    turn_without_saving(&rig.plugin());
+    assert_eq!(rig.try_to_close().unwrap(), None);
 }
 
 /// Nobody can open it again.
@@ -445,7 +847,7 @@ fn closing_names_no_plugin_that_owes_nothing() {
 #[test]
 fn a_crashed_instrument_comes_back_with_its_settings() {
     let mut rig = Rig::new("Anna");
-    let (_, slot, _) = song(&mut rig);
+    let (track, slot, _) = song(&mut rig);
     let (_, other) = rig.add_instrument("Bass");
     rig.until("both are ready", |session| {
         is_ready(session, slot) && is_ready(session, other)
@@ -454,6 +856,9 @@ fn a_crashed_instrument_comes_back_with_its_settings() {
     plugin.turn_knob(120);
     until_saved(&mut rig, slot);
     let sound = listen(&mut rig);
+    plugin.miss_blocks(1);
+    rig.play_from(0);
+    rig.advance(Duration::from_millis(10));
     plugin.crash();
     rig.until("the crash is noticed", |session| {
         matches!(session.slot_state(slot).status, SlotStatus::Crashed(_))
@@ -462,12 +867,17 @@ fn a_crashed_instrument_comes_back_with_its_settings() {
     assert!(notices[0].contains("Fake Organ"), "{notices:?}");
     assert!(is_ready(&rig, other), "the others do not notice");
     assert_eq!(peak(&listen(&mut rig)), 0.0);
+    assert_eq!(rig.plugin_dropouts(), (1, Some(track)));
 
     drop(plugin);
     rig.restart_plugin(slot).unwrap();
     rig.until("it is ready", |session| is_ready(session, slot));
     assert_eq!(difference(&listen(&mut rig), &sound), 0.0);
     assert_eq!(rig.plugins.running().len(), 2);
+    rig.plugin().miss_blocks(1);
+    rig.play_from(0);
+    rig.play_for(Duration::from_millis(50));
+    assert_eq!(rig.plugin_dropouts(), (2, Some(track)));
 }
 
 #[test]
@@ -1466,6 +1876,144 @@ fn a_bounce_can_be_shorter_and_can_be_stopped() {
         rig.bounce(&nowhere, BounceRange::Song, Format::Pcm24)
             .is_err()
     );
+}
+
+#[test]
+fn a_bounce_refuses_a_range_that_exceeds_wav() {
+    let mut rig = Rig::new("Anna");
+    let range = BounceRange::Ticks(0, 6_000 * BAR);
+    let path = rig.folder().join("Long.wav");
+    let error = rig.bounce(&path, range, Format::Float32).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "This range exceeds the 4 GB WAV limit. Choose a shorter range."
+    );
+    assert!(!has_job(&rig));
+    assert!(!path.exists());
+}
+
+#[test]
+fn a_measurement_refuses_a_range_that_exceeds_wav() {
+    let mut rig = Rig::new("Anna");
+    let range = BounceRange::Ticks(0, 6_000 * BAR);
+    let result = rig.render_measurements(&[TrackId::OUTPUT], range, |_, _| {
+        Ok(Some(|_: &[f32], _, _: &dyn Fn(f32) -> bool| Ok(())))
+    });
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+}
+
+#[test]
+fn a_bounce_uses_the_bit_depth_and_sample_rate_to_check_wav_size() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Long.wav");
+    for (bars, depth, rate, fits) in [
+        // At 120 BPM the range fits, even though 30 seconds of tail would not.
+        (5_590, Format::Float32, FileRate::Hz48000, true),
+        (6_000, Format::Pcm24, FileRate::Hz48000, true),
+        (11_600, Format::Pcm16, FileRate::Hz44100, true),
+        (11_600, Format::Pcm16, FileRate::Hz48000, false),
+    ] {
+        let options = ExportOptions {
+            range: BounceRange::Ticks(0, bars * BAR),
+            format: FileFormat {
+                kind: FileKind::Wav(depth),
+                rate,
+            },
+            ..Default::default()
+        };
+        let result = rig.bounce_as(&path, options);
+        if fits {
+            assert!(rig.cancel(result.unwrap()));
+        } else {
+            assert!(result.unwrap_err().to_string().contains("4 GB"));
+        }
+        assert!(!has_job(&rig));
+    }
+}
+
+#[test]
+fn a_bounce_leaves_room_for_tempo_at_the_wav_limit() {
+    let mut rig = Rig::new("Anna");
+    let path = rig.folder().join("Long.wav");
+    let mut options = ExportOptions {
+        range: BounceRange::Ticks(0, 343_597_379),
+        format: Format::Float32.into(),
+        ..Default::default()
+    };
+    let job = rig.bounce_as(&path, options).unwrap();
+    assert!(rig.cancel(job));
+    options.include_tempo = true;
+    let error = rig.bounce_as(&path, options).unwrap_err();
+    assert!(error.to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+}
+
+#[test]
+fn a_late_region_can_make_the_track_export_too_long() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_midi_clip(track, 8_000 * BAR, BAR, "")?;
+            Ok(track)
+        })
+        .unwrap();
+    let folder = rig.folder().to_owned();
+    let result = rig.export_tracks(&[track], &folder, ExportOptions::default());
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+    assert!(!folder.join("Keys.wav").exists());
+}
+
+#[test]
+fn one_region_that_exceeds_wav_refuses_the_whole_export() {
+    let mut rig = Rig::new("Anna");
+    let (first, long) = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            let first = e.add_midi_clip(track, 0, BAR, "Short")?;
+            let long = e.add_midi_clip(track, BAR, 8_000 * BAR, "Long")?;
+            Ok((first, long))
+        })
+        .unwrap();
+    let folder = rig.folder().to_owned();
+    let result = rig.export_regions(&[first, long], &folder, ExportOptions::default());
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+    assert!(!folder.join("Short.wav").exists());
+
+    let job = rig
+        .export_regions(&[first], &folder, ExportOptions::default())
+        .unwrap();
+    assert!(rig.cancel(job));
+    assert!(!has_job(&rig));
+}
+
+#[test]
+fn distant_regions_can_only_be_bounced_in_place_separately() {
+    let mut rig = Rig::new("Anna");
+    let track = rig
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_midi_clip(track, 0, BAR, "")?;
+            e.add_midi_clip(track, 6_000 * BAR, BAR, "")?;
+            Ok(track)
+        })
+        .unwrap();
+    let source = BounceSource::Tracks(vec![track]);
+    let result = rig.bounce_in_place(source.clone(), InPlaceOptions::default());
+    assert!(result.unwrap_err().to_string().contains("4 GB"));
+    assert!(!has_job(&rig));
+    assert!(rig.project().clips_on(track).all(|clip| !clip.muted));
+
+    let options = InPlaceOptions {
+        files: FilesPerBounce::Region,
+        ..Default::default()
+    };
+    let job = rig.bounce_in_place(source, options).unwrap();
+    assert!(rig.cancel(job));
+    assert!(!has_job(&rig));
 }
 
 /// The window says it before, so a wrong number would show only beside the file.

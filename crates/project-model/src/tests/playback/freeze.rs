@@ -442,7 +442,9 @@ const ARPEGGIO: &[Row] = &[
     }),
     ("a knob of the arpeggiator", Own, |s| {
         let slot = s.e.project().midi_slots(s.arp)[0].id;
-        s.e.load_midi_preset(slot, 1)
+        let knobs = MidiEffect::Arpeggiator.preset(1).unwrap().into_iter();
+        let knobs: Vec<_> = knobs.map(|(id, value)| (id, Some(value))).collect();
+        s.e.set_knobs(slot, &knobs)
     }),
     ("the time signature", Both, |s| {
         s.e.set_signature(BAR, TimeSignature::new(7, 8))
@@ -716,7 +718,7 @@ fn a_version_with_another_file_or_gain_has_another_key() {
 
 /// They are the names of the files, and those stay for months.
 #[test]
-fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
+fn a_track_without_a_side_chain_keeps_its_key_if_it_sounds_the_same() {
     let mut s = Song::new(editor(0));
     s.e.set_signature(BAR, three_four()).unwrap();
     s.e.add_points(Automated::Tempo, &[(9 * BAR, 100.0)])
@@ -729,15 +731,47 @@ fn a_track_without_a_side_chain_keeps_its_key_in_every_moss() {
         "df3a5118d9abe4cc9b745e063d51a1537fcf93c03dd61a1be24c7d27985b7e93",
         "8662087cf32b726f54dc5ea8a7b96a31e520270d905efdcfadcae7adf1721907",
         "a6889be57f3f932332dac9232218f2c466d4d63dc7624f0ce40a0801961529a2",
+        // The drums have a moved marker. Slicing now keeps its attack whole.
         "b4d43a01e0308115d1a04de9371fd962cc5fa5353c639c59b37ce1739596307e",
         "3945df37caa8d7d63bb160c8670521b44e377c3c8ed65caabf36c3a146d7f8ec",
         "949c6f9b6fad9c0441578f62aeaa267b11b290a3960f8f3d2f05a3d5b75f9030",
     ];
-    assert_eq!(own, kept);
+    for ((track, now), old) in s.tracks().into_iter().zip(own).zip(kept) {
+        assert_eq!(now == old, track != s.drums, "{track:?}: {now}");
+    }
     for key in keys {
         let kept = "99c5d0a5a0429ed4544d407d003f66e0d5b58de7fa7c60d105f86e602c255751";
         assert_eq!(crate::FileHash(key.around).to_string(), kept);
     }
+}
+
+#[test]
+fn a_recording_gets_a_new_freeze_key_only_when_slicing_changes_its_sound() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let recording = NewRecording {
+        follow_tempo: true,
+        ..two_bars(3)
+    };
+    e.add_recording(track, recording, 0, 0, "Beat").unwrap();
+    let key = |e: &Editor| FileHash(e.project().freeze_key(track).unwrap().own).to_string();
+
+    // The keys of this recording before Slicing had an algorithm number.
+    e.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    let straight = "7cc92ca9ff49147d6f5db07e3b06a69265933a997e1ed9474c6e11161b9a2b9f";
+    assert_eq!(key(&e), straight);
+
+    e.set_bpm(Bpm::new(114.).unwrap()).unwrap();
+    let old_slicing = "d5ac029a75b1431035e67248100ffba3bc9b36a49979f0a1b833eee59515d9f9";
+    assert_ne!(key(&e), old_slicing);
+    let old_stretched = "69d69c536d85e902c0f157ec7f7de23de96ae2b941238c9e9c178c9a2d6b3316";
+    for mode in [None, Some(FlexMode::Polyphonic)] {
+        e.set_track_flex(track, mode).unwrap();
+        assert_eq!(key(&e), old_stretched, "{mode:?}");
+    }
+    e.set_track_flex(track, Some(FlexMode::Pitch)).unwrap();
+    let old_pitch = "d60ebfe9c5a82b8c088b1c35f424e00599f3296e47f0f36103b6e06563c7451d";
+    assert_eq!(key(&e), old_pitch);
 }
 
 /// 0.2.13 and those before it freeze the old Drums and the old Sampler, and the silence of a Wave

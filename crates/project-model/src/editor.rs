@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,7 +16,10 @@ use crate::conflicts::Looked;
 use crate::history::{History, Step};
 use crate::project::id::random_session;
 use crate::project::value::Birth;
-use crate::project_folder::{FolderError, LogState, Logged, ProjectFolder, last_open};
+use crate::project_file::FileId;
+use crate::project_folder::{
+    FolderError, Local, LogState, Logged, ProjectFolder, UndoSkip, last_open,
+};
 mod frozen;
 mod landing;
 mod others;
@@ -36,6 +39,86 @@ pub struct ReadAlternative {
     editor: Box<Editor>,
     /// Whatever was written after this is missing here.
     read: LogState,
+}
+
+/// The inputs to Save As that a worker can own.
+pub struct ProjectCopy {
+    path: PathBuf,
+    source: Option<(PathBuf, Local)>,
+    stamp: CopyStamp,
+    changes: Vec<Change>,
+    undo_log: Vec<(usize, UndoSkip)>,
+    titles: Vec<Change>,
+}
+
+#[derive(PartialEq, Eq)]
+struct CopyStamp {
+    folder: Option<FileId>,
+    person: PersonId,
+    session: u64,
+    open: ChangeId,
+    changes: usize,
+    undo_records: usize,
+}
+
+/// Keeps the destination locked until the editor accepts it. Dropping an unaccepted copy
+/// removes the folder if it still belongs to this attempt.
+pub struct WrittenProject<T> {
+    written: Option<(ProjectFolder, T)>,
+    files: FileId,
+    stamp: CopyStamp,
+    titles: Vec<Change>,
+}
+
+impl<T> WrittenProject<T> {
+    pub fn parts_mut(&mut self) -> (&mut ProjectFolder, &mut T) {
+        let (folder, extra) = self
+            .written
+            .as_mut()
+            .expect("the copy has not been kept yet");
+        (folder, extra)
+    }
+}
+
+impl ProjectCopy {
+    pub fn write<T, E: From<FolderError>>(
+        self,
+        has_extra: bool,
+        prepare: impl FnOnce(&mut ProjectFolder) -> Result<T, E>,
+    ) -> Result<WrittenProject<T>, E> {
+        let source = self
+            .source
+            .as_ref()
+            .map(|(files, local)| (files.as_path(), local));
+        let changes = self.changes.iter().chain(&self.titles);
+        let (folder, extra, files) = ProjectFolder::copy_from(
+            source,
+            &self.path,
+            self.stamp.person,
+            (changes, &self.undo_log),
+            self.stamp.open,
+            has_extra,
+            prepare,
+        )?;
+        Ok(WrittenProject {
+            written: Some((folder, extra)),
+            files,
+            stamp: self.stamp,
+            titles: self.titles,
+        })
+    }
+}
+
+impl<T> Drop for WrittenProject<T> {
+    fn drop(&mut self) {
+        if let Some((folder, extra)) = self.written.take()
+            && folder.check_copy_files(self.files).is_ok()
+        {
+            let rollback = folder.rollback_creation();
+            drop((folder, extra));
+            rollback();
+        }
+    }
 }
 
 /// An open project: what it contains, its history, and all the edits.
@@ -58,6 +141,8 @@ pub struct Editor {
     /// The document, the project and the history are those of the open one.
     pub(crate) alternatives: Alternatives,
     combined_undo_limit: Option<usize>,
+    /// Each record with the number of changes before it, so Save As can replay the same order.
+    undo_log: Vec<(usize, UndoSkip)>,
     knob_end: fn(&Slot, u16) -> f64,
     folder: Option<ProjectFolder>,
     /// The change that is being made.
@@ -273,6 +358,8 @@ impl Draft {
 #[derive(Clone, Debug)]
 pub struct Clock {
     last: u64,
+    /// Times that it has seen and does not follow, see [`Self::see`].
+    too_far: BTreeSet<u64>,
     /// Server time minus the time of this computer.
     correction_ms: i64,
     /// For tests and synthetic projects.
@@ -280,9 +367,15 @@ pub struct Clock {
 }
 
 impl Clock {
+    /// The latest time that a clock shows, in the year 3084. Behind it, changes are only counted.
+    pub(crate) const END: u64 = 1 << 61;
+    /// More changes than anybody makes before the others have them.
+    pub(crate) const MOST_AHEAD: u64 = 1 << 32;
+
     pub fn system() -> Self {
         Self {
             last: 0,
+            too_far: BTreeSet::new(),
             correction_ms: 0,
             fixed_ms: None,
         }
@@ -305,12 +398,31 @@ impl Clock {
         let now = now.saturating_add_signed(self.correction_ms);
         // The lower 16 bits count changes within a millisecond. They may overflow
         // into the milliseconds, which does no harm.
-        self.last = (now.min(1 << 45) << 16).max(self.last + 1);
-        self.last
+        let next = (now.min(Self::END >> 16) << 16).max(self.last + 1);
+        self.see(next);
+        next
     }
 
+    /// Follows the time of a change that is here. But no clock shows a time far behind
+    /// [`Self::END`], and nobody can have counted to there. After that there would be no later
+    /// time for anything that somebody still does in the song. The clock follows such a change
+    /// only once it has come close by itself, so the order in which changes come does not matter.
     fn see(&mut self, time: u64) {
+        if time > self.reach() {
+            self.too_far.insert(time);
+            return;
+        }
         self.last = self.last.max(time);
+        while let Some(&time) = self.too_far.first()
+            && time <= self.reach()
+        {
+            self.too_far.pop_first();
+            self.last = time;
+        }
+    }
+
+    fn reach(&self) -> u64 {
+        self.last.max(Self::END) + Self::MOST_AHEAD
     }
 }
 
@@ -344,6 +456,13 @@ pub enum EditError {
     PitchRoom(i64, i64),
     SliceLimit(usize),
     LowerFader(String),
+    /// The track also plays regions from a main track, and its MIDI effects must stay on.
+    MidiFromAbove {
+        track: String,
+        stack: String,
+    },
+    /// Nobody could take the regions from this main track.
+    NoStackPlayer(String),
     /// Recordings of one performance that could not stay together.
     NotTogether {
         clips: [ClipId; 2],
@@ -359,7 +478,7 @@ pub enum EditError {
         label: String,
         who: String,
         what: String,
-        /// The write to try undoing first, independent of the wording above.
+        /// The edit in the way, independent of the wording above.
         blocking: Option<ChangeId>,
     },
     /// The change could not be saved, and was not made.
@@ -403,6 +522,15 @@ impl fmt::Display for EditError {
             Self::LowerFader(name) => write!(
                 f,
                 "lower the volume of ‘{name}’ before flattening to stay below +6 dB"
+            ),
+            Self::MidiFromAbove { track, stack } => write!(
+                f,
+                "“{track}” also plays regions of “{stack}”, and this would switch its MIDI \
+                 effects off for them. Drag them down first."
+            ),
+            Self::NoStackPlayer(name) => write!(
+                f,
+                "No instrument in “{name}” plays its regions. Delete them, or add an instrument first."
             ),
             Self::NotTogether {
                 names: [a, b], why, ..
@@ -469,6 +597,7 @@ impl Editor {
             history: History::default(),
             alternatives: Alternatives::default(),
             combined_undo_limit: None,
+            undo_log: Vec::new(),
             knob_end: |_, _| 1.0,
             folder: None,
             draft: None,
@@ -500,8 +629,22 @@ impl Editor {
         let folder = ProjectFolder::create(path, me.id)?;
         let mut editor = Self::empty(me.id, session, clock);
         editor.folder = Some(folder);
-        editor.introduce(&me).map_err(FolderError::from_edit)?;
-        Ok(editor)
+        editor.finish_creation(|mut editor| {
+            editor.introduce(&me).map_err(FolderError::from_edit)?;
+            Ok(editor)
+        })
+    }
+
+    /// Finishes setting up an editor made by [`Self::create`]. On error, tries to remove the
+    /// folder this attempt created. The callback must release the editor and its files on error.
+    pub fn finish_creation<T, E>(self, finish: impl FnOnce(Self) -> Result<T, E>) -> Result<T, E> {
+        let folder = self.folder().expect("newly created project folder");
+        let rollback = folder.rollback_creation();
+        let result = finish(self);
+        if result.is_err() {
+            rollback();
+        }
+        result
     }
 
     /// Opens a project with the alternative that was open last, and locks it until the editor
@@ -569,6 +712,7 @@ impl Editor {
         // As long as a parent had the same song, what I was told there I was told here, too. Not
         // after that: what was taken back or made again there can be missing here.
         let mut line = editor.alternatives.line();
+        let mut undo_line = editor.alternatives.undo_line(editor.me);
         for logged in log {
             match logged {
                 Logged::Here(session) => here = Some(session),
@@ -583,9 +727,22 @@ impl Editor {
                 Logged::Going(alternative, going) if line.contains(&(alternative, true)) => {
                     editor.read_going(&going);
                 }
+                Logged::Undo(undo) => {
+                    editor.remember_undo(undo);
+                    if undo_line.contains(&undo.alternative) {
+                        editor.history.skip_undo(undo.step);
+                    }
+                }
                 Logged::Change(change) => {
                     newest = Some(change.id);
                     editor.alternatives.compare(&mut line, &change);
+                    // A new alternative starts with its parent's Undo, then goes its own way.
+                    if undo_line.len() > 1
+                        && change.is_of_list()
+                        && let Some(at) = undo_line.iter().position(|id| *id == change.id)
+                    {
+                        undo_line.truncate(at + 1);
+                    }
                     editor.load(change);
                 }
                 Logged::Number(id, number) => {
@@ -615,6 +772,27 @@ impl Editor {
         if !self.has(change.id) {
             self.add(change, &mut Vec::new());
         }
+    }
+
+    pub(crate) fn store_undo_skip(&mut self, step: ChangeId) -> Result<(), EditError> {
+        if self.draft.is_some() {
+            return Err(EditError::Impossible("finish what you are doing first"));
+        }
+        let undo = UndoSkip {
+            alternative: self.alternatives.open,
+            step,
+        };
+        if let Some(folder) = &mut self.folder {
+            folder.append_undo(undo).map_err(EditError::Disk)?;
+        }
+        self.remember_undo(undo);
+        self.history.skip_undo(step);
+        Ok(())
+    }
+
+    fn remember_undo(&mut self, undo: UndoSkip) {
+        let after = self.history.steps.len() + self.alternatives.count();
+        self.undo_log.push((after, undo));
     }
 
     /// Another alternative as it is now, without going there.
@@ -769,12 +947,15 @@ impl Editor {
         })
     }
 
-    /// Whether this is between two gestures, so that nobody is surprised.
+    /// Whether Moss can edit the open alternative by itself.
     pub(crate) fn can_edit_by_itself(&self) -> bool {
-        self.draft.is_none()
-            && self.gesture.is_none()
+        self.alternatives.check().is_ok() && self.can_settle_elsewhere()
+    }
+
+    /// Whether automatic edits can be written to the project for a closed alternative.
+    pub fn can_settle_elsewhere(&self) -> bool {
+        self.between_gestures().is_ok()
             && self.agent.is_none()
-            && self.alternatives.check().is_ok()
             && !self.folder().is_some_and(ProjectFolder::is_read_only)
     }
 
@@ -785,7 +966,7 @@ impl Editor {
     ) -> Result<(Project, Dirty), EditError> {
         self.settle();
         let marked = self.draft.as_ref().map(|draft| draft.dirty.clone());
-        let before = (self.clock.last, self.objects, self.next_number);
+        let before = (self.clock.clone(), self.objects, self.next_number);
         let mut after = None;
         let result = self.group("", |editor| {
             editor.keep_project();
@@ -796,7 +977,7 @@ impl Editor {
             // This takes all of it back, as if it had failed.
             Err::<(), _>(EditError::Impossible("this was only tried"))
         });
-        (self.clock.last, self.objects, self.next_number) = before;
+        (self.clock, self.objects, self.next_number) = before;
         // An edit around this says only what it has changed itself.
         if let (Some(draft), Some(marked)) = (&mut self.draft, marked) {
             draft.dirty = marked;
@@ -917,29 +1098,87 @@ impl Editor {
     /// Goes on in a new folder, with the whole history and all files. The old
     /// one stays as it is. The copy takes the new name in every alternative and is not shared.
     pub fn save_as(&mut self, path: &Path) -> Result<(), FolderError> {
+        self.save_as_with(path, |_| Ok(()))
+    }
+
+    /// Opens resources for the copy before switching to it. An error leaves the editor here.
+    pub fn save_as_with<T, E: From<FolderError>>(
+        &mut self,
+        path: &Path,
+        prepare: impl FnOnce(&ProjectFolder) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut copy = self
+            .prepare_copy(path)?
+            .write(false, |folder| prepare(folder))?;
+        self.keep_copy(&mut copy).map_err(Into::into)
+    }
+
+    pub fn prepare_copy(&mut self, path: &Path) -> Result<ProjectCopy, FolderError> {
         let failed = |error| FolderError::Io(path.to_owned(), io::Error::other(error));
         self.between_gestures().map_err(failed)?;
-        let name = path.file_stem().and_then(|s| s.to_str());
-        let names = match name {
+        let titles = match path.file_stem().and_then(|s| s.to_str()) {
             Some(name) => self.titles(name).map_err(failed)?,
             None => Vec::new(),
         };
         let all = self.alternatives.with(&self.history.steps);
-        let changes = all.map(|it| it.change).chain(&names);
-        let open = self.alternatives.open;
-        let folder = match &self.folder {
-            Some(folder) => folder.copy_to(path, changes, open)?,
-            None => ProjectFolder::create(path, self.me)?.with_changes(changes, open)?,
-        };
+        Ok(ProjectCopy {
+            path: path.to_owned(),
+            source: self
+                .folder
+                .as_ref()
+                .map(|from| (from.files(), from.local().clone())),
+            stamp: self.copy_stamp(),
+            changes: all.map(|it| it.change.clone()).collect(),
+            undo_log: self.undo_log.clone(),
+            titles,
+        })
+    }
+
+    fn copy_stamp(&self) -> CopyStamp {
+        CopyStamp {
+            folder: self.folder.as_ref().map(ProjectFolder::log_file_id),
+            person: self.me,
+            session: self.session,
+            open: self.alternative(),
+            changes: self.history.steps.len() + self.alternatives.count(),
+            undo_records: self.undo_log.len(),
+        }
+    }
+
+    pub fn copy_is_current<T>(&self, copy: &WrittenProject<T>) -> bool {
+        self.between_gestures().is_ok() && self.copy_stamp() == copy.stamp
+    }
+
+    pub fn keep_copy<T>(&mut self, copy: &mut WrittenProject<T>) -> Result<T, FolderError> {
+        let (folder, _) = copy.written.as_ref().expect("the copy is only kept once");
+        let error = |why| FolderError::Io(folder.path().to_owned(), why);
+        if !self.copy_is_current(copy) {
+            return Err(error(io::Error::other(
+                "The project changed while Moss was copying it. Choose Save As again.",
+            )));
+        }
+        folder.check_copy().map_err(error)?;
+        folder.check_copy_files(copy.files).map_err(error)?;
+        if let Some(source) = &self.folder {
+            let settings = source.local().settings();
+            let (folder, _) = copy.parts_mut();
+            if settings != folder.local().settings() {
+                let path = folder.path().to_owned();
+                folder
+                    .update_local(|local| local.set_settings(settings))
+                    .map_err(|why| FolderError::Io(path, why))?;
+            }
+        }
+        let (folder, extra) = copy.written.take().unwrap();
         self.folder = Some(folder);
         let mut touched = Vec::new();
-        for change in names {
+        for change in std::mem::take(&mut copy.titles) {
             self.add(change, &mut touched);
         }
         self.show(touched, false);
         self.forget_numbers();
         self.has_left_server = false;
-        Ok(())
+        Ok(extra)
     }
 
     /// What gives a copy its name in each alternative. These are no edits, because they have to be
@@ -1042,6 +1281,36 @@ impl Editor {
         self.outgoing.drain(..place.unwrap_or(0)).collect()
     }
 
+    /// The last edit in there that sets the tempo of Main, the only alternative where people play
+    /// together.
+    pub fn outgoing_tempo(&self) -> Option<ChangeId> {
+        let is_point = |value: &Value| {
+            let of = Automated::Tempo;
+            matches!(value, Value::Birth(Birth::Point { of: it, .. }) if *it == of)
+        };
+        let is_tempo = |(write, before): (&Write, &Option<Entry>)| match write.object {
+            ObjectId::PROJECT => matches!(write.field, Field::BPM | Field::BEND),
+            // Undo can have taken the point away.
+            point => {
+                is_point(self.document.value(point, Field::BIRTH))
+                    || write.field == Field::BIRTH
+                        && before.as_ref().is_some_and(|it| is_point(&it.value))
+            }
+        };
+        let sets_tempo = |step: &Step| step.change.writes.iter().zip(&step.before).any(is_tempo);
+        let mut edits = self.outgoing.iter().rev().map(|edit| edit.id);
+        edits
+            .find(|id| self.history.step(*id).is_some_and(sets_tempo))
+            .filter(|_| self.alternative() == ChangeId::MAIN)
+    }
+
+    /// The same including this edit, for a start that needs the held tempo.
+    pub fn take_outgoing_through(&mut self, change: ChangeId) -> Vec<Change> {
+        let place = self.outgoing.iter().position(|it| it.id == change);
+        let count = place.filter(|_| self.is_written()).map_or(0, |it| it + 1);
+        self.outgoing.drain(..count).collect()
+    }
+
     /// Whether all changes are in the log. If the disk has refused some, they are only here.
     pub fn is_written(&self) -> bool {
         self.folder.as_ref().is_none_or(ProjectFolder::is_written)
@@ -1070,11 +1339,15 @@ impl Editor {
     }
 
     /// Whether this copy has the whole song as it was on the server when somebody joined with it.
-    /// Its first change introduces them, and is sent before anything comes. So its number is
-    /// behind all that was there.
+    /// The server numbers its introduction after all the changes that were there before it.
     pub fn has_joined(&self) -> bool {
         let first = self.alternatives.with(&self.history.steps).next();
-        first.is_some_and(|it| it.number.or(it.former_number).is_some())
+        first.is_some_and(|it| {
+            it.number.is_some_and(|number| number <= self.seen)
+                || it
+                    .former_number
+                    .is_some_and(|number| number <= self.former_seen)
+        })
     }
 
     /// What somebody who edits now has seen: what was here on the server before, too, even if
@@ -1280,8 +1553,12 @@ impl Editor {
                 frozen: BTreeMap::new(),
             });
         }
-        let start = self.draft.as_ref().map_or(0, |draft| draft.before.len());
-        let marked = self.draft.as_ref().map_or(0, |d| d.change.rest.len());
+        let draft = self.draft.as_ref().expect("an edit has a draft");
+        let (start, marked, actions) = (
+            draft.before.len(),
+            draft.change.rest.len(),
+            draft.actions.len(),
+        );
         let mut result = edit(self);
         let mut edited = BTreeSet::new();
         if is_whole && result.is_ok() {
@@ -1294,8 +1571,9 @@ impl Editor {
         if result.is_err() {
             if let Some(draft) = &mut self.draft {
                 draft.change.rest.truncate(marked);
+                draft.actions.truncate(actions);
             }
-            self.withdraw(start);
+            self.withdraw(start, is_whole);
             if is_whole {
                 self.draft = None;
             }
@@ -1422,6 +1700,10 @@ impl Editor {
     }
 
     /// Writes a value that `origin` wrote first.
+    ///
+    /// What a change has written that the clock does not follow stays for good. A write that loses
+    /// against it here loses in every copy, so none is made. Otherwise Moss would write it down
+    /// again in each moment, for example the ends of loops.
     pub(crate) fn put_from(
         &mut self,
         object: ObjectId,
@@ -1431,19 +1713,22 @@ impl Editor {
     ) {
         let draft = self.draft.as_mut().expect("only edits write");
         let before = self.document.entry(object, field).cloned();
+        let entry = Entry {
+            value: value.clone(),
+            stamp: draft.change.id,
+            origin: origin.unwrap_or(draft.change.id),
+        };
+        if !self.document.write(object, field, entry) {
+            let is_late = before.is_some_and(|it| it.stamp.time > Clock::END);
+            debug_assert!(is_late, "the clock is never behind what was seen");
+            return;
+        }
         // put skips equal values. Undo can also restore an origin, and
         // a second write to a field may cancel the first one.
         draft.needs_compaction |= origin.is_some()
             || before
                 .as_ref()
                 .is_some_and(|entry| entry.stamp == draft.change.id);
-        let entry = Entry {
-            value: value.clone(),
-            stamp: draft.change.id,
-            origin: origin.unwrap_or(draft.change.id),
-        };
-        let won = self.document.write(object, field, entry);
-        debug_assert!(won, "the clock is never behind what was seen");
         draft.repeats.remove(&(object, field));
         draft.before.push(before);
         draft.stale.push(object);
@@ -1455,13 +1740,29 @@ impl Editor {
         });
     }
 
+    /// Whether the edit that is being made has written something of this object.
+    pub(crate) fn has_just_written(&self, object: ObjectId) -> bool {
+        let writes = self.draft.iter().flat_map(|draft| &draft.change.writes);
+        writes.into_iter().any(|write| write.object == object)
+    }
+
     pub(crate) fn label_of_draft(&self) -> &str {
         let draft = self.draft.as_ref();
         draft.map_or("", |draft| &draft.change.label)
     }
 
+    pub(crate) fn is_undoing(&self, id: ChangeId) -> bool {
+        let kind = self.draft.as_ref().map(|draft| &draft.change.kind);
+        matches!(kind, Some(ChangeKind::Undo(ids)) if ids.contains(&id))
+    }
+
     pub(crate) fn session(&self) -> u64 {
         self.session
+    }
+
+    /// Whether what is made next is later than this one, which is here.
+    pub(crate) fn is_followed(&self, id: ChangeId) -> bool {
+        id.time <= self.clock.last
     }
 
     /// A fresh ID in this editing session.
@@ -1484,7 +1785,7 @@ impl Editor {
     }
 
     /// Takes back what was written after the first `start` writes.
-    fn withdraw(&mut self, start: usize) {
+    fn withdraw(&mut self, start: usize, is_whole: bool) {
         self.note_frozen();
         let Some(draft) = &mut self.draft else { return };
         if draft.before.len() == start {
@@ -1496,17 +1797,18 @@ impl Editor {
             self.document.restore(write.object, write.field, before);
         }
         draft.stale.clear();
-        // Objects may be gone without a trace, which nothing else ever does. It
-        // is rare, so the project is simply computed again.
-        self.project = match draft.original.take() {
-            Some(project) if start == 0 => Arc::unwrap_or_clone(project),
-            _ => Project::of(&self.document),
+        // A nested edit leaves the snapshot for the group that owns it.
+        let original = match start {
+            0 if is_whole => draft.original.take(),
+            0 => draft.original.clone(),
+            _ => None,
         };
+        self.project = original.map_or_else(|| Project::of(&self.document), Arc::unwrap_or_clone);
     }
 
-    /// The project as it is now. Before the first write, this also makes it cheap to take
-    /// back the whole edit, for those that are only tried.
-    pub(crate) fn keep_project(&mut self) -> Arc<Project> {
+    /// The project as it is now. Inside a group, call this before the first write to keep
+    /// the same snapshot for rollback.
+    pub fn keep_project(&mut self) -> Arc<Project> {
         let project = Arc::new(self.project.clone());
         if let Some(draft) = &mut self.draft
             && draft.before.is_empty()
@@ -1641,7 +1943,7 @@ impl Editor {
         if let Some(message) = draft.too_large {
             if draft.exceeds(LIMIT) || draft.size_of_redo() > LIMIT {
                 self.draft = Some(draft);
-                self.withdraw(0);
+                self.withdraw(0, true);
                 self.draft = None;
                 return Err(EditError::Impossible(message));
             }

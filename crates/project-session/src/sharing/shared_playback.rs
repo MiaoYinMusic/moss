@@ -13,8 +13,10 @@ use moss_project_model::{
 };
 use moss_sharing::{Client, PlaybackCommand as Command};
 
+use super::presence::People;
 use crate::SAMPLE_RATE;
 use crate::state::Core;
+use crate::transport::Cycle;
 
 /// Time for a command to reach everybody, in microseconds.
 const AHEAD: i64 = 300_000;
@@ -27,11 +29,16 @@ const DRIFT: f64 = 10_000.0;
 /// With more than this, people talk about different places. That cannot wait for a
 /// good moment.
 const FAR: f64 = 250_000.0;
+/// A gap has to last so long. One measurement can be wrong.
+const PATIENCE: Duration = Duration::from_millis(200);
 /// Where somebody plays is known so late at most: they tell it every 0.25 s, and then it is on
 /// its way to the server and here.
 const TOLD: f64 = 2_000_000.0;
 /// Minimum wait for a Play echo before starting alone.
 const NO_ANSWER: Duration = Duration::from_secs(1);
+/// Who returns with another tempo, or does not play yet, waits so long for those who play to tell
+/// it to the room. They do that after 1.5 s, and it is on its way for up to two.
+const NOBODY_TELLS: Duration = Duration::from_secs(5);
 
 fn lead_time(client: &Client) -> i64 {
     if !client.is_remote() {
@@ -40,8 +47,6 @@ fn lead_time(client: &Client) -> i64 {
     // Leave some time for a listener with a longer route than the leader.
     (2 * client.answer_time_us() + 100_000).clamp(400_000, 2_000_000)
 }
-
-type Cycle = Option<(Ticks, Ticks)>;
 
 /// Who records is out of the room until the recording ends. See [`super::Sharing::come_back`].
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -57,27 +62,32 @@ pub(super) enum AfterRecording {
 pub(super) struct SharedPlayback {
     is_following: bool,
     pub after_recording: AfterRecording,
+    /// Listeners may still be reconnecting. This run can join their Play or wait at Stop.
+    pub keep_playback_private: bool,
     /// The last one, also if nobody follows it here.
     pub command: Option<Command>,
+    /// A replacement Play received before the clock on a new connection.
+    waiting_for_clock: Option<Command>,
     /// This computer does what the command says.
     is_in_step: bool,
     start: Option<Start>,
     /// Only the latest command matters. The server can drop earlier echoes.
     pending: Option<Pending>,
+    /// An echo of a cancelled Play can still arrive after Stop times out.
+    cancelled_play: Option<i64>,
     /// Since when the position or the tempo here is another one.
     wrong_since: Option<Instant>,
-    /// Comes back after leaving the room.
-    own_cycle: Option<(Cycle, bool)>,
     /// The tempo that somebody else has set. They tell the room about it.
     tempo_of_others: Option<TempoMap>,
     playing_tempo: Option<TempoMap>,
     needs_anchor: bool,
-    /// I am in the room, but whether somebody plays there is not known yet. See [`Self::decide`].
-    /// In step, I have changed the tempo or the cycle without a line, and play on by myself.
+    /// I have yet to catch up with the room or bring my playback in. See [`Self::decide`].
     is_undecided: bool,
     /// The others do not have the tempo of this computer yet, because this edit still waits for
     /// the disk here.
     pub waits_for: Option<ChangeId>,
+    /// A listener waiting at rest gets one notice until the wait ends.
+    has_told_disk_wait: bool,
 }
 
 struct Pending {
@@ -111,7 +121,7 @@ impl SharedPlayback {
     }
 
     /// Where I want to play, if the server has not answered to that yet.
-    fn asked(&self) -> Option<Ticks> {
+    pub fn asked(&self) -> Option<Ticks> {
         self.pending.as_ref().and_then(|pending| pending.play)
     }
 
@@ -122,12 +132,14 @@ impl SharedPlayback {
 
     /// Whether somebody plays in the room. The command stays on the server when everybody
     /// who played is gone. Whether somebody plays is only known a moment after it.
-    /// The server also repeats it to who has just connected, so the time when it was
-    /// given counts.
-    pub fn plays(&self, client: &Client, others: bool) -> bool {
+    /// A recent Play usually arrives ahead of the first playing report. If a status is
+    /// missing, wait for evidence that somebody plays, unless I pressed Play myself.
+    pub fn plays(&self, client: &Client, people: &People, others: bool) -> bool {
         self.command.is_some_and(|it| {
             let age = client.server_time_us().saturating_sub(it.server_time_us);
-            it.playing && (others || age < 1_000_000)
+            it.playing
+                && (others
+                    || age < 1_000_000 && (self.asked().is_some() || !people.has_unknown_status()))
         })
     }
 
@@ -141,7 +153,7 @@ impl SharedPlayback {
 
     /// Who has given the last command.
     pub fn leader(&self) -> Option<PersonId> {
-        let command = self.command.as_ref()?;
+        let command = self.waiting_for_clock.or(self.command)?;
         Some(PersonId::from_bytes(command.controller))
     }
 
@@ -151,28 +163,28 @@ impl SharedPlayback {
         &mut self,
         core: &mut Core,
         client: Option<&Client>,
+        people: &People,
         others: Option<bool>,
         on: bool,
     ) {
-        if on == self.is_following || (on && core.transport.recording) {
+        if !on {
+            if self.is_following {
+                if let Some(client) = client {
+                    client.set_in_room(false);
+                }
+                self.leave(core);
+            }
+            core.restore_own_cycle();
+            return;
+        }
+        if self.is_following || core.transport.recording {
             return;
         }
         core.changed.sharing = true;
-        if !on {
-            if let Some(client) = client {
-                client.set_in_room(false);
-            }
-            let own = self.own_cycle;
-            self.leave(core);
-            if let Some((cycle, is_on)) = own {
-                core.set_cycle(cycle, is_on);
-            }
-            return;
-        }
         (self.is_following, self.is_undecided) = (true, true);
         let Some(client) = client else { return };
         if let Some(others) = others {
-            self.decide(core, client, others);
+            self.decide(core, client, people, others);
         }
         client.set_in_room(self.needs_priority());
     }
@@ -180,18 +192,33 @@ impl SharedPlayback {
     /// If somebody plays in the room, so does this computer now; otherwise what I play goes
     /// there. Until the server has said who is there and what time it is, this has to wait. If
     /// nobody plays, it goes on waiting: their lines may have broken, too, and they come back. So
-    /// does what I play while the others do not have its tempo yet.
-    pub fn decide(&mut self, core: &mut Core, client: &Client, others: bool) {
-        if !self.is_undecided {
+    /// does what I play while the others do not have its tempo yet. With another tempo than the
+    /// room, I wait for those who play there. If they have returned like me, nobody would say it.
+    pub fn decide(&mut self, core: &mut Core, client: &Client, people: &People, others: bool) {
+        if !self.is_undecided || self.waiting_for_clock.is_some() {
             return;
         }
-        if self.plays(client, others) {
-            self.obey(core, client.server_time_us(), None);
-        } else if core.transport.playing && self.waits_for.is_none() {
-            // Until the answer comes, the last command says nothing about this place.
-            self.is_in_step = false;
-            self.go_on(core, client);
+        if self.plays(client, people, others) {
+            if self.start.is_none_or(|start| !start.plays_on) {
+                self.obey(core, client.server_time_us(), None);
+            }
+            let catches_up = self.start.is_some_and(|start| start.plays_on);
+            if !self.is_undecided || catches_up || self.waits_for.is_some() {
+                self.wrong_since = None;
+                return;
+            }
+            if self.wrong_since.get_or_insert_with(Instant::now).elapsed() <= NOBODY_TELLS {
+                return;
+            }
+        } else if !core.transport.playing
+            || self.waits_for.is_some()
+            || self.command.is_some_and(|it| it.playing) && people.has_unknown_status()
+        {
+            return;
         }
+        // Until the answer comes, the last command says nothing about this place.
+        self.is_in_step = false;
+        self.go_on(core, client);
     }
 
     fn needs_priority(&self) -> bool {
@@ -233,21 +260,44 @@ impl SharedPlayback {
     }
 
     pub fn stop(&mut self, core: &mut Core, client: Option<&Client>) -> bool {
+        if let Some(pending) = &self.pending
+            && pending.play.is_some()
+        {
+            self.cancelled_play = Some(pending.server_time_us);
+        }
         let here = core.engine.playhead().max(0.0).round() as Ticks;
         let is_told = self.tell(core, client, false, here);
         if is_told {
             // There is no reason to wait.
             self.start = None;
             core.stop_playing();
+        } else if self.asked().is_some() {
+            // Without an answer, this computer would begin alone in a moment.
+            self.pending = None;
         }
         is_told
     }
 
-    pub fn seek(&mut self, core: &mut Core, client: Option<&Client>, tick: Ticks) -> bool {
+    pub fn seek(
+        &mut self,
+        core: &mut Core,
+        client: Option<&Client>,
+        people: &People,
+        tick: Ticks,
+    ) -> bool {
         let playing = core.transport.playing;
-        // I have not begun yet, and the others do not have to stop. But a Play of mine that the
-        // server has not answered yet would still start all, so this has to follow it.
-        if !playing && self.plays_without_me() && self.pending.is_none() {
+        // Keep the jump here while the room may still be playing. A pending Play of mine can
+        // still start everybody, so the jump has to follow it.
+        if !playing
+            && self.plays_without_me()
+            && self.pending.is_none()
+            && client
+                .filter(|client| client.knows_time())
+                .is_none_or(|client| {
+                    let others = people.may_be_playing(core.editor.alternative(), Instant::now());
+                    self.plays(client, people, others)
+                })
+        {
             return false;
         }
         let is_told = self.tell(core, client, playing, tick);
@@ -258,6 +308,7 @@ impl SharedPlayback {
     }
 
     fn tell(&mut self, core: &Core, client: Option<&Client>, playing: bool, tick: Ticks) -> bool {
+        self.waiting_for_clock = None;
         self.is_undecided = false;
         let client = client.filter(|_| self.is_following && !core.transport.recording);
         if let Some(client) = client {
@@ -291,10 +342,7 @@ impl SharedPlayback {
         let has_tempo = self.playing_tempo.as_ref() == Some(tempo)
             || self.tempo_of_others.as_ref() == Some(tempo);
         let has_cycle = core.transport.active_cycle() == cycle_of(&command);
-        if !has_cycle {
-            self.own_cycle = Some((core.transport.cycle, core.transport.cycle_is_on));
-        }
-        if has_tempo && has_cycle || self.is_undecided {
+        if has_tempo && has_cycle || self.is_undecided || self.waiting_for_clock.is_some() {
             return;
         }
         match client {
@@ -312,10 +360,12 @@ impl SharedPlayback {
     pub fn others_have_set(&mut self, old: &TempoMap, tempo: TempoMap, now: Option<i64>) {
         // A change ahead of us is harmless. An edit behind us can move
         // the room clock even when the command's opening BPM still fits.
+        // If it has not fitted before, whoever gave the command had this tempo already.
         if let (Some(command), Some(now)) = (self.command, now)
             && self.is_in_step
             && command.playing
             && now > command.server_time_us
+            && has_tempo(&command, old)
             && ahead(&command, position(&command, now, old), now, &tempo).abs() > NOW as f64
         {
             self.needs_anchor = true;
@@ -353,9 +403,23 @@ impl SharedPlayback {
 
     // ---- what the room does -------------------------------------------------
 
+    pub fn play_to_restore(&self, core: &Core) -> Option<Command> {
+        self.command.filter(|command| {
+            self.is_in_step
+                && !self.is_undecided
+                && self.pending.is_none()
+                && self.waiting_for_clock.is_none()
+                && core.transport.playing
+                && command.playing
+        })
+    }
+
     /// The last command, however old, which the server repeats to whoever connects before it says
     /// who is there. Nobody starts for it before [`Self::decide`].
     pub fn handle_repeated(&mut self, core: &mut Core, client: &Client, command: Command) {
+        if self.is_cancelled_play(core, &command) {
+            return;
+        }
         let has_to_wait = match core.transport.playing {
             // Who has been in the room before goes where it has gone meanwhile.
             true => self.is_undecided && !self.is_in_step,
@@ -368,9 +432,7 @@ impl SharedPlayback {
         // What I have pressed meanwhile is newer, until the server answers to it.
         let is_answer = |it: &Pending| it.server_time_us == command.server_time_us;
         self.is_undecided |= self.pending.as_ref().is_none_or(is_answer);
-        if let Some((cycle, is_on)) = self.own_cycle.take() {
-            core.set_cycle(cycle, is_on);
-        }
+        core.restore_own_cycle();
         core.changed.sharing = true;
     }
 
@@ -378,9 +440,22 @@ impl SharedPlayback {
     pub fn handle(&mut self, core: &mut Core, client: &Client, command: Command) {
         // After an interruption, the server repeats the last one. Meanwhile I may
         // have stopped, for example.
-        if self.command == Some(command) {
+        if self.command == Some(command) || self.is_cancelled_play(core, &command) {
             return;
         }
+        if command.playing
+            && self.is_in_step
+            && self.is_following
+            && core.transport.playing
+            && !core.transport.recording
+            && self.pending.is_none()
+            && !client.knows_time()
+        {
+            self.waiting_for_clock = Some(command);
+            core.changed.sharing = true;
+            return;
+        }
+        self.waiting_for_clock = None;
         let is_mine = PersonId::from_bytes(command.controller) == core.editor.me();
         let old = self.command.replace(command).filter(|_| self.is_in_step);
         core.changed.sharing = true;
@@ -398,23 +473,38 @@ impl SharedPlayback {
         }
     }
 
+    fn is_cancelled_play(&self, core: &Core, command: &Command) -> bool {
+        command.playing
+            && self.cancelled_play == Some(command.server_time_us)
+            && PersonId::from_bytes(command.controller) == core.editor.me()
+    }
+
     /// `old` is the command that was followed until now.
     fn obey(&mut self, core: &mut Core, now: i64, old: Option<Command>) {
         let Some(command) = self.command else { return };
+        let is_returning = self.is_undecided && core.transport.playing && command.playing;
+        if is_returning && !has_tempo(&command, core.editor.project().tempo()) {
+            // Only those already following this playback can tell the room where it is.
+            self.start = self.start.filter(|start| !start.plays_on);
+            self.is_in_step = false;
+            return;
+        }
         // It is the answer to what I have sent, or comes instead of it.
         self.pending = None;
         (self.needs_anchor, self.is_undecided) = (false, false);
         self.playing_tempo = Some(core.editor.project().tempo().clone());
         (self.is_in_step, self.wrong_since) = (true, None);
-        let own = (core.transport.cycle, core.transport.cycle_is_on);
-        self.own_cycle.get_or_insert(own);
         let cycle = cycle_of(&command);
         if core.transport.active_cycle() != cycle {
             // The range stays in the ruler if it is only switched off.
-            core.set_cycle(cycle.or(own.0), cycle.is_some());
+            let range = core.transport.cycle;
+            core.own_cycle
+                .get_or_insert((range, core.transport.cycle_is_on));
+            core.set_cycle(cycle.or(range), cycle.is_some());
         }
         if !command.playing {
             self.start = None;
+            self.has_told_disk_wait = false;
             if core.transport.playing || core.playing_from_rest() {
                 core.stop_playing();
             }
@@ -425,15 +515,19 @@ impl SharedPlayback {
         let plays = core.transport.playing && start.is_none_or(|start| start.plays_on);
         let here = core.engine.playhead();
         let tempo = core.editor.project().tempo();
-        if plays && ahead(&command, here, now, tempo).abs() <= LIMIT {
+        let is_near = ahead(&command, here, now, tempo).abs() <= LIMIT;
+        if plays && is_near && has_tempo(&command, tempo) {
             return;
         }
+        // Whoever is near, but does not have the tempo of the command yet, moves away until it comes.
         let is_correction = plays
-            && old.is_some_and(|old| {
-                let here = (here, tempo.bpm_at(here).get());
-                goes_on(&old, &command, here, now)
-            });
+            && (is_near
+                || old.is_some_and(|old| {
+                    let here = (here, tempo.bpm_at(here).get());
+                    goes_on(&old, &command, here, now)
+                }));
         let is_late = now.saturating_sub(command.server_time_us) as f64 > LIMIT;
+        self.is_undecided = is_returning && plays;
         self.start = Some(Start {
             tick: match is_late {
                 true => position(&command, now, tempo).round() as Ticks,
@@ -441,7 +535,7 @@ impl SharedPlayback {
             },
             at: command.server_time_us,
             is_correction,
-            plays_on: is_correction || plays && is_late,
+            plays_on: self.is_undecided || is_correction || plays && is_late,
             is_late,
         });
         core.stop_file();
@@ -450,8 +544,8 @@ impl SharedPlayback {
     }
 
     /// In every tick, also without a connection: the clock goes on, and nobody has
-    /// pressed stop.
-    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, is_connected: bool) {
+    /// pressed stop. Report a shared start even if this tick plays it already.
+    pub fn tick(&mut self, core: &mut Core, client: Option<&Client>, can_tell_tempo: bool) -> bool {
         if self
             .pending
             .as_ref()
@@ -460,40 +554,74 @@ impl SharedPlayback {
             self.connection_lost(core);
         }
         let Some(client) = client else {
+            self.has_told_disk_wait = false;
             if let Some(start) = self.start.take().filter(|start| !start.plays_on) {
                 core.play_from(start.tick);
             }
-            return;
+            return false;
         };
+        if let Some(command) = self.waiting_for_clock {
+            if !client.knows_time() {
+                return false;
+            }
+            self.handle(core, client, command);
+        }
         // Also covers leaving to record, waiting and a replacement client.
         client.set_in_room(self.needs_priority());
+        let starts = self.start.is_some_and(|start| !start.is_correction);
         self.tick_at(
             core,
             client.server_time_us(),
-            is_connected.then_some(client),
+            can_tell_tempo.then_some(client),
         );
+        starts
     }
 
-    fn tick_at(&mut self, core: &mut Core, now: i64, connected: Option<&Client>) {
+    fn tick_at(&mut self, core: &mut Core, now: i64, tempo_client: Option<&Client>) {
         // After Stop, correcting against the old Play would start us again. Wait for the
         // answer, also if I have pressed Play since.
         if self.pending.is_some() && !core.transport.playing {
             return;
         }
         let Some(command) = self.command.filter(|it| self.is_in_step && it.playing) else {
+            self.has_told_disk_wait = false;
             return;
         };
         let heard = now + lead(core);
+        let has_tempo = !self.needs_anchor && has_tempo(&command, core.editor.project().tempo());
+        let disk_wait = !has_tempo
+            && self.waits_for.is_some()
+            && self
+                .start
+                .is_some_and(|start| !start.plays_on && heard >= start.at - NOW)
+            && !core.editor.is_written();
+        if disk_wait && !self.has_told_disk_wait {
+            core.notice(
+                "Play Together is waiting to share the tempo change. Check that the disk is \
+                 connected and has free space.",
+            );
+        }
+        self.has_told_disk_wait = disk_wait;
         let tempo = core.editor.project().tempo();
-        let has_tempo =
-            !self.needs_anchor && tempo.bpm_at(ticks(command.beat) as f64).get() == command.bpm;
         if let Some(start) = self.start
             && has_tempo
         {
             if heard < start.at - NOW {
+                // The room has set the time of its own commands. Only the wait for a good moment
+                // can end early.
+                if start.is_correction && start.at != command.server_time_us {
+                    self.catch_up_early(core, &command, now);
+                }
                 return;
             }
             self.start = None;
+            if start.plays_on {
+                self.is_undecided = false;
+            }
+            let here = core.engine.playhead();
+            if start.is_correction && ahead(&command, here, now, tempo).abs() <= DRIFT {
+                return;
+            }
             // A late correction must catch up, or it can leave a permanent gap.
             // Keep the longer grace period for the first note of a song.
             let grace = if start.is_correction {
@@ -535,27 +663,56 @@ impl SharedPlayback {
             // Somebody who is not in the room has changed it. The leader has to say
             // so, or if there is none any more, anybody.
             let is_mine = self.leader() == Some(core.editor.me());
-            let patience = if is_mine { 500 } else { 1_500 };
-            if let Some(client) = connected
-                && since > Duration::from_millis(patience)
+            // Whoever comes late and does not play yet knows the place least.
+            let waits_at_rest = self.start.is_some_and(|it| it.is_late && !it.plays_on);
+            let patience = match is_mine {
+                _ if waits_at_rest => NOBODY_TELLS,
+                true => Duration::from_millis(500),
+                false => Duration::from_millis(1_500),
+            };
+            // Far from the server, its answer to that takes longer.
+            if let Some(client) = tempo_client
+                && self.pending.is_none()
+                && since > patience
             {
                 self.wrong_since = None;
                 self.go_on(core, client);
             }
-        } else if since > Duration::from_millis(200) {
+        } else if since > PATIENCE {
             if error > FAR {
                 core.correct_playback(
                     position(&command, heard, core.editor.project().tempo()).round() as Ticks,
                 );
-                self.wrong_since = None;
             } else {
                 self.start = Some(next_seam(&command, core.editor.project(), now));
             }
+            // The wait for a bar line is not the patience with the leader.
+            self.wrong_since = None;
+        }
+    }
+
+    /// A small gap waits for a moment where the correction is not heard, which can take a whole
+    /// cycle. Meanwhile the sound device can fall far behind, and that cannot wait.
+    fn catch_up_early(&mut self, core: &mut Core, command: &Command, now: i64) {
+        let is_settled = self.pending.is_none() && self.waits_for.is_none() && !self.is_undecided;
+        let tempo = core.editor.project().tempo();
+        if !is_settled || ahead(command, core.engine.playhead(), now, tempo).abs() <= FAR {
+            self.wrong_since = None;
+            return;
+        }
+        if self.wrong_since.get_or_insert_with(Instant::now).elapsed() > PATIENCE {
+            let tick = position(command, now + lead(core), tempo).round() as Ticks;
+            (self.start, self.wrong_since) = (None, None);
+            core.correct_playback(tick);
         }
     }
 
     /// What was sent last may be lost. Then this computer does it alone.
     pub fn connection_lost(&mut self, core: &mut Core) {
+        (self.waiting_for_clock, self.wrong_since) = (None, None);
+        if self.is_undecided && self.start.is_some_and(|start| start.plays_on) {
+            (self.start, self.is_in_step) = (None, false);
+        }
         if let Some(pending) = self.pending.take() {
             let start = self.start.take().filter(|start| !start.plays_on);
             self.is_in_step = false;
@@ -623,6 +780,11 @@ fn position(command: &Command, at: i64, tempo: &TempoMap) -> f64 {
     tempo.tick_at(tick).clamp(0.0, MAX_TIME as f64)
 }
 
+/// Whether `tempo` is the one in which the command was given, as far as it says.
+fn has_tempo(command: &Command, tempo: &TempoMap) -> bool {
+    tempo.bpm_at(ticks(command.beat) as f64).get() == command.bpm
+}
+
 /// How far somebody who hears `tick` is ahead of the room, in microseconds.
 fn ahead(command: &Command, tick: f64, at: i64, tempo: &TempoMap) -> f64 {
     let here = position(command, at, tempo);
@@ -687,8 +849,10 @@ fn next_seam(command: &Command, project: &Project, now: i64) -> Start {
 
 #[cfg(test)]
 mod tests {
+    use moss_project_model::UndoScope;
     use moss_sharing::Event;
 
+    use super::super::COMING_BACK;
     use super::*;
 
     const BEAT: f64 = TICKS_PER_QUARTER as f64;
@@ -741,6 +905,22 @@ mod tests {
     }
 
     #[test]
+    fn a_play_echo_after_stop_times_out_does_not_restart_playback() {
+        let mut rig = connected();
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        session.play_from(ticks(8.));
+        let play = my_answer(session, true);
+        session.stop();
+        let room = &mut session.sharing.room;
+        room.pending.as_mut().unwrap().until = Instant::now();
+        room.tick(&mut session.core, None, false);
+        assert!(room.pending.is_none());
+        hear(session, Event::Room(play));
+        assert!(!session.transport().playing);
+    }
+
+    #[test]
     fn a_missing_seek_echo_cannot_keep_transfers_slow() {
         let mut rig = crate::support::Rig::new("Ben");
         rig.share().unwrap();
@@ -748,7 +928,8 @@ mod tests {
         let client = session.sharing.client.as_ref().unwrap();
         let mut room = SharedPlayback::default();
         room.wait(&mut session.core);
-        assert!(room.seek(&mut session.core, Some(client), ticks(2.)));
+        let people = &session.sharing.people;
+        assert!(room.seek(&mut session.core, Some(client), people, ticks(2.)));
         // The server dropped our echo in favour of the next person's Stop.
         room.handle(
             &mut session.core,
@@ -759,7 +940,7 @@ mod tests {
             },
         );
         assert!(room.pending.is_none());
-        assert!(room.seek(&mut session.core, Some(client), ticks(3.)));
+        assert!(room.seek(&mut session.core, Some(client), people, ticks(3.)));
         let pending = room.pending.as_mut().unwrap();
         assert!(pending.until <= Instant::now() + 2 * NO_ANSWER);
         pending.until = Instant::now();
@@ -786,7 +967,8 @@ mod tests {
         let mut rig = crate::support::Rig::new("Ben");
         rig.share().unwrap();
         rig.until("the server has answered", |session| {
-            session.sharing.others_play(&session.core).is_some()
+            // Before it has joined, a copy takes the tempo of others without telling the room.
+            session.sharing.others_play(&session.core).is_some() && session.editor().has_joined()
         });
         rig
     }
@@ -816,8 +998,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stop_replaces_a_play_waiting_for_the_clock() {
+        let (mut rig, play) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        let client = session.sharing.client.as_ref().unwrap();
+        let room = &mut session.sharing.room;
+        let next = Command {
+            beat: 100.,
+            number: play.number + 1,
+            ..play
+        };
+        room.waiting_for_clock = Some(next);
+        assert!(room.play_to_restore(&session.core).is_none());
+        let stop = Command {
+            playing: false,
+            number: next.number + 1,
+            ..next
+        };
+        room.handle(&mut session.core, client, stop);
+        room.tick(&mut session.core, Some(client), false);
+        assert!(!session.core.transport.playing);
+        assert_eq!(room.command, Some(stop));
+    }
+
     fn hear(session: &mut crate::Session, event: Event) {
         session.sharing.handle(&mut session.core, event);
+    }
+
+    fn hear_at(session: &mut crate::Session, event: Event, now: Instant) {
+        session.sharing.handle_at(&mut session.core, event, now);
     }
 
     fn lose_the_line(session: &mut crate::Session) {
@@ -845,27 +1055,287 @@ mod tests {
     /// Where Anna was a second ago if she does what [`an_old_play`] from beat 100 says.
     const HER_BEAT: f64 = 118.;
 
+    /// Where her status says when she has pressed Play Together. With 0 she has not.
+    const CALLED_AT: usize = 12;
+
+    fn anna(playing: bool, beat: f64) -> moss_sharing::Person {
+        // In Main. See `Status` in `presence.rs`.
+        let mut status = vec![0, 0, u8::from(playing), 1];
+        status.extend((beat * BEAT).to_le_bytes());
+        status.extend([0, 0, 4, 0]);
+        moss_sharing::Person {
+            id: [1; 16],
+            name: "Anna".into(),
+            colour: 0,
+            status,
+        }
+    }
+
     /// The server says that Anna plays at this beat with Together on, or that nobody else is
     /// there.
     fn hear_who_is_there(session: &mut crate::Session, her_beat: Option<f64>) {
-        let people = her_beat.map(|beat| {
-            // In Main. See `Status` in `presence.rs`.
-            let mut status = vec![0, 0, 1, 1];
-            status.extend((beat * BEAT).to_le_bytes());
-            status.extend([0, 0, 4, 0]);
-            moss_sharing::Person {
-                id: [1; 16],
-                name: "Anna".into(),
-                colour: 0,
-                status,
-            }
-        });
+        let people = her_beat.map(|beat| anna(true, beat));
         hear(session, Event::People(people.into_iter().collect()));
         let (sharing, core) = (&mut session.sharing, &mut session.core);
         let others_play = sharing.others_play(core).expect("the server has answered");
         let client = sharing.client.as_ref().unwrap();
-        sharing.room.decide(core, client, others_play);
+        sharing
+            .room
+            .decide(core, client, &sharing.people, others_play);
         sharing.room.tick(core, Some(client), true);
+    }
+
+    #[test]
+    fn a_jump_reaches_the_room_after_an_old_play_is_repeated() {
+        for listener in [None, Some(anna(false, 4.))] {
+            let mut rig = connected();
+            rig.follow(true);
+            let session: &mut crate::Session = &mut rig;
+            let play = an_old_play(session, 100.);
+            come_back(session);
+            hear(session, Event::Room(play));
+            hear(session, Event::People(listener.into_iter().collect()));
+            assert!(!session.transport().playing);
+
+            session.seek(ticks(8.));
+            assert!(session.sharing.room.pending.is_some());
+            let told = what_is_told(session.sharing.client.as_ref().unwrap());
+            assert!(!told.playing);
+            assert_eq!(told.beat, 8.);
+        }
+    }
+
+    #[test]
+    fn a_waiting_listener_jumps_without_stopping_a_play() {
+        let greeting = moss_sharing::Person {
+            status: vec![],
+            ..anna(false, 0.)
+        };
+        for (case, age, listener) in [
+            ("in step", 10 * SECOND, Some(anna(true, HER_BEAT))),
+            ("out of step", 10 * SECOND, Some(anna(true, 8.))),
+            ("status missing", 10 * SECOND, Some(greeting)),
+            ("recent Play", 0, None),
+        ] {
+            let mut rig = connected();
+            let _clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            let client = session.sharing.client.as_ref().unwrap();
+            let play = Command {
+                server_time_us: client.server_time_us() - age,
+                ..playing_at(100.)
+            };
+            hear(session, Event::Room(play));
+            session.sharing.room.wait(&mut session.core);
+            hear(session, Event::People(listener.into_iter().collect()));
+            assert!(!session.transport().playing);
+
+            session.seek(ticks(8.));
+            assert_eq!(session.playhead(), 8. * BEAT);
+            assert!(session.sharing.room.pending.is_none(), "{case}");
+        }
+    }
+
+    #[test]
+    fn a_jump_does_not_stop_a_listener_whose_line_just_broke() {
+        let mut rig = connected();
+        let session: &mut crate::Session = &mut rig;
+        let play = an_old_play(session, 100.);
+        hear(session, Event::Room(play));
+        session.sharing.room.wait(&mut session.core);
+        hear(session, Event::People(vec![anna(true, HER_BEAT)]));
+        hear(session, Event::People(vec![]));
+
+        session.seek(ticks(8.));
+        assert_eq!(session.playhead(), 8. * BEAT);
+        assert!(session.sharing.room.pending.is_none());
+    }
+
+    #[test]
+    fn a_listener_plays_through_a_gap_in_status() {
+        let (mut rig, play) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        let starts = session.core.starts;
+        let mut quiet = anna(true, HER_BEAT);
+        quiet.status.clear();
+        hear(session, Event::People(vec![quiet]));
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        let client = sharing.client.as_ref().unwrap();
+        assert_eq!(sharing.others_play(core), Some(false));
+        sharing.room.decide(core, client, &sharing.people, false);
+        sharing.room.tick(core, Some(client), true);
+        assert!(core.transport.playing);
+        assert_eq!(sharing.room.command, Some(play));
+        hear_who_is_there(session, Some(HER_BEAT));
+        assert!(session.transport().playing);
+        assert_eq!(session.core.starts, starts);
+    }
+
+    #[test]
+    fn a_late_listener_waits_for_a_fresh_playing_status() {
+        for (age, beat, controller) in [
+            (10 * SECOND, HER_BEAT, [1; 16]),
+            (0, 100., [1; 16]),
+            (0, 100., [2; 16]),
+        ] {
+            let mut rig = connected();
+            let _clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            let now = session.sharing.client.as_ref().unwrap().server_time_us();
+            let play = Command {
+                server_time_us: now - age,
+                controller,
+                ..playing_at(100.)
+            };
+            come_back(session);
+            session.follow(true);
+            hear(session, Event::Room(play));
+            let mut quiet = anna(true, beat);
+            quiet.status.clear();
+            hear(session, Event::People(vec![quiet]));
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            let client = sharing.client.as_ref().unwrap();
+            let others = sharing.others_play(core).unwrap();
+            sharing.room.decide(core, client, &sharing.people, others);
+            sharing.room.tick(core, Some(client), true);
+            assert!(!core.transport.playing);
+
+            hear_who_is_there(session, Some(beat));
+            assert!(session.transport().playing);
+            assert_eq!(session.sharing.room.command, Some(play));
+        }
+    }
+
+    #[test]
+    fn who_plays_alone_waits_for_a_quiet_listener_before_leading() {
+        let (mut rig, _) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        session.follow(false);
+        session.play_from(ticks(100.));
+        let mut quiet = anna(true, HER_BEAT);
+        quiet.status.clear();
+        hear(session, Event::People(vec![quiet]));
+
+        session.follow(true);
+        assert!(session.transport().playing);
+        assert!(session.sharing.room.pending.is_none());
+
+        hear_who_is_there(session, Some(HER_BEAT));
+        assert!(session.sharing.room.is_in_step);
+        assert!(session.sharing.room.pending.is_none());
+    }
+
+    fn plays_on_after_recording(listener: Option<moss_sharing::Person>) -> crate::support::Rig {
+        let mut rig = connected();
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        rig.core.preferences.count_in_bars = 0;
+        rig.follow(true);
+        rig.record().unwrap();
+        rig.advance(Duration::from_millis(100));
+        hear(&mut rig, Event::People(listener.into_iter().collect()));
+        rig.record().unwrap();
+        assert!(rig.transport().playing && !rig.transport().recording);
+        assert!(rig.follow_state().comes_back && !rig.follow_state().is_following);
+        rig
+    }
+
+    #[test]
+    fn a_recorder_who_reconnects_first_does_not_start_the_room() {
+        for hears_departure in [false, true] {
+            let mut rig = plays_on_after_recording(Some(anna(false, 0.)));
+            let session: &mut crate::Session = &mut rig;
+            let now = Instant::now();
+            session.sharing.come_back(&mut session.core, now);
+            assert!(session.follow_state().comes_back);
+            if hears_departure {
+                hear_at(session, Event::People(vec![]), now);
+                session.sharing.come_back(&mut session.core, now);
+                assert!(session.follow_state().comes_back, "Anna's line broke first");
+            }
+
+            let cut = Event::Disconnected {
+                reason: "cut".into(),
+            };
+            hear_at(session, cut, now);
+            hear_at(session, Event::Connected, now);
+            hear_at(session, Event::People(vec![]), now);
+            let later = now + COMING_BACK;
+            for now in [now, later] {
+                session.sharing.come_back(&mut session.core, now);
+                assert!(session.follow_state().comes_back && !session.follow_state().is_following);
+                assert!(session.transport().playing && session.sharing.room.pending.is_none());
+            }
+
+            hear_at(session, Event::People(vec![anna(false, 0.)]), later);
+            session.sharing.come_back(&mut session.core, later);
+            assert!(session.follow_state().comes_back && session.sharing.room.pending.is_none());
+
+            let play = an_old_play(session, 8.);
+            hear_at(session, Event::Room(play), later);
+            hear_at(session, Event::People(vec![anna(true, 28.)]), later);
+            session.sharing.come_back(&mut session.core, later);
+            assert!(session.follow_state().is_following);
+            assert!(session.sharing.room.pending.is_none());
+        }
+    }
+
+    #[test]
+    fn a_recorder_who_was_alone_brings_playback_in_after_reconnecting() {
+        let mut rig = plays_on_after_recording(None);
+        let session: &mut crate::Session = &mut rig;
+        come_back(session);
+        let now = Instant::now();
+        session.sharing.come_back(&mut session.core, now);
+        assert!(session.follow_state().comes_back);
+        hear_at(session, Event::People(vec![]), now);
+        session.sharing.come_back(&mut session.core, now);
+        assert!(session.follow_state().is_following && !session.follow_state().comes_back);
+        assert!(session.transport().playing && session.sharing.room.pending.is_some());
+        assert!(what_is_told(session.sharing.client.as_ref().unwrap()).playing);
+    }
+
+    /// Anna plays and presses Play Together, and that comes before the next tick.
+    #[test]
+    fn who_comes_back_after_a_recording_is_not_brought_in_by_a_press_at_that_moment() {
+        let mut rig = connected();
+        let (track, _) = rig.add_instrument("Keys");
+        rig.select_track(Some(track));
+        rig.follow(true);
+        let session: &mut crate::Session = &mut rig;
+        let play = an_old_play(session, 100.);
+        session.record().unwrap();
+        hear(session, Event::Room(play));
+        session.cancel_recording();
+        let mut calls = anna(true, HER_BEAT);
+        calls.status[CALLED_AT] = 2;
+        hear(session, Event::People(vec![calls]));
+        session.sharing.come_back(&mut session.core, Instant::now());
+        assert!(session.follow_state().is_following && !session.follow_state().comes_back);
+        assert_eq!(session.core.changed.brought_in, None);
+        assert!(!session.transport().playing, "Ben has just stopped");
+    }
+
+    #[test]
+    fn a_recorder_waiting_for_the_disk_does_not_start_a_listener_who_arrives() {
+        let mut rig = plays_on_after_recording(None);
+        let session: &mut crate::Session = &mut rig;
+        come_back(session);
+        let now = Instant::now();
+        hear_at(session, Event::People(vec![]), now);
+        session.sharing.room.waits_for = Some(ChangeId::MAIN);
+        session.sharing.come_back(&mut session.core, now);
+        assert!(session.sharing.room.pending.is_none());
+
+        hear_at(session, Event::People(vec![anna(false, 0.)]), now);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.room.waits_for = None;
+        sharing.come_back(core, now);
+        let client = sharing.client.as_ref().unwrap();
+        let others = sharing.others_play(core).unwrap();
+        sharing.room.decide(core, client, &sharing.people, others);
+        assert!(sharing.room.pending.is_none());
+        assert!(session.transport().playing && session.follow_state().comes_back);
     }
 
     #[test]
@@ -958,6 +1428,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_delayed_room_answer_restores_nothing_after_leaving_or_stopping() {
+        for stops in [false, true] {
+            let (mut rig, _) = far_into_the_song();
+            let session: &mut crate::Session = &mut rig;
+            come_back(session);
+            let client = session.sharing.client.as_ref().unwrap();
+            let answer = crate::support::attempts()
+                .find_map(|()| {
+                    std::thread::sleep(Duration::from_millis(1));
+                    client
+                        .poll()
+                        .into_iter()
+                        .find(|event| matches!(event, Event::RoomEmpty { .. } | Event::Room(_)))
+                })
+                .expect("the server answered the probe");
+            assert!(matches!(answer, Event::RoomEmpty { .. }), "{answer:?}");
+            if stops {
+                lose_the_line(session);
+                session.stop();
+                hear(session, Event::Connected);
+            } else {
+                session.follow(false);
+            }
+            hear(session, answer);
+
+            let client = session.sharing.client.as_ref().unwrap();
+            // This Stop follows any restore in the same queue.
+            let stop = command(&session.core, false, 0, client.server_time_us());
+            client.set_room(stop).unwrap();
+            assert!(!what_is_told(client).playing);
+        }
+    }
+
     /// The server says what time it is before it answers to Play. But that does not count if
     /// somebody has set the clock of this computer meanwhile, and the next time comes later.
     #[test]
@@ -1021,7 +1525,7 @@ mod tests {
     }
 
     /// Anna plays, and Ben waits for the next command, as after a recording. Until the server has
-    /// answered to his Play, he still stands, so his Stop goes back to the beginning.
+    /// answered to his Play, he still stands, but his Stop goes to the room all the same.
     #[test]
     fn stop_right_after_play_counts_while_others_play() {
         for presses_play in [true, false] {
@@ -1048,6 +1552,42 @@ mod tests {
             // Without a Play of his own, he does not stop her.
             assert_eq!(session.follow_state().waits, !presses_play);
         }
+    }
+
+    #[test]
+    fn a_second_press_of_space_takes_a_play_back_before_the_room_answers() {
+        let mut rig = connected();
+        rig.follow(true);
+        let told = |rig: &crate::support::Rig| what_is_told(rig.sharing.client.as_ref().unwrap());
+        rig.seek(ticks(8.0));
+        assert!(!told(&rig).playing);
+        rig.play_or_stop();
+        let play = told(&rig);
+        assert!(play.playing && !rig.transport().playing);
+
+        rig.play_or_stop();
+        let stop = told(&rig);
+        assert_eq!((stop.playing, stop.beat), (false, 8.0));
+        for command in [play, stop] {
+            hear(&mut rig, Event::Room(command));
+            assert!(!rig.transport().playing);
+        }
+        assert!(rig.sharing.room.pending.is_none());
+        assert_eq!((rig.core.starts, rig.playhead()), (0, 8.0 * BEAT));
+    }
+
+    #[test]
+    fn a_play_that_was_taken_back_does_not_begin_when_the_line_breaks() {
+        let mut rig = connected();
+        rig.follow(true);
+        rig.play_or_stop();
+        assert!(what_is_told(rig.sharing.client.as_ref().unwrap()).playing);
+        // The line is gone, but this computer has not lost it for good yet.
+        rig.sharing.state.status = super::super::SharingStatus::Offline("cut".into());
+        rig.play_or_stop();
+        lose_the_line(&mut rig);
+        assert!(!rig.transport().playing);
+        assert_eq!(rig.core.starts, 0);
     }
 
     /// Ben has pressed Play and then Anna, and both come before the server says who is there.
@@ -1151,6 +1691,234 @@ mod tests {
         hear_who_is_there(session, None);
         assert!(session.transport().playing);
         assert!(session.sharing.room.pending.is_none(), "a new command");
+    }
+
+    fn alone_with_another_tempo(bpm: f64, ben_led: bool) -> crate::support::Rig {
+        let (mut rig, play) = far_into_the_song();
+        let session: &mut crate::Session = &mut rig;
+        if ben_led {
+            let mine = Command {
+                controller: session.editor().me().to_bytes(),
+                number: play.number + 1,
+                ..play
+            };
+            hear(session, Event::Room(mine));
+        }
+        session.follow(false);
+        session.play_from(ticks(100.));
+        let bpm = moss_project_model::Bpm::new(bpm).unwrap();
+        session.edit(|e| e.set_bpm(bpm)).unwrap();
+        hear_who_is_there(session, Some(62.));
+        rig
+    }
+
+    #[test]
+    fn who_returns_with_another_tempo_goes_to_the_listener() {
+        for bpm in [130., 90.] {
+            for ben_led in [true, false] {
+                let mut rig = alone_with_another_tempo(bpm, ben_led);
+                let mut clock = moss_sharing::test_relay::Clock::start();
+                let session: &mut crate::Session = &mut rig;
+                session.follow(true);
+                let (sharing, core) = (&mut session.sharing, &mut session.core);
+                let client = sharing.client.as_ref().unwrap();
+                let room = &mut sharing.room;
+                let now = client.server_time_us();
+                for elapsed in [0, SECOND, 2 * SECOND] {
+                    if elapsed != 0 {
+                        clock.advance(Duration::from_secs(1));
+                        room.wrong_since =
+                            room.wrong_since.map(|since| since - Duration::from_secs(1));
+                    }
+                    room.decide(core, client, &sharing.people, true);
+                    room.tick_at(core, now + elapsed, Some(client));
+                    assert!(room.pending.is_none(), "Ben tells the room at {elapsed} us");
+                    assert!(core.transport.playing);
+                    assert_eq!(core.engine.playhead(), ticks(100.) as f64);
+                }
+
+                let anchor = Command {
+                    beat: 69.,
+                    bpm,
+                    server_time_us: now + 2 * SECOND + AHEAD,
+                    number: room.command.unwrap().number + 1,
+                    ..playing(None)
+                };
+                room.handle(core, client, anchor);
+                room.decide(core, client, &sharing.people, true);
+                let due = anchor.server_time_us - lead(core);
+                room.tick_at(core, due, Some(client));
+                assert!(room.pending.is_none());
+                assert_eq!(core.engine.playhead(), ticks(anchor.beat) as f64);
+            }
+        }
+    }
+
+    /// Anna has returned with another tempo at the same moment, and waits for Ben.
+    #[test]
+    fn who_returns_with_another_tempo_says_it_if_nobody_else_does() {
+        let mut rig = alone_with_another_tempo(130., false);
+        let _clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        session.follow(true);
+        for is_over in [false, true] {
+            let room = &mut session.sharing.room;
+            let waited = if is_over {
+                NOBODY_TELLS
+            } else {
+                NOBODY_TELLS / 2
+            };
+            room.wrong_since = Some(Instant::now() - waited);
+            hear_who_is_there(session, Some(62.));
+            assert_eq!(session.sharing.room.pending.is_some(), is_over);
+            assert!(session.transport().playing);
+        }
+        let told = what_is_told(session.sharing.client.as_ref().unwrap());
+        assert_eq!((told.playing, told.bpm), (true, 130.));
+    }
+
+    #[test]
+    fn a_play_in_the_old_tempo_does_not_make_a_returning_listener_lead() {
+        let mut rig = alone_with_another_tempo(130., true);
+        let mut clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        session.follow(true);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        let client = sharing.client.as_ref().unwrap();
+        let room = &mut sharing.room;
+        let now = client.server_time_us();
+        let anchor = Command {
+            beat: 69.,
+            bpm: 130.,
+            server_time_us: now + AHEAD,
+            number: room.command.unwrap().number + 1,
+            ..playing(None)
+        };
+        room.handle(core, client, anchor);
+        let play = Command {
+            beat: 72.,
+            server_time_us: now + 3 * SECOND,
+            number: anchor.number + 1,
+            ..playing(None)
+        };
+        room.handle(core, client, play);
+        room.tick_at(core, now, Some(client));
+        room.wrong_since = room.wrong_since.map(|since| since - Duration::from_secs(2));
+        clock.advance(Duration::from_secs(2));
+        room.tick_at(core, now + 2 * SECOND, Some(client));
+        assert!(room.pending.is_none());
+        assert_eq!(core.engine.playhead(), ticks(100.) as f64);
+
+        session.undo(UndoScope::Edits).unwrap();
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        let client = sharing.client.as_ref().unwrap();
+        let room = &mut sharing.room;
+        room.decide(core, client, &sharing.people, true);
+        assert_eq!(room.start.map(|start| start.tick), Some(ticks(play.beat)));
+
+        let stop = Command {
+            playing: false,
+            beat: 76.,
+            number: play.number + 1,
+            ..play
+        };
+        room.handle(core, client, stop);
+        assert!(!core.transport.playing);
+        assert_eq!(core.engine.playhead(), ticks(stop.beat) as f64);
+    }
+
+    #[test]
+    fn a_tempo_redo_before_catching_up_moves_only_the_returning_listener() {
+        let mut rig = alone_with_another_tempo(130., true);
+        let mut clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        session.undo(UndoScope::Edits).unwrap();
+        session.follow(true);
+        assert_eq!(session.playhead(), ticks(100.) as f64);
+        assert!(session.sharing.room.start.is_some());
+        session.redo(UndoScope::Edits).unwrap();
+
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.look_at_time(core, None, true);
+        let client = sharing.client.as_ref().unwrap();
+        let room = &mut sharing.room;
+        assert!(room.pending.is_none(), "Ben offers his private position");
+        let now = client.server_time_us();
+        room.tick_at(core, now, Some(client));
+        room.wrong_since = room.wrong_since.map(|since| since - Duration::from_secs(2));
+        clock.advance(Duration::from_secs(2));
+        room.tick_at(core, now + 2 * SECOND, Some(client));
+        assert!(room.pending.is_none());
+        assert_eq!(core.engine.playhead(), ticks(100.) as f64);
+
+        let anchor = Command {
+            beat: 69.,
+            bpm: 130.,
+            server_time_us: now + 2 * SECOND + AHEAD,
+            number: room.command.unwrap().number + 1,
+            ..playing(None)
+        };
+        room.handle(core, client, anchor);
+        let due = anchor.server_time_us - lead(core);
+        room.tick_at(core, due, Some(client));
+        assert_eq!(core.engine.playhead(), ticks(anchor.beat) as f64);
+        assert!(room.pending.is_none());
+    }
+
+    #[test]
+    fn leaving_before_catching_up_keeps_the_private_playhead() {
+        for disconnected in [false, true] {
+            let mut rig = alone_with_another_tempo(130., true);
+            let _clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            session.follow(true);
+            let now = session.sharing.client.as_ref().unwrap().server_time_us();
+            let anchor = Command {
+                beat: 69.,
+                bpm: 130.,
+                server_time_us: now + AHEAD,
+                number: session.sharing.room.command.unwrap().number + 1,
+                ..playing(None)
+            };
+            hear(session, Event::Room(anchor));
+            assert!(session.sharing.room.start.is_some());
+            if disconnected {
+                lose_the_line(session);
+            } else {
+                session.follow(false);
+            }
+            let due = anchor.server_time_us - lead(&session.core);
+            session.sharing.room.tick_at(&mut session.core, due, None);
+            assert!(session.transport().playing);
+            assert_eq!(session.playhead(), ticks(100.) as f64);
+        }
+    }
+
+    #[test]
+    fn who_returns_with_another_tempo_brings_playback_to_a_room_that_rests() {
+        for anna_plays in [false, true] {
+            let mut rig = alone_with_another_tempo(130., true);
+            let _clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            if !anna_plays {
+                hear_who_is_there(session, None);
+            }
+            session.follow(true);
+            if anna_plays {
+                session.sharing.room.waits_for = Some(ChangeId::MAIN);
+                hear_who_is_there(session, None);
+                assert!(session.sharing.room.pending.is_none());
+                session.sharing.room.waits_for = None;
+                hear_who_is_there(session, None);
+            }
+            let room = &session.sharing.room;
+            assert!(room.pending.is_some(), "the room has no other playback");
+            let told = what_is_told(session.sharing.client.as_ref().unwrap());
+            assert!(told.playing);
+            assert_eq!(told.bpm, 130.);
+            assert!((100.0..101.0).contains(&told.beat), "{told:?}");
+            assert_eq!(session.playhead(), ticks(100.) as f64);
+        }
     }
 
     /// Ben was in the room, and does not follow what the server repeats.
@@ -1552,6 +2320,144 @@ mod tests {
         }
     }
 
+    /// Anna plays where he is, and has just set this tempo, or presses Play in it.
+    fn hear_of_a_tempo(session: &mut crate::Session, play: &Command, bpm: f64) -> Command {
+        let now = session.sharing.client.as_ref().unwrap().server_time_us();
+        let command = Command {
+            beat: session.playhead() / BEAT + bpm / 60. * AHEAD as f64 / 1e6,
+            bpm,
+            server_time_us: now + AHEAD,
+            ..*play
+        };
+        hear(session, Event::Room(command));
+        command
+    }
+
+    /// Now her edit arrives, too.
+    fn hear_a_tempo(session: &mut crate::Session, bpm: f64) {
+        let bpm = moss_project_model::Bpm::new(bpm).unwrap();
+        let mut anna = crate::support::Rig::new("Anna");
+        anna.core.editor.take_outgoing();
+        anna.edit(|e| e.set_bpm(bpm)).unwrap();
+        let changes = anna.core.editor.take_outgoing().into_iter();
+        let changes = changes.map(|change| moss_sharing::Change {
+            id: change.id.to_bytes(),
+            author: change.author.person.to_bytes(),
+            bytes: change.to_bytes(),
+        });
+        let next = session.editor().seen() + 1;
+        hear(session, Event::Changes((next..).zip(changes).collect()));
+        assert_eq!(session.project().bpm(), bpm);
+    }
+
+    /// Anna sets another tempo, or presses Play in it. The room hears of it at once, but the edit has
+    /// to wait for the disk of the server, and comes when both should have begun already. Then Ben
+    /// goes where she is, and not she where he has waited.
+    #[test]
+    fn who_gets_a_new_tempo_late_goes_to_who_has_set_it() {
+        // At first, a small step leads to nearly the same place in both tempos.
+        for (plays_on, bpm) in [(true, 200.), (true, 125.), (false, 200.)] {
+            let (mut rig, play) = far_into_the_song();
+            let mut clock = moss_sharing::test_relay::Clock::start();
+            let session: &mut crate::Session = &mut rig;
+            if !plays_on {
+                let stop = Command {
+                    playing: false,
+                    ..play
+                };
+                hear(session, Event::Room(stop));
+            }
+            let command = hear_of_a_tempo(session, &play, bpm);
+            let late = Duration::from_millis(500);
+            clock.advance(late);
+            session.advance(late);
+
+            hear_a_tempo(session, bpm);
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            // Whoever waits for a tempo takes the lead after 1.5 s.
+            sharing.room.wrong_since = Some(Instant::now() - Duration::from_secs(2));
+            let client = sharing.client.as_ref().unwrap();
+            sharing.room.tick(core, Some(client), true);
+            assert!(sharing.room.pending.is_none(), "Ben takes the lead");
+            let (here, tempo) = (core.engine.playhead(), core.editor.project().tempo());
+            let heard = client.server_time_us() + lead(core);
+            let apart = ahead(&command, here, heard, tempo) / 1e3;
+            assert!(
+                apart.abs() < 1.,
+                "{apart} ms apart, {bpm} BPM, she plays on: {plays_on}"
+            );
+        }
+    }
+
+    /// The edit comes before the common start, and until then a small step has not moved Ben away.
+    #[test]
+    fn a_small_new_tempo_that_comes_in_time_makes_nobody_jump() {
+        let (mut rig, play) = far_into_the_song();
+        let mut clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        hear_of_a_tempo(session, &play, 125.);
+        hear_a_tempo(session, 125.);
+        let jumps = session.core.jumps;
+        let until = Duration::from_micros(AHEAD as u64);
+        clock.advance(until);
+        session.advance(until);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        assert!(sharing.room.start.is_some());
+        sharing.room.tick(core, sharing.client.as_ref(), true);
+        assert!(sharing.room.start.is_none());
+        assert_eq!(core.jumps, jumps, "he jumps");
+    }
+
+    /// Ben leads, and Anna, who is not in the room, sets another tempo. The server takes longer to
+    /// answer than he waits before he tells the room where he is. If he told it once more meanwhile,
+    /// each answer would be an old one for him, and he would go on telling it for ever.
+    #[test]
+    fn who_tells_the_room_of_a_tempo_waits_for_the_answer() {
+        let (mut rig, play) = far_into_the_song();
+        let mut clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        let mine = Command {
+            controller: session.editor().me().to_bytes(),
+            number: play.number + 1,
+            ..play
+        };
+        hear(session, Event::Room(mine));
+        hear_a_tempo(session, 200.);
+        let mut told = Vec::new();
+        for _ in 0..2 {
+            let late = Duration::from_millis(600);
+            clock.advance(late);
+            session.advance(late);
+            let (sharing, core) = (&mut session.sharing, &mut session.core);
+            sharing.room.wrong_since = Some(Instant::now() - late);
+            sharing.room.tick(core, sharing.client.as_ref(), true);
+            told.push(sharing.room.pending.as_ref().unwrap().server_time_us);
+        }
+        assert_eq!(told[0], told[1], "he tells it once more");
+    }
+
+    /// Ben is 50 ms away, and waits for the next bar line. Then somebody outside the room sets a tempo.
+    /// He has waited long, but not for whoever leads to tell it.
+    #[test]
+    fn who_waits_for_a_bar_line_still_lets_the_leader_tell_a_tempo() {
+        let (mut rig, _) = far_into_the_song();
+        let _clock = moss_sharing::test_relay::Clock::start();
+        let session: &mut crate::Session = &mut rig;
+        let away = session.playhead() + 0.1 * BEAT;
+        session.core.correct_playback(away as Ticks);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.room.wrong_since = Some(Instant::now() - Duration::from_millis(300));
+        sharing.room.tick(core, sharing.client.as_ref(), true);
+        assert!(sharing.room.start.is_some());
+        let long = Duration::from_secs(2);
+        sharing.room.wrong_since = sharing.room.wrong_since.map(|since| since - long);
+        hear_a_tempo(session, 200.);
+        let (sharing, core) = (&mut session.sharing, &mut session.core);
+        sharing.room.tick(core, sharing.client.as_ref(), true);
+        assert!(sharing.room.needs_anchor);
+        assert!(sharing.room.pending.is_none(), "he takes the lead at once");
+    }
+
     /// Nobody plays, and Ben has chosen another cycle without a line. The next one is for all again.
     #[test]
     fn a_cycle_without_a_line_does_not_leave_a_room_that_rests() {
@@ -1765,6 +2671,70 @@ mod tests {
         room.tick_at(&mut rig.core, at, None);
         let gap = ahead(&command, rig.playhead(), heard, &TempoMap::default());
         assert!(gap.abs() < 1_000.0, "{gap} us");
+    }
+
+    /// 25 ms ahead of the room, in a cycle of half a minute.
+    fn waits_for_the_cycle_to_wrap() -> (crate::support::Rig, SharedPlayback, Command) {
+        let mut rig = crate::support::Rig::new("Ben");
+        let command = playing(Some((4.0, 68.0)));
+        let mut room = SharedPlayback {
+            command: Some(command),
+            ..SharedPlayback::default()
+        };
+        rig.core.play_from(ticks(4.05));
+        room.obey(&mut rig.core, command.server_time_us, None);
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        room.tick_at(&mut rig.core, command.server_time_us, None);
+        assert!(room.start.unwrap().is_correction);
+        assert_eq!(room.wrong_since, None);
+        (rig, room, command)
+    }
+
+    /// The room has gone on for five seconds and this computer has not. `last` is what happens
+    /// while the gap lasts. Returns how far this computer is ahead then.
+    fn after_a_long_dropout(last: impl FnOnce(&mut SharedPlayback)) -> (SharedPlayback, f64) {
+        let (mut rig, mut room, command) = waits_for_the_cycle_to_wrap();
+        let (start, now) = (room.start, command.server_time_us + 5 * SECOND);
+        room.tick_at(&mut rig.core, now, None);
+        // One measurement is not enough.
+        assert_eq!((room.start, rig.playhead()), (start, ticks(4.05) as f64));
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        last(&mut room);
+        room.tick_at(&mut rig.core, now, None);
+        let heard = now + lead(&rig.core);
+        let gap = ahead(&command, rig.playhead(), heard, &TempoMap::default());
+        (room, gap)
+    }
+
+    #[test]
+    fn who_falls_far_behind_catches_up_before_the_cycle_wraps() {
+        let (room, gap) = after_a_long_dropout(|_| {});
+        assert!(gap.abs() < 1_000.0, "{gap} us");
+        assert_eq!(room.start, None);
+    }
+
+    #[test]
+    fn a_play_on_its_way_to_the_room_comes_before_catching_up() {
+        let (room, gap) = after_a_long_dropout(|room| {
+            room.pending = Some(Pending {
+                server_time_us: 0,
+                until: Instant::now() + NO_ANSWER,
+                play: Some(ticks(8.0)),
+            });
+        });
+        assert!(gap < -4_000_000.0, "{gap} us");
+        assert!(room.start.is_some());
+    }
+
+    #[test]
+    fn a_small_gap_still_waits_for_the_cycle_to_wrap() {
+        let (mut rig, mut room, _) = waits_for_the_cycle_to_wrap();
+        let seam = room.start.unwrap();
+        room.wrong_since = Some(Instant::now() - Duration::from_secs(1));
+        let here = ticks(67.75) as f64;
+        rig.core.correct_playback(here as Ticks);
+        room.tick_at(&mut rig.core, seam.at - 100_000, None);
+        assert_eq!((room.start, rig.playhead()), (Some(seam), here));
     }
 
     #[test]

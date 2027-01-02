@@ -71,6 +71,10 @@ pub fn text() -> Hsla {
 pub fn text_dim() -> Hsla {
     rgb(0x9a9ea0).into()
 }
+/// The name of a track that nobody hears. It can also be read on the ground of a selected one.
+pub fn text_silent() -> Hsla {
+    rgb(0xa9adaf).into()
+}
 pub fn control() -> Hsla {
     rgb(0x363a3c).into()
 }
@@ -86,6 +90,14 @@ pub fn control_press() -> Hsla {
 pub fn also_selected() -> Hsla {
     rgb(0x2d3133).into()
 }
+/// Of a fader or a slider.
+pub fn handle() -> Hsla {
+    rgb(0xc9cdcf).into()
+}
+/// The same on a track that nobody hears.
+pub fn handle_silent() -> Hsla {
+    rgb(0x787c7e).into()
+}
 /// Of a switch that is on, where its colour means nothing more than that.
 pub fn lit() -> Hsla {
     rgb(0x575c60).into()
@@ -100,6 +112,10 @@ pub fn accent() -> Hsla {
 /// Around the part of the window that gets the keys.
 pub fn focus() -> Hsla {
     accent().opacity(0.6)
+}
+/// What somebody else has in the hand.
+pub const fn other_hand() -> Hsla {
+    hsla(268. / 360., 0.70, 0.74, 1.)
 }
 /// Behind text that is selected or a tool that is on.
 pub fn accent_soft() -> Hsla {
@@ -216,6 +232,13 @@ mod tests {
             }
             let selected = selected(own.wave);
             assert!(contrast(selected, on(text())) >= 4.5);
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_silent_track_can_be_read_on_all_its_grounds() {
+        for ground in [panel(), also_selected(), control()] {
+            assert!(contrast(ground, text_silent()) >= 4.5, "{ground:?}");
         }
     }
 

@@ -2,14 +2,14 @@
 
 use moss_effects::{Effect, Slice as EffectSlice};
 use moss_project_model::{
-    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, PlayNote,
-    Project, Slot, SlotId, Ticks, TrackId, TrackKind,
+    Automated, BuiltIn, Curve, Device, DrawnSteps, EditError, Editor, MidiLights, Project, Slot,
+    SlotId, TrackId, TrackKind,
 };
 use std::collections::BTreeMap;
 
-use crate::presets::{preset_knobs, write_as_a_whole};
+use crate::instrument_presets::device_at;
 use crate::wave_synth::stored;
-use crate::{Session, SessionError, eq_bands};
+use crate::{FactoryDevice, Session, SessionError, eq_bands};
 
 /// `None` if a newer Moss has put it there.
 pub(crate) fn effect_of(device: &BuiltIn) -> Option<Effect> {
@@ -27,7 +27,11 @@ pub(crate) fn device_of(effect: Effect) -> Device {
 /// The knobs of a new effect that should not stand where they usually do. On a bus
 /// that only gets sends, a reverb or a delay gives nothing but its own sound: the
 /// tracks are heard already.
-fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Option<f64>)> {
+pub(crate) fn fitting(
+    project: &Project,
+    track: TrackId,
+    effect: Effect,
+) -> Vec<(u16, Option<f64>)> {
     let is_bus_without_input = project
         .track(track)
         .is_some_and(|strip| strip.kind == TrackKind::Bus && strip.input.is_none());
@@ -36,10 +40,16 @@ fn fitting(project: &Project, track: TrackId, effect: Effect) -> Vec<(u16, Optio
     if !is_bus_without_input || has_tracks {
         return Vec::new();
     }
+    let knobs = only_its_own_sound(effect).into_iter();
+    knobs.map(|(id, value)| (id, Some(value))).collect()
+}
+
+/// Where the knobs of a reverb or a delay stand that gives nothing but its own sound.
+pub(crate) fn only_its_own_sound(effect: Effect) -> Vec<(u16, f64)> {
     let knobs = effect.parameters().iter();
     let knobs = knobs.filter_map(|knob| match knob.name {
-        "Dry" => Some((knob.id, Some(0.0))),
-        "Wet" => Some((knob.id, Some(100.0))),
+        "Dry" => Some((knob.id, 0.0)),
+        "Wet" => Some((knob.id, 100.0)),
         _ => None,
     });
     knobs.collect()
@@ -64,13 +74,7 @@ pub(crate) fn is_one_shot(slot: &Slot) -> bool {
 /// The named controls of an effect or instrument built into this version of Moss. The amounts
 /// of modulations are not among them.
 pub fn parameters(device: &Device) -> Option<&'static [moss_effects::Parameter]> {
-    if let Some(effect) = device.midi_effect() {
-        return Some(midi_parameters(effect));
-    }
-    if let Some(kind) = instrument_of(device) {
-        return Some(kind.parameters());
-    }
-    Some(effect_of(device.built_in()?)?.parameters())
+    Some(FactoryDevice::of(device)?.parameters())
 }
 
 /// The amounts of modulations that a device can have. A song stores only a few of them.
@@ -83,10 +87,7 @@ pub fn modulations(device: &Device) -> &'static [moss_effects::Parameter] {
 
 /// A built-in control, shared by fixed settings and automation.
 pub fn parameter(slot: &Slot, id: u16) -> Option<&'static moss_effects::Parameter> {
-    match instrument_of(&slot.device) {
-        Some(kind) => kind.parameter(id),
-        None => parameters(&slot.device)?.iter().find(|p| p.id == id),
-    }
+    FactoryDevice::of(&slot.device)?.parameter(id)
 }
 
 /// Whether curves can move it. A knob that changes the latency stands still.
@@ -151,6 +152,49 @@ pub(crate) fn set(editor: &mut Editor, of: Automated, value: f64) -> Result<(), 
     }
 }
 
+/// Writes knobs as a whole: a preset with its names, a kit or the sound of a pad. A value that is
+/// there already is written, too: of two people who load two of them at the same time, all hear one
+/// of the two and nobody a mixture. A knob that is where a new device has it goes from the song, but
+/// not the amount of a modulation: at 0 it is still assigned. `None` is where a new device has it.
+/// What already is as it shall be is no step for Cmd-Z.
+pub(crate) fn write_as_a_whole(
+    editor: &mut Editor,
+    label: &str,
+    slot: SlotId,
+    knobs: &[(u16, Option<f64>)],
+    name: Option<&str>,
+    macros: Option<&[String; 4]>,
+) -> Result<(), EditError> {
+    let device = device_at(editor.project(), slot)?;
+    let there = editor.project().slot(slot);
+    let there = there.ok_or(EditError::NoSuchSlot(slot))?;
+    let is_there = |&(id, value): &(u16, Option<f64>)| {
+        let stands = there.knobs.get(&id).copied();
+        let usual = device.usual(id);
+        stands.or(usual) == value.or(usual)
+    };
+    if knobs.iter().all(is_there)
+        && name.is_none_or(|name| name == there.preset)
+        && macros.is_none_or(|names| *names == there.macro_names)
+    {
+        return Ok(());
+    }
+    let stored = |&(id, value): &(u16, Option<f64>)| {
+        (id, value.filter(|value| device.usual(id) != Some(*value)))
+    };
+    let stored: Vec<_> = knobs.iter().map(stored).collect();
+    editor.group(label, |editor| {
+        editor.set_knobs(slot, &stored)?;
+        if let Some(names) = macros {
+            editor.set_macro_names(slot, names)?;
+        }
+        match name {
+            Some(name) => editor.set_preset_name(slot, name),
+            None => Ok(()),
+        }
+    })
+}
+
 impl Session {
     pub fn instrument(&self, slot: SlotId) -> Option<crate::Instrument> {
         instrument_of(&self.project().slot(slot)?.device)
@@ -179,58 +223,9 @@ impl Session {
     }
 
     pub fn load_preset(&mut self, slot: SlotId, index: usize) -> Result<(), SessionError> {
-        Ok(Self::load_preset_in(&mut self.core.editor, slot, index)?)
-    }
-
-    /// Also used inside a larger edit, before the new slot reaches the engine.
-    pub fn load_preset_in(
-        editor: &mut Editor,
-        slot: SlotId,
-        index: usize,
-    ) -> Result<(), EditError> {
-        Self::load_preset_with(editor, slot, index, &[])
-    }
-
-    /// A preset with knobs that somebody wants elsewhere than it has them. `None` is where a new
-    /// device has it. All of it is written at once, or not at all if it stands already: a preset
-    /// that is left out because it stands would let the knobs of somebody else come between.
-    pub fn load_preset_with(
-        editor: &mut Editor,
-        slot: SlotId,
-        index: usize,
-        given: &[(u16, Option<f64>)],
-    ) -> Result<(), EditError> {
-        let there = editor.project().slot(slot);
-        let Slot { device, track, .. } = there.ok_or(EditError::NoSuchSlot(slot))?;
-        let effect = device.built_in().and_then(effect_of);
-        let label = match (effect, instrument_of(device)) {
-            (Some(_), _) => Some("Load Preset"),
-            (None, Some(_)) => Some("Load Instrument Preset"),
-            // The model writes those of a MIDI effect.
-            (None, None) if device.midi_effect().is_some() => None,
-            (None, None) => {
-                return Err(EditError::WrongKind(
-                    "choose an instrument or an effect of Moss",
-                ));
-            }
-        };
-        let none = EditError::OutOfRange("choose a preset in the list");
-        let mut knobs = preset_knobs(device, index).ok_or(none)?;
-        // A bus that only gets sends still gives nothing but the sound of the effect.
-        let fitting = effect.map(|effect| fitting(editor.project(), *track, effect));
-        for (id, value) in fitting.into_iter().flatten() {
-            let knob = knobs.iter_mut().find(|knob| knob.0 == id);
-            if let (Some(knob), Some(value)) = (knob, value) {
-                knob.1 = value;
-            }
-        }
-        knobs.retain(|(id, _)| given.iter().all(|knob| knob.0 != *id));
-        let knobs = knobs.into_iter().map(|(id, value)| (id, Some(value)));
-        let knobs: Vec<_> = knobs.chain(given.iter().copied()).collect();
-        match label {
-            Some(label) => write_as_a_whole(editor, label, slot, &knobs),
-            None => editor.write_midi_preset(slot, &knobs),
-        }
+        let preset = device_at(self.project(), slot)?.presets().get(index);
+        let preset = preset.ok_or(EditError::OutOfRange("choose a preset in the list"))?;
+        self.load_instrument_preset(slot, preset)
     }
 
     /// Initial knob settings for the routing in this snapshot.
@@ -285,12 +280,23 @@ impl Session {
 
     /// Where a knob of one of Moss's own effects is heard now, in its own unit.
     pub fn knob(&self, slot: SlotId, id: u16) -> Option<f64> {
-        Self::knob_in(
-            self.project(),
-            slot,
+        Self::knob_of(
+            self.slot_heard(slot)?,
             id,
             self.moved_to(Automated::Knob(slot, id)),
         )
+    }
+
+    /// The same without the preset that somebody tries here. Agents must not take it for the song.
+    pub fn knob_of_song(&self, slot: SlotId, id: u16) -> Option<f64> {
+        let position = self.moved_to(Automated::Knob(slot, id));
+        Self::knob_in(self.project(), slot, id, position)
+    }
+
+    /// Where a knob is set, including a hand on it.
+    pub fn setting(&self, slot: SlotId, id: u16) -> Option<f64> {
+        let held = self.core.mix.held.get(&Automated::Knob(slot, id)).copied();
+        Self::knob_of(self.slot_heard(slot)?, id, held)
     }
 
     /// Controls in a hand take precedence over the curve during an edit.
@@ -305,7 +311,10 @@ impl Session {
     /// Resolve a normalized hand or curve position against the current edit.
     /// Without a position the fixed value need not make a rounding trip.
     pub fn knob_in(project: &Project, slot: SlotId, id: u16, position: Option<f64>) -> Option<f64> {
-        let slot = project.slot(slot)?;
+        Self::knob_of(project.slot(slot)?, id, position)
+    }
+
+    fn knob_of(slot: &Slot, id: u16, position: Option<f64>) -> Option<f64> {
         let parameter = parameter(slot, id)?;
         if let Some(position) = position {
             let value = parameter.from_unit(position);
@@ -438,8 +447,9 @@ impl Session {
     }
 
     /// What comes out of one of Moss's own effects, for a spectrum: the last frames,
-    /// mono, the oldest first. Returns how many there are. The first call may find
-    /// none, because nobody keeps them until somebody asks.
+    /// mono, the oldest first. Of a Delay it is the echoes alone, and of a Reverb the space before
+    /// Wet. Returns how many there are. The first call may find none, because nobody keeps them
+    /// until somebody asks.
     pub fn effect_output(&self, slot: SlotId, into: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent(into))
@@ -473,21 +483,27 @@ impl Session {
         }
     }
 
-    /// The same for both sides of a Gain.
+    /// The same for both sides of a Gain, of the space of a Reverb and of the echoes of a Delay.
     pub fn effect_output_pair(&self, slot: SlotId, left: &mut [f32], right: &mut [f32]) -> usize {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.recent_pair(left, right))
     }
 
-    /// What a Compressor, a Gate or a Limiter has done since the `seen` slices that a window
-    /// knows, for its picture over time. See [`moss_effects::Controls::since`].
+    /// What any effect but an EQ and a Reverb has done since the `seen` slices that a window
+    /// knows, and where in the song, for its picture over time. See [`moss_effects::Controls::since`].
     pub fn effect_history(&self, slot: SlotId, seen: u64, into: &mut [EffectSlice]) -> u64 {
         let controls = self.sounds.controls(slot);
         controls.map_or(0, |controls| controls.since(seen, into))
     }
 
-    /// How loud a Limiter's sound has been since playing began, or since somebody has called
-    /// [`Self::restart_effect_loudness`].
+    /// See [`moss_effects::Controls::number`]. `None` while the device does not run.
+    pub fn effect_number(&self, slot: SlotId) -> Option<u64> {
+        Some(self.sounds.controls(slot)?.number())
+    }
+
+    /// How loud a Limiter's sound is now, and how loud the song has been since the Limiter was
+    /// loaded or since somebody has called [`Self::restart_effect_loudness`]. Stop, Play and jumps
+    /// end nothing, and what sounds while the song stands does not count.
     pub fn effect_loudness(&self, slot: SlotId) -> Option<moss_effects::Loudness> {
         self.sounds.controls(slot)?.loudness()
     }
@@ -512,7 +528,7 @@ pub fn midi_parameters(fx: crate::MidiEffect) -> &'static [moss_effects::Paramet
                         let unit = match k.id {
                             3003 | 3004 | 3030 | 4003 | 4004 | 4258 | 4320 | 4321 => Unit::Percent,
                             4352..=4354 | 4384 => Unit::Percent,
-                            4002 | 4256 | 4385 => Unit::Ticks,
+                            3052 | 4002 | 4256 | 4385 => Unit::Ticks,
                             4260..=4262 | 4323 | 4324 | 4356 | 4357 => Unit::Key,
                             4388 | 4389 => Unit::Key,
                             3011..=3016 | 3020 | 3043 | 3050 => Unit::Semitones,
@@ -557,6 +573,31 @@ impl Session {
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.set_midi_chord(slot, key, notes)?)
     }
+
+    /// Gives a voice of a Chord another interval, as a step that Cmd-Z takes back. A knob does the
+    /// same without one.
+    pub fn change_chord_voice(
+        &mut self,
+        slot: SlotId,
+        (id, value): (u16, f64),
+    ) -> Result<(), SessionError> {
+        const LABEL: &str = "Change Chord";
+        let there = self
+            .project()
+            .slot(slot)
+            .ok_or(EditError::NoSuchSlot(slot))?;
+        if there.device.midi_effect() != Some(crate::MidiEffect::Chord) {
+            return Err(EditError::WrongKind("choose a Chord slot").into());
+        }
+        let device = FactoryDevice::Midi(crate::MidiEffect::Chord);
+        let voice = device.parameter(id).filter(|_| (3011..=3016).contains(&id));
+        let voice = voice.ok_or_else(|| SessionError::say("There is no such knob."))?;
+        let knobs = [(id, Some(device.stored(voice, value)))];
+        self.drop_hold(slot, &[id]);
+        let write = |e: &mut Editor| write_as_a_whole(e, LABEL, slot, &knobs, None, None);
+        Ok(self.load_over_rides(LABEL, slot, |knob| knob == id, write)?)
+    }
+
     /// Draws steps of an arpeggiator. Until `finished`, only this computer plays them.
     pub fn draw_midi_steps(
         &mut self,
@@ -578,18 +619,8 @@ impl Session {
     /// What a MIDI effect has besides its knobs: the pitches of Chord for each key, and the
     /// drawn steps of an arpeggiator, also while somebody draws them.
     pub fn midi_fields(&self, slot: SlotId) -> BTreeMap<u16, f64> {
-        let project = self.project();
-        let drawn = self.core.mix.drawn.as_ref();
-        project.midi_fields(slot, drawn).unwrap_or_default()
-    }
-    /// What one MIDI effect makes of these notes until this time, with the numbers that
-    /// somebody here holds or draws just now. For the picture in its window.
-    pub fn midi_preview(&self, slot: SlotId, notes: &[PlayNote], until: Ticks) -> Vec<PlayNote> {
-        let mix = &self.core.mix;
-        let held = |of| mix.held.get(&of).copied();
-        let preview = self.project();
-        let preview = preview.midi_preview(slot, held, mix.drawn.as_ref(), notes, until);
-        preview.unwrap_or_default()
+        let fields = |slot| Project::midi_fields(slot, self.core.mix.drawn.as_ref());
+        self.slot_heard(slot).and_then(fields).unwrap_or_default()
     }
     /// What the MIDI effects of a track do just now. See [`Project::midi_place`].
     pub fn midi_lights(&self, track: TrackId) -> Option<&MidiLights> {
@@ -600,5 +631,89 @@ impl Session {
         regions: &[moss_project_model::ClipId],
     ) -> Result<(), SessionError> {
         Ok(self.core.editor.apply_midi_effects(regions)?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::support::Rig;
+    use moss_project_model::StepLane;
+
+    #[test]
+    fn a_stroke_that_ends_where_it_began_leaves_nothing_held() {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let slot = rig
+            .insert_midi_effect(track, crate::MidiEffect::Arpeggiator, None)
+            .unwrap();
+        let lane = StepLane::Velocity;
+        let stroke = |value| DrawnSteps {
+            slot,
+            lane,
+            values: [(0, value)].into(),
+        };
+        let before = rig.editor().history_len();
+
+        rig.draw_midi_steps(stroke(70), false).unwrap();
+        assert_eq!(rig.midi_fields(slot)[&lane.id(0)], 70.);
+        rig.draw_midi_steps(stroke(100), false).unwrap();
+        assert!(rig.core.mix.drawn.is_some());
+        rig.draw_midi_steps(stroke(100), true).unwrap();
+        assert!(rig.core.mix.drawn.is_none());
+        assert!(!rig.midi_fields(slot).contains_key(&lane.id(0)));
+        assert_eq!(rig.editor().history_len(), before);
+        rig.close();
+    }
+
+    #[test]
+    fn changing_a_chord_voice_only_accepts_voices_and_limits_the_interval() {
+        use crate::MidiEffect::{Arpeggiator, Chord};
+        use moss_project_model::UndoScope;
+
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Lead", None))
+            .unwrap();
+        let other = rig.insert_midi_effect(track, Arpeggiator, None).unwrap();
+        let chord = rig.insert_midi_effect(track, Chord, None).unwrap();
+        assert!(rig.change_chord_voice(other, (3001, 2.)).is_err());
+        assert!(rig.change_chord_voice(chord, (4256, 120.)).is_err());
+        rig.change_chord_voice(chord, (3011, -100.)).unwrap();
+        assert_eq!(rig.setting(chord, 3011), Some(-24.));
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Change Chord");
+        assert_eq!(rig.setting(chord, 3011), Some(0.));
+        rig.close();
+    }
+
+    #[test]
+    fn a_curve_moves_the_heard_knob_and_a_hand_moves_both_readings() {
+        let mut rig = Rig::untitled("Anna");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let slot = rig.insert_effect(track, Effect::Reverb, None).unwrap();
+        let id = 2;
+        let knob = Automated::Knob(slot, id);
+        let parameter = Effect::Reverb.parameter(id).unwrap();
+        rig.turn_knobs(slot, &[(id, Some(1.5))]).unwrap();
+        rig.edit(|e| e.add_points(knob, &[(0, 0.75)])).unwrap();
+
+        let heard = parameter.from_unit(0.75);
+        assert_ne!(heard, 1.5);
+        assert_eq!(rig.knob(slot, id), Some(heard));
+        assert_eq!(rig.setting(slot, id), Some(1.5));
+
+        rig.hold(knob, 0.5);
+        let held = Some(parameter.from_unit(0.5));
+        assert_eq!(rig.knob(slot, id), held);
+        assert_eq!(rig.setting(slot, id), held);
+
+        rig.drop_hold(slot, &[id]);
+        assert_eq!(rig.knob(slot, id), Some(heard));
+        assert_eq!(rig.setting(slot, id), Some(1.5));
+        rig.close();
     }
 }

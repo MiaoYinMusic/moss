@@ -4,6 +4,9 @@ use super::*;
 use std::f64::consts::TAU;
 use std::process::Command;
 
+#[cfg(target_os = "macos")]
+use crate::file_sync::with_full_sync_error;
+
 #[cfg(windows)]
 #[path = "../../test-support/links.rs"]
 mod links;
@@ -60,6 +63,38 @@ fn shared_types() {
     check::<Hash>();
     check::<Recorder>();
     check::<MediaError>();
+}
+
+#[test]
+fn a_new_midi_file_publishes_the_same_bytes_as_a_replacement() {
+    let tmp = Temp::new();
+    let song = midi_file::Song {
+        division: 480,
+        ..Default::default()
+    };
+    let new = tmp.path("Keys.mid");
+    let old = tmp.path("Other.mid");
+    fs::write(&old, b"old file").unwrap();
+    midi_file::write_new(&new, &song).unwrap();
+    midi_file::write(&old, &song).unwrap();
+    assert_eq!(fs::read(&new).unwrap(), fs::read(&old).unwrap());
+}
+
+#[test]
+fn a_new_file_keeps_the_file_that_took_its_name_before_publication() {
+    use std::io::Write;
+
+    let tmp = Temp::new();
+    let path = tmp.path("Keys.mid");
+    let mut pending = Pending::new(&tmp.0).unwrap();
+    pending.file.write_all(b"new file").unwrap();
+    pending.file.sync_all().unwrap();
+    fs::write(&path, b"other file").unwrap();
+
+    let error = pending.publish_new(&path).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&path).unwrap(), b"other file");
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
 }
 
 #[test]
@@ -121,6 +156,96 @@ fn float_wav_preserves_samples_and_progress_can_cancel() {
     assert!(read > 0 && read < samples.len());
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_wav_export_uses_an_ordinary_flush_when_needed() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.wav");
+    let samples = [0.25, -0.25];
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        write_wav(&path, &samples, RATE, 2, Format::Float32)
+    })
+    .unwrap();
+    assert_eq!(load(&path).samples.as_ref(), &samples);
+
+    let before = fs::read(&path).unwrap();
+    let failed = with_full_sync_error(io::ErrorKind::StorageFull, || {
+        write_wav(&path, &[0.0; 4], RATE, 2, Format::Float32)
+    });
+    assert!(
+        matches!(failed, Err(MediaError::Io(error)) if error.kind() == io::ErrorKind::StorageFull)
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+}
+
+#[test]
+fn wav_progress_keeps_dither_and_cancellation_keeps_the_old_file() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.wav");
+    let samples = [1.0 / 65_536.0; 2].repeat(50_003);
+    let format = Format::Pcm16;
+    let clipped = write_wav(&path, &samples, RATE, 2, format).unwrap();
+    let before = fs::read(&path).unwrap();
+    let data = &before[44..];
+    let chunk_bytes = 32_768 * 2;
+    assert_ne!(data[..chunk_bytes], data[chunk_bytes..2 * chunk_bytes]);
+    let mut progress = Vec::new();
+    assert_eq!(
+        write_wav_with_progress(&path, &samples, RATE, 2, format, None, |fraction| {
+            progress.push(fraction);
+            true
+        })
+        .unwrap(),
+        clipped
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert!(progress.is_sorted());
+    assert!(progress.iter().any(|&f| 0.0 < f && f < 1.0));
+
+    let mut stopped = 0.0;
+    let result = write_wav_with_progress(&path, &samples, RATE, 2, format, None, |f| {
+        stopped = f;
+        f < 0.5
+    });
+    assert!(matches!(result, Err(MediaError::Cancelled)));
+    assert!((0.5..1.0).contains(&stopped));
+    assert!(matches!(
+        write_wav_with_progress(&path, &[], RATE, 2, format, None, |_| false),
+        Err(MediaError::Cancelled)
+    ));
+    assert!(matches!(
+        write_wav_with_progress(&path, &[0.25, -0.25], RATE, 2, format, None, |f| f == 0.0),
+        Err(MediaError::Cancelled)
+    ));
+    assert_eq!(fs::read(&path).unwrap(), before);
+    assert_eq!(fs::read_dir(&tmp.0).unwrap().count(), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_midi_export_uses_an_ordinary_flush_when_needed() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.mid");
+    let song = midi_file::Song {
+        division: 480,
+        tempos: vec![(0, 500_000)],
+        ..Default::default()
+    };
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        midi_file::write(&path, &song)
+    })
+    .unwrap();
+    assert_eq!(midi_file::read(&path).unwrap(), song);
+
+    let new = tmp.path("new.mid");
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        midi_file::write_new(&new, &song)
+    })
+    .unwrap();
+    assert_eq!(midi_file::read(&new).unwrap(), song);
+}
+
 #[test]
 fn recording_is_complete_before_and_after_finish() {
     let tmp = Temp::new();
@@ -145,6 +270,24 @@ fn recording_is_complete_before_and_after_finish() {
     assert_eq!(finished.samples.as_ref(), samples);
     assert_eq!(peaks, *finished.peaks);
     assert!(Recorder::create(&path, RATE, 2).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_recording_finishes_when_the_disk_needs_an_ordinary_flush() {
+    let tmp = Temp::new();
+    let path = tmp.path("take.caf");
+    let samples = stereo(64);
+    let mut recorder = Recorder::create(&path, RATE, 2).unwrap();
+    recorder.append(&samples).unwrap();
+    let peaks = with_full_sync_error(io::ErrorKind::Unsupported, || recorder.finish()).unwrap();
+    assert_eq!(
+        &fs::read(&path).unwrap()[56..64],
+        &(4 + samples.len() as i64 * 4).to_be_bytes()
+    );
+    let sound = load(&path);
+    assert_eq!(sound.samples.as_ref(), samples.as_slice());
+    assert_eq!(peaks, *sound.peaks);
 }
 
 #[test]
@@ -304,6 +447,27 @@ fn without_a_tempo_a_wav_file_is_the_same_as_before() {
     assert_eq!(fs::read(&path).unwrap(), float);
 }
 
+#[test]
+fn a_wav_at_the_riff_limit_has_room_for_its_header_and_padding() {
+    for (format, width, header) in [
+        (Format::Pcm16, 2, 36),
+        (Format::Pcm24, 3, 36),
+        (Format::Float32, 4, 50),
+    ] {
+        for tempo in [false, true] {
+            let header = header + if tempo { 32 } else { 0 };
+            let last = (u64::from(u32::MAX) - 1 - header) / width;
+            let bytes = last * width;
+            assert_eq!(
+                u64::from(format.wav_riff_size(last, tempo).unwrap()),
+                header + bytes + bytes % 2
+            );
+            assert!(format.wav_riff_size(last + 1, tempo).is_err());
+        }
+    }
+    assert!(Format::Float32.wav_riff_size(u64::MAX, false).is_err());
+}
+
 /// The names of the chunks and what is in them.
 fn chunks(wav: &[u8]) -> Vec<(&[u8], &[u8])> {
     assert_eq!((&wav[..4], &wav[8..12]), (&b"RIFF"[..], &b"WAVE"[..]));
@@ -423,6 +587,19 @@ fn an_m4a_file_has_the_length_the_place_and_the_level() {
     }
     let missing = tmp.path("missing/song.m4a");
     assert!(write_m4a(&missing, &[0.0; 2], RATE, |_| true).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_m4a_export_uses_an_ordinary_flush_when_needed() {
+    let tmp = Temp::new();
+    let path = tmp.path("song.m4a");
+    let samples = music(1_000, RATE);
+    with_full_sync_error(io::ErrorKind::Unsupported, || {
+        write_m4a(&path, &samples, RATE, |_| true)
+    })
+    .unwrap();
+    assert_eq!(load(&path).samples.len(), samples.len());
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -669,6 +846,19 @@ fn store_hashes_exact_bytes_deduplicates_and_detects_corruption() {
     assert!(store.put_file(&folder).is_err());
     assert!(!store.contains(&Hash([0; 32])));
     assert!(!store.verify(&Hash([0; 32])).unwrap());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_imported_audio_file_is_stored_when_the_disk_needs_an_ordinary_flush() {
+    let tmp = Temp::new();
+    let source = tmp.path("take.wav");
+    write_wav(&source, &stereo(64), RATE, 2, Format::Float32).unwrap();
+    let store = Store::open(tmp.path("files")).unwrap();
+    let hash =
+        with_full_sync_error(io::ErrorKind::Unsupported, || store.put_file(&source)).unwrap();
+    let stored = store.path(&hash).unwrap();
+    assert_eq!(fs::read(stored).unwrap(), fs::read(source).unwrap());
 }
 
 #[test]

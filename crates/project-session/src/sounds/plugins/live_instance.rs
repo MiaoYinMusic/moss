@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use moss_audio_engine::{AudioProcessor, MAX_LATENCY};
 use moss_media_files::Store;
 use moss_plugin_host::{Health, PluginError};
-use moss_project_model::{Device, FileHash, SlotId, TrackId};
+use moss_project_model::{ChangeId, Device, Editor, FileHash, SlotId, TrackId};
 
 use super::built_in_effects::{self, BuiltInEffect, TableCurve};
 use super::processor_connection::{ProcessorConnection, ProcessorSlot};
@@ -35,7 +35,7 @@ pub(in crate::sounds) struct Live {
     pub saving_build: Option<Instant>,
     /// Since when it waits to start again for another side chain or output, and when its
     /// settings were last asked for without waiting for a rest.
-    pub saving_route: Option<(Instant, Option<Instant>)>,
+    saving_route: Option<(Instant, Option<Instant>)>,
     pub counted: moss_plugin_host::Timing,
     pub hang_is_counted: bool,
     pub side_chain: bool,
@@ -51,6 +51,7 @@ pub(in crate::sounds) struct Live {
     /// Bypassed when playing the instrument file. See `Project::first_segment`.
     pub is_in_files: bool,
     pub settings: Option<FileHash>,
+    settings_revision: Option<ChangeId>,
     /// The project has no settings and needs them now. Others of an older project
     /// stay away as long as all its renders are right: they would be made again.
     pub first_is_due: bool,
@@ -88,10 +89,11 @@ pub(in crate::sounds) type Leaving = (ProcessorConnection, Box<dyn LoadedPlugin>
 pub(in crate::sounds) struct Running {
     pub plugin: Box<dyn LoadedPlugin>,
     pub parameters: super::parameters::Parameters,
-    /// The settings of the project that it has.
-    pub(in crate::sounds) settings: Option<FileHash>,
-    /// It sounds in another way than these settings: something else has moved its knobs. It
-    /// gets them again, or starts again if there are none.
+    /// The last settings loaded or saved.
+    settings: Option<FileHash>,
+    /// The requested settings that it could not take.
+    refused: Option<FileHash>,
+    /// It has to get its settings again, or start again if there are none.
     is_moved: bool,
     /// The parameters that curves have moved since it got them, also curves that are gone.
     moved: BTreeSet<u32>,
@@ -137,6 +139,8 @@ pub(in crate::sounds) enum Event {
     First(FileHash),
     /// The user has changed the settings, and this is the file with them.
     Changed(FileHash, Option<crate::AgentEdit>),
+    /// The route can change while a save is in flight. Check it when reporting the failure.
+    SaveFailed { notice: String, blocks_route: bool },
     /// The plugin does not run any more.
     Failed {
         /// A sentence for the slot.
@@ -170,6 +174,7 @@ impl Live {
             bypassed: false,
             is_in_files: false,
             settings: None,
+            settings_revision: None,
             first_is_due: false,
             samples: Vec::new(),
             knobs: Vec::new(),
@@ -227,7 +232,7 @@ impl Live {
         match &self.phase {
             _ if self.place.is_none() => true,
             Phase::Waiting | Phase::Starting(..) => false,
-            Phase::Running(running) => self.is_playing() && running.has(self.settings),
+            Phase::Running(running) => self.is_playing() && running.follows(self.settings),
             Phase::Failed(_) => true,
         }
     }
@@ -264,6 +269,7 @@ impl Live {
                 let is_touched = keeper.is_some_and(|it| it.is_touched(&*running.plugin));
                 running.is_moved |= is_moved || is_touched || !running.moved.is_subset(curves);
                 running.is_of_other_song = true;
+                running.refused = None;
             }
             _ => {}
         }
@@ -325,6 +331,9 @@ impl Live {
         let Phase::Running(running) = &mut self.phase else {
             return true;
         };
+        if has_settings && running.keeper.is_some() && !running.follows(self.settings) {
+            return true;
+        }
         let hangs = running.plugin.health() == Health::NotResponding;
         let failed = running
             .keeper
@@ -360,7 +369,7 @@ impl Live {
         let Phase::Running(running) = &mut self.phase else {
             return true;
         };
-        let is_right = self.is_mine && !running.is_of_other_song && running.has(self.settings);
+        let is_right = self.is_mine && !running.is_of_other_song && running.follows(self.settings);
         let Some(keeper) = running.keeper.as_mut().filter(|_| is_right) else {
             return true;
         };
@@ -371,9 +380,6 @@ impl Live {
         let (is_touched, has_failed) = (keeper.is_touched(plugin), keeper.has_failed());
         let is_first = self.saving_route.is_none();
         let (since, asked) = self.saving_route.get_or_insert((now, None));
-        if is_first && is_touched {
-            keeper.complain_again();
-        }
         if is_first && keeper.is_saved(plugin) && plugin.is_editor_open() {
             keeper.look(plugin);
             return false;
@@ -404,6 +410,13 @@ impl Live {
             keeper.hurry(plugin, now);
         }
         false
+    }
+
+    pub(super) fn clear_route_wait(&mut self) {
+        self.saving_route = None;
+        if let Some(keeper) = self.keeper_mut() {
+            keeper.clear_route_warning();
+        }
     }
 
     /// Goes on with loading, with the settings from the project, and with those of
@@ -456,9 +469,8 @@ impl Live {
                 return vec![self.failure(why, true)];
             }
             Err(why) => {
-                // It goes on with what it has.
-                running.settings = self.settings;
-                running.is_moved = false;
+                running.refused = self.settings;
+                running.keeper = Some(PluginStateSaver::after_refusal(&*running.plugin, now));
                 return vec![Event::Notice(format!(
                     "“{}” on “{}” keeps the sound that it had. {why}.",
                     self.device.name(),
@@ -476,6 +488,7 @@ impl Live {
             plugin,
             parameters: Default::default(),
             settings: None,
+            refused: None,
             is_moved: false,
             is_of_other_song: false,
             moved,
@@ -533,7 +546,9 @@ impl Live {
         let Phase::Running(running) = &mut self.phase else {
             return None;
         };
-        let has_settings = running.has(self.settings);
+        if !running.follows(self.settings) {
+            return None;
+        }
         let keeper = running.keeper.as_mut().filter(|_| self.is_mine)?;
         let is_due =
             self.first_is_due || running.parameters.is_setting() || keeper.is_changed_by_hand();
@@ -544,52 +559,82 @@ impl Live {
         {
             return Some(Event::First(settings));
         }
-        if running.parameters.waiting_for_agent() && keeper.is_settled() {
+        if running.parameters.waiting_for_agent() && !keeper.is_hurrying() {
             // The ordered state request behind the set owns this revision.
             // A background save would consume it under the wrong name.
             return None;
         }
-        match keeper.tick(&*running.plugin, store, now)? {
-            // What has come from the project meanwhile counts.
-            Ok(_) if !has_settings => {
-                keeper.take_author();
-                None
-            }
+        let parameters_are_set = !running.parameters.is_setting();
+        match keeper.tick(&*running.plugin, store, now, parameters_are_set)? {
             Ok(settings) => Some(Event::Changed(settings, keeper.take_author())),
-            Err(why) if self.saving_route.is_some() && keeper.is_touched(&*running.plugin) => {
-                Some(Event::Notice(format!(
+            Err(why) => Some(Event::SaveFailed {
+                notice: format!(
                     "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
-                     Until then, the new side chain or output has no effect, and a bounce sounds \
-                     as before the last changes.",
+                     Until then, a bounce sounds as before the last changes.",
                     self.device.name(),
-                    self.track_name
-                )))
-            }
-            Err(why) => Some(Event::Notice(format!(
-                "The settings of “{}” on “{}” cannot be saved: {why}. Moss tries again. \
-                 Until then, a bounce sounds as before the last changes.",
-                self.device.name(),
-                self.track_name
-            ))),
+                    self.track_name,
+                ),
+                blocks_route: keeper.is_touched(&*running.plugin),
+            }),
+        }
+    }
+
+    pub(super) fn request_settings(
+        &mut self,
+        settings: Option<FileHash>,
+        revision: Option<ChangeId>,
+        now: Instant,
+    ) {
+        if (self.settings, self.settings_revision) != (settings, revision) {
+            self.discard_save(now);
+            self.settings = settings;
+            self.settings_revision = revision;
+        }
+    }
+
+    pub(super) fn request_is_current(&self, editor: &Editor) -> bool {
+        editor.project().slot(self.slot).is_some_and(|slot| {
+            slot.state == self.settings
+                && editor.slot_state_revision(self.slot) == self.settings_revision
+                && slot.owner.is_none_or(|owner| owner == editor.me())
+        })
+    }
+
+    pub(super) fn discard_save(&mut self, now: Instant) {
+        if let Phase::Running(running) = &mut self.phase
+            && let Some(keeper) = &mut running.keeper
+        {
+            running.is_moved = true;
+            running.refused = None;
+            running.parameters.forget_agent_requests();
+            running.parameters.hurry_when_set = false;
+            keeper.discard_pending(&*running.plugin, now);
         }
     }
 
     /// These settings of the user are in the project now.
-    pub fn saved(&mut self, settings: FileHash) {
+    pub(super) fn saved(&mut self, settings: FileHash, editor: &Editor) {
         self.settings = Some(settings);
+        self.settings_revision = editor.slot_state_revision(self.slot);
         if let Phase::Running(running) = &mut self.phase {
             running.settings = Some(settings);
+            if running.refused.take().is_some() {
+                running.is_moved = false;
+            }
         }
     }
 
-    /// They are in the store, but the project could not write them down. Returns whether the
-    /// user has to know.
-    pub fn not_saved(&mut self, now: Instant) -> bool {
+    /// They are in the store, but the project could not write them down.
+    pub(super) fn not_saved(&mut self, now: Instant) {
+        if let Some(keeper) = self.keeper_mut() {
+            keeper.not_saved(now);
+        }
+    }
+
+    pub(super) fn keeper_mut(&mut self) -> Option<&mut PluginStateSaver> {
         match &mut self.phase {
-            Phase::Running(running) => {
-                (running.keeper.as_mut()).is_some_and(|keeper| keeper.not_saved(now))
-            }
-            _ => false,
+            Phase::Running(running) => running.keeper.as_mut(),
+            _ => None,
         }
     }
 
@@ -637,9 +682,22 @@ impl Live {
             || self.owes_first()
     }
 
+    pub fn look_in_open_editor(&mut self) {
+        if self.is_mine
+            && self.device.plugin().is_some()
+            && let Phase::Running(running) = &mut self.phase
+            && running.follows(self.settings)
+            && running.plugin.is_editor_open()
+            && let Some(keeper) = &mut running.keeper
+        {
+            keeper.look_after_pending();
+        }
+    }
+
     /// See [`PluginStateSaver::hurry`].
     pub fn hurry(&mut self, now: Instant) {
         if let Phase::Running(running) = &mut self.phase
+            && running.follows(self.settings)
             && let Some(keeper) = &mut running.keeper
             && self.is_mine
         {
@@ -696,7 +754,10 @@ impl Live {
         if let Phase::Running(running) = &mut self.phase {
             let keeper = running.keeper.as_mut();
             let author = keeper.and_then(PluginStateSaver::take_author);
-            running.is_moved |= running.parameters.forget_requests() || author.is_some();
+            if running.parameters.forget_requests() || author.is_some() {
+                running.is_moved = true;
+                running.refused = None;
+            }
         }
     }
 
@@ -711,9 +772,12 @@ impl Live {
 }
 
 impl Running {
-    /// Whether it sounds as these settings say.
-    fn has(&self, settings: Option<FileHash>) -> bool {
-        self.settings == settings && !self.is_moved
+    /// Whether the request is settled and the next save may build on it.
+    pub(super) fn follows(&self, settings: Option<FileHash>) -> bool {
+        match self.refused {
+            Some(refused) => settings == Some(refused),
+            None => self.settings == settings && !self.is_moved,
+        }
     }
 
     /// Gives the plugin the settings of the project, if it has others. The error is
@@ -734,7 +798,7 @@ impl Running {
             self.is_of_other_song = false;
             return Ok(());
         };
-        if self.has(Some(wanted)) {
+        if self.follows(Some(wanted)) {
             self.restore = None;
             self.is_of_other_song = false;
             return Ok(());

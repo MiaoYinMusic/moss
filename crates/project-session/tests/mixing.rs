@@ -10,14 +10,17 @@ use std::time::Duration;
 
 use moss_media_files::{Sound, Store, write_wav};
 use moss_project_model::{
-    Automated, Bend, Bpm, FileHash, MIN_VOLUME_DB, NewNote, NewRecording, Point,
-    TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope, fader_decibels,
-    fader_position, gain_of,
+    Automated, Bend, Bpm, Device, FileHash, MIN_VOLUME_DB, MidiEffect, NewNote, NewRecording,
+    Point, SlotId, StackKind, TICKS_PER_QUARTER as BEAT, Tap, Ticks, TrackId, TrackKind, UndoScope,
+    fader_decibels, fader_position, gain_of,
 };
 use moss_project_session::eq_bands::take_band;
+use moss_project_session::instrument_presets::{
+    InstrumentPreset, Sound as DeviceSound, preset_there,
+};
 use moss_project_session::{
     AutomationMode, BounceRange, Effect, EqBand, EqChannels, EqCurve, EqType, ExportOptions,
-    FileState, Format, Instrument, Session, SharingStatus, preset_knobs, presets,
+    FactoryDevice, FileState, Format, Instrument, Session, SharingStatus, Silence,
 };
 use support::{Rig, TICK, difference, peak, until};
 
@@ -649,6 +652,204 @@ fn a_mute_is_written_until_the_next_click() {
     assert_heard(&mut rig, 0.0);
 }
 
+/// A knob that is written until playback stops, as after a click, hid where a preset puts it.
+#[test]
+fn a_preset_ends_what_goes_on_as_a_hand_has_left_it() {
+    let (threshold, preset, by_hand) = (0, 1, -50.);
+    let put = Effect::Compressor.preset(preset).unwrap();
+    let put = put.iter().find(|knob| knob.0 == threshold).unwrap().1;
+    for mode in [AutomationMode::Touch, AutomationMode::Latch] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+        let of = Automated::Knob(slot, threshold);
+        let (volume, fader) = (Automated::Volume(track), -6.);
+        let usual = rig.knob(slot, threshold);
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(threshold, by_hand)], true)
+            .unwrap();
+        rig.set_value(volume, fader).unwrap();
+        rig.play_for(BAR_TIME);
+
+        assert!(rig.load_preset(slot, usize::MAX).is_err());
+        assert_eq!(rig.knob(slot, threshold), Some(by_hand), "{mode:?}");
+        rig.load_preset(slot, preset).unwrap();
+        rig.play_for(BAR_TIME);
+        let heard = rig.knob(slot, threshold).unwrap();
+        assert!((heard - put).abs() < 1e-6, "{mode:?}: {heard}, not {put}");
+        // What the hand has written stays, and what it has done elsewhere goes on.
+        let knob = Effect::Compressor.parameter(threshold).unwrap();
+        for (tick, value) in [(BAR / 2, put), (BAR * 3 / 2, by_hand), (BAR * 5 / 2, put)] {
+            let there = knob.from_unit(at(&rig, of, tick));
+            assert!((there - value).abs() < 1e-6, "{mode:?}, {tick}: {there}");
+        }
+        assert_eq!(rig.value_of(volume), Some(fader), "{mode:?}");
+
+        // One step for Cmd-Z.
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        assert!(rig.project().points(of).is_empty(), "{mode:?}");
+        assert_eq!(rig.knob(slot, threshold), usual, "{mode:?}");
+    }
+}
+
+/// Write goes on over a curve with what the preset has, and not with what the hand had.
+#[test]
+fn a_preset_moves_the_knobs_that_write_writes() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+    rig.stop();
+    rig.tick();
+    for (tick, value) in [(BAR / 2, -30.), (BAR * 3 / 2, -50.), (BAR * 5 / 2, put)] {
+        let there = knob.from_unit(at(&rig, of, tick));
+        assert!((there - value).abs() < 1e-6, "{tick}: {there}");
+    }
+}
+
+/// Somebody who still holds the knob hears what the hand does, and the preset after that.
+#[test]
+fn a_hand_that_holds_a_knob_goes_on_over_a_preset() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], false).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    rig.load_preset(slot, 1).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    assert_eq!(rig.knob(slot, 0), Some(-50.));
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME);
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    assert!(put > -20. && (rig.knob(slot, 0).unwrap() - put).abs() < 1e-6);
+}
+
+/// Escape gives the knob back to what went on before the hand took it, but not past a preset.
+#[test]
+fn a_pull_that_is_given_up_does_not_bring_back_what_a_preset_has_ended() {
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    for mode in [AutomationMode::Latch, AutomationMode::Write] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+        let of = Automated::Knob(slot, 0);
+        if mode == AutomationMode::Write {
+            rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+                .unwrap();
+        }
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.turn_by_hand(slot, &[(0, -10.)], false).unwrap();
+        rig.play_for(BAR_TIME / 2);
+        rig.load_preset(slot, 1).unwrap();
+        assert_eq!(rig.knob(slot, 0), Some(-10.), "{mode:?}: the hand goes on");
+        rig.play_for(BAR_TIME / 2);
+        rig.drop_hold(slot, &[0]);
+        rig.play_for(BAR_TIME);
+
+        let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+        let heard = rig.knob(slot, 0).unwrap();
+        assert!(
+            put > -20. && (heard - put).abs() < 1e-6,
+            "{mode:?}: {heard}"
+        );
+        rig.stop();
+        rig.tick();
+        for (tick, value) in [(BAR * 3 / 2, -50.), (BAR * 7 / 2, put)] {
+            let there = knob.from_unit(at(&rig, of, tick));
+            assert!((there - value).abs() < 1e-6, "{mode:?}, {tick}: {there}");
+        }
+    }
+}
+
+/// Escape writes what would be there without the pull: each preset from where it was loaded.
+#[test]
+fn presets_that_are_loaded_in_a_pull_stand_from_their_places_on() {
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    let stands = |rig: &Rig| Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    rig.play_from(0);
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -50.)], true).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -10.)], false).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let first = stands(&rig);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 2).unwrap();
+    let second = stands(&rig);
+    rig.play_for(BAR_TIME);
+    rig.drop_hold(slot, &[0]);
+    rig.play_for(BAR_TIME / 2);
+    rig.stop();
+    rig.tick();
+    assert!(first != second && ![first, second].contains(&-50.));
+    let wanted = [
+        (BAR * 3 / 2, -50.),
+        (BAR * 5 / 2, first),
+        (BAR * 7 / 2, second),
+        (BAR * 17 / 4, second),
+    ];
+    for (tick, value) in wanted {
+        let there = knob.from_unit(at(&rig, of, tick));
+        assert!((there - value).abs() < 1e-6, "{tick}: {there}, not {value}");
+    }
+}
+
+/// No preset has the Root of a Transposer, so none changes what is written there.
+#[test]
+fn a_preset_leaves_a_knob_alone_that_it_does_not_have() {
+    let transposer = MidiEffect::Transposer;
+    let index = transposer.knobs().iter().position(|it| it.name == "Root");
+    let id = transposer.knobs()[index.unwrap()].id;
+    for mode in [AutomationMode::Latch, AutomationMode::Write] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = rig.insert_midi_effect(track, transposer, None).unwrap();
+        let (root, by_hand) = (Automated::Knob(slot, id), 7. / 11.);
+        rig.edit(|e| e.add_points(root, &[(0, 1.)])).unwrap();
+        rig.set_automation_mode(&[track], mode);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.set_value(root, by_hand).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.load_preset(slot, 1).unwrap();
+        rig.play_for(BAR_TIME);
+        assert_eq!(rig.value_of(root), Some(by_hand), "{mode:?}");
+        rig.stop();
+        rig.tick();
+        let there = at(&rig, root, BAR * 5 / 2);
+        assert!((there - by_hand).abs() < 1e-6, "{mode:?}: {there}");
+    }
+}
+
 // ---- ways --------------------------------------------------------------------------
 
 #[test]
@@ -684,6 +885,154 @@ fn buses_and_sends_are_heard() {
     assert_heard(&mut rig, (gain_of(-6.0) + gain_of(-12.0)) * gain_of(-20.0));
     rig.edit(|e| e.delete_tracks(&[group, echo])).unwrap();
     assert_heard(&mut rig, gain_of(-20.0));
+}
+
+// ---- silence -----------------------------------------------------------------------
+
+/// `track` is the only one with a sound, so what is heard is what is heard of it.
+#[track_caller]
+fn assert_silence(rig: &mut Rig, track: TrackId, why: Option<Silence>) {
+    assert_eq!(rig.silence(track), why);
+    let [left, right] = heard(rig, Duration::from_millis(150));
+    assert_eq!(left.max(right) < 0.001, why.is_some(), "{left} {right}");
+}
+
+fn mute(rig: &mut Rig, track: TrackId, on: bool) {
+    rig.edit(|e| e.mute_tracks(&[track], on)).unwrap();
+}
+
+fn stack(rig: &mut Rig, tracks: &[TrackId], kind: StackKind) -> TrackId {
+    rig.edit(|e| e.create_track_stack(tracks, kind, ""))
+        .unwrap()
+}
+
+#[test]
+fn a_track_knows_that_a_folder_around_it_is_muted() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let folder = stack(&mut rig, &[voice], StackKind::Folder);
+    let outer = stack(&mut rig, &[folder], StackKind::Folder);
+    rig.play_from(0);
+    assert_silence(&mut rig, voice, None);
+
+    mute(&mut rig, voice, true);
+    assert_silence(&mut rig, voice, Some(Silence::Muted));
+    assert_eq!([folder, outer].map(|id| rig.silence(id)), [None; 2]);
+    mute(&mut rig, voice, false);
+    assert_silence(&mut rig, voice, None);
+
+    mute(&mut rig, folder, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+    assert_eq!(rig.silence(folder), Some(Silence::Muted));
+    assert_eq!(rig.silence(outer), None);
+    // Its own mute is the first thing to look at.
+    mute(&mut rig, voice, true);
+    assert_silence(&mut rig, voice, Some(Silence::Muted));
+    mute(&mut rig, voice, false);
+    mute(&mut rig, folder, false);
+
+    mute(&mut rig, outer, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(outer)));
+    assert_eq!(rig.silence(folder), Some(Silence::Stack(outer)));
+    mute(&mut rig, outer, false);
+    assert_silence(&mut rig, voice, None);
+
+    // On a curve and in a hand.
+    let of = Automated::Mute(folder);
+    let from = [(0, 0.0), (BAR, 1.0), (2 * BAR, 0.0)];
+    rig.edit(|e| e.add_points(of, &from)).unwrap();
+    for (bar, why) in [(0, None), (1, Some(Silence::Stack(folder))), (2, None)] {
+        rig.play_from(bar * BAR + BEAT);
+        rig.play_for(TICK);
+        assert_silence(&mut rig, voice, why);
+    }
+    rig.set_automation_mode(&[folder], AutomationMode::Touch);
+    rig.hold(of, 1.0);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+}
+
+/// Its mute shuts only the way through its bus.
+#[test]
+fn a_track_in_a_muted_summing_stack_is_silent_unless_it_goes_somewhere_else() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let folder = stack(&mut rig, &[voice], StackKind::Folder);
+    let sum = stack(&mut rig, &[folder], StackKind::Summing);
+    let silent = Some(Silence::Stack(sum));
+    mute(&mut rig, sum, true);
+    rig.play_from(0);
+    assert_silence(&mut rig, voice, silent);
+    assert_eq!(rig.silence(folder), silent);
+
+    let (send, echo) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    assert_silence(&mut rig, voice, silent);
+    rig.edit(|e| e.set_send_level(send, -6.0)).unwrap();
+    assert_silence(&mut rig, voice, None);
+    assert_eq!([folder, echo].map(|id| rig.silence(id)), [None; 2]);
+    rig.edit(|e| e.bypass_send(send, true)).unwrap();
+    assert_silence(&mut rig, voice, silent);
+    rig.edit(|e| e.bypass_send(send, false)).unwrap();
+    mute(&mut rig, echo, true);
+    assert_silence(&mut rig, voice, silent);
+    assert_eq!(rig.silence(echo), Some(Silence::Muted));
+
+    rig.edit(|e| e.set_output(&[voice], Some(TrackId::OUTPUT)))
+        .unwrap();
+    assert_silence(&mut rig, voice, None);
+    rig.edit(|e| e.set_output(&[voice], Some(sum))).unwrap();
+    // One sees where the fader is, but not that the stack is muted.
+    rig.edit(|e| e.set_volume(voice, MIN_VOLUME_DB)).unwrap();
+    assert_silence(&mut rig, voice, silent);
+    rig.edit(|e| e.set_volume(voice, 0.0)).unwrap();
+    mute(&mut rig, sum, false);
+    assert_silence(&mut rig, voice, None);
+
+    // This folder shuts the bus, but not what goes past it.
+    let outer = stack(&mut rig, &[sum], StackKind::Folder);
+    mute(&mut rig, outer, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(outer)));
+    mute(&mut rig, echo, false);
+    assert_silence(&mut rig, voice, None);
+    assert_eq!(rig.silence(sum), Some(Silence::Stack(outer)));
+}
+
+#[test]
+fn a_solo_somewhere_else_is_the_last_reason_for_silence() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let folder = stack(&mut rig, &[voice], StackKind::Folder);
+    let (other, _) = rig.add_instrument("Organ");
+    rig.play_from(0);
+    rig.solo_tracks(&[other], true);
+    assert_silence(&mut rig, voice, Some(Silence::Solo));
+    assert_eq!(rig.silence(folder), Some(Silence::Solo));
+    assert_eq!(rig.silence(other), None);
+    mute(&mut rig, folder, true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+    // A solo does not open what is muted.
+    rig.solo_nothing();
+    rig.solo_tracks(&[voice], true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(folder)));
+    mute(&mut rig, folder, false);
+    assert_silence(&mut rig, voice, None);
+}
+
+/// Whoever solos a stack does not want the sends of what is in it.
+#[test]
+fn a_solo_of_a_muted_summing_stack_also_shuts_the_ways_past_it() {
+    let mut rig = Rig::new("Anna");
+    let voice = steady(&mut rig, "Voice");
+    let sum = stack(&mut rig, &[voice], StackKind::Summing);
+    let (send, _) = rig.edit(|e| e.add_send_to_new_bus(voice, "Echo")).unwrap();
+    rig.edit(|e| e.set_send_level(send, -6.0)).unwrap();
+    mute(&mut rig, sum, true);
+    rig.play_from(0);
+    rig.solo_tracks(&[sum], true);
+    assert_silence(&mut rig, voice, Some(Silence::Stack(sum)));
+    // The voice alone takes its echo along.
+    rig.solo_nothing();
+    rig.solo_tracks(&[voice], true);
+    assert_silence(&mut rig, voice, None);
 }
 
 #[test]
@@ -906,6 +1255,24 @@ fn a_reverb_on_a_bus_for_sends_gives_only_its_own_sound() {
     assert_eq!(rig.project().slots(room)[0].id, first);
 }
 
+fn presets(device: &Device) -> &'static [InstrumentPreset] {
+    FactoryDevice::of(device).unwrap().presets()
+}
+
+#[test]
+fn only_the_presets_of_an_effect_and_of_the_wave_synth_have_a_category() {
+    for device in FactoryDevice::all() {
+        let has_one = match device {
+            FactoryDevice::Fx(effect) => effect != Effect::Gain,
+            FactoryDevice::Midi(_) => false,
+            FactoryDevice::Instrument(it) => it == Instrument::WaveSynth,
+        };
+        for preset in device.presets() {
+            assert_eq!(!preset.category().is_empty(), has_one, "{}", preset.name);
+        }
+    }
+}
+
 /// Cmd-Z after a preset brings back every number, and a preset that is there already is no step.
 #[test]
 fn a_preset_of_any_device_is_one_step() {
@@ -922,7 +1289,7 @@ fn a_preset_of_any_device_is_one_step() {
         rig.load_preset(slot, count - 1).unwrap();
         let before = knobs(&rig);
         rig.load_preset(slot, 0).unwrap();
-        for (id, value) in preset_knobs(&device, 0).unwrap() {
+        for (id, value) in presets(&device)[0].knobs() {
             // A drawn step of the Arpeggiator is no knob.
             let stands = rig.knob(slot, id).unwrap_or(value);
             assert_eq!(stands, value, "{name}, {id}");
@@ -930,8 +1297,144 @@ fn a_preset_of_any_device_is_one_step() {
         rig.load_preset(slot, 0).unwrap();
         assert_ne!(knobs(&rig), before, "{name}");
         let undone = rig.undo(UndoScope::Edits).unwrap();
-        assert!(undone.starts_with("Load ") && undone.ends_with("Preset"));
+        assert_eq!(undone, "Load Preset", "{name}");
         assert_eq!(knobs(&rig), before, "{name}");
+    }
+}
+
+fn preset_of(rig: &Rig, slot: SlotId) -> Option<(usize, bool)> {
+    let slot = rig.project().slot(slot).unwrap();
+    preset_there(presets(&slot.device), &DeviceSound::of(rig.project(), slot))
+}
+
+/// The same for a song in which nobody has written down which preset it was.
+fn preset_by_knobs(rig: &Rig, slot: SlotId) -> Option<(usize, bool)> {
+    let slot = rig.project().slot(slot).unwrap();
+    let mut now = DeviceSound::of(rig.project(), slot);
+    now.name.clear();
+    preset_there(presets(&slot.device), &now)
+}
+
+#[test]
+fn the_stored_knobs_say_which_preset_is_there() {
+    let mut rig = Rig::new("Anna");
+    let mut new = vec![];
+    for slot in rig.every_device() {
+        let device = rig.project().slot(slot).unwrap().device.clone();
+        let (name, all) = (device.name(), presets(&device));
+        if let Some((index, is_edited)) = preset_of(&rig, slot) {
+            assert!(!is_edited, "a new {name}");
+            new.push((name.to_string(), all[index].name.as_str()));
+        }
+        for (index, preset) in all.iter().enumerate() {
+            rig.load_preset(slot, index).unwrap();
+            let there = preset_of(&rig, slot);
+            assert_eq!(there, Some((index, false)), "{name}: {}", preset.name);
+            // A Wave Synth has always written down its name.
+            if rig.instrument(slot) == Some(Instrument::WaveSynth) {
+                continue;
+            }
+            assert_eq!(
+                preset_by_knobs(&rig, slot),
+                there,
+                "{name}: {}",
+                preset.name
+            );
+            // An older Moss loads the knobs and leaves the name of the preset before.
+            let other = &all[(index + 1) % all.len()].name;
+            rig.edit(|e| e.set_preset_name(slot, other)).unwrap();
+            assert_eq!(preset_of(&rig, slot), there, "{name}: {}", preset.name);
+        }
+    }
+    // Some new devices are a preset.
+    let is = |device: &str, preset| (device.to_string(), preset);
+    let wanted = [
+        is("Synth", "Soft Saw Keys"),
+        is("Drums", "Studio"),
+        is("Sampler", "Plain Notes"),
+        is("Arpeggiator", "Ascending"),
+        is("Chord", "Major"),
+    ];
+    assert_eq!(new, wanted);
+}
+
+#[test]
+fn a_preset_that_nobody_wrote_down_has_no_name_if_a_new_device_is_as_close() {
+    let mut rig = Rig::new("Anna");
+    let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+    let track = track.unwrap();
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), None);
+    rig.load_preset(slot, 0).unwrap();
+    rig.turn_knobs(slot, &[(0, Some(-21.5))]).unwrap();
+    assert_eq!(preset_of(&rig, slot), Some((0, true)));
+    assert_eq!(preset_by_knobs(&rig, slot), Some((0, true)));
+    // Many disks take “rock” and “Rock” for the same file, so somebody can have changed the letters.
+    let name = presets(&rig.project().slot(slot).unwrap().device)[0]
+        .name
+        .to_uppercase();
+    rig.edit(|e| e.set_preset_name(slot, &name)).unwrap();
+    assert_eq!(preset_of(&rig, slot), Some((0, true)));
+
+    // Headroom only sets Gain to -6 dB. So -7 dB is one knob away from it, and from a new Gain.
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    rig.load_preset(slot, 0).unwrap();
+    assert_eq!(preset_by_knobs(&rig, slot), Some((0, false)));
+    rig.turn_knobs(slot, &[(0, Some(-7.))]).unwrap();
+    assert_eq!(preset_by_knobs(&rig, slot), None);
+    assert_eq!(preset_of(&rig, slot), Some((0, true)));
+}
+
+/// Many presets of the MIDI effects differ in one or two knobs. So one that is turned can be as
+/// close to another preset, and nobody has loaded that one.
+#[test]
+fn one_turned_knob_never_gives_a_preset_the_name_of_another_one() {
+    let mut rig = Rig::new("Anna");
+    let mut wrong = vec![];
+    for slot in rig.every_device() {
+        let slot = rig.project().slot(slot).unwrap();
+        let mut now = DeviceSound::of(rig.project(), slot);
+        let all = presets(&slot.device);
+        for (index, preset) in all.iter().enumerate() {
+            now.knobs = preset.knobs().into_iter().collect();
+            for (id, value) in now.knobs.clone() {
+                now.knobs.insert(id, value + 1.);
+                let there = preset_there(all, &now);
+                if let Some((other, true)) = there.filter(|there| there.0 != index) {
+                    let (device, other) = (slot.device.name(), &all[other].name);
+                    wrong.push(format!("{device}: {}, {id}: {other}", preset.name));
+                }
+                now.knobs.insert(id, value);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// On a bus that only gets sends, a preset puts Dry and Wet elsewhere.
+#[test]
+fn a_preset_on_a_bus_keeps_its_name_also_when_a_track_plays_into_it_later() {
+    for effect in [Effect::Delay, Effect::Reverb] {
+        let mut rig = Rig::new("Anna");
+        let voice = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
+        let voice = voice.unwrap();
+        let (_, room) = rig.edit(|e| e.add_send_to_new_bus(voice, "Room")).unwrap();
+        let slot = rig.insert_effect(room, effect, None).unwrap();
+        assert_eq!(preset_of(&rig, slot), None, "a new {}", effect.name());
+        for index in 0..effect.presets().len() {
+            rig.load_preset(slot, index).unwrap();
+            assert_eq!(preset_of(&rig, slot), Some((index, false)));
+        }
+        rig.load_preset(slot, 1).unwrap();
+        rig.edit(|e| e.set_output(&[voice], room)).unwrap();
+        assert_eq!(preset_of(&rig, slot), Some((1, false)));
+        // Now it puts them elsewhere, and one of them alone where they were is an edit.
+        rig.load_preset(slot, 1).unwrap();
+        assert_ne!(rig.knob(slot, 11), Some(100.));
+        assert_eq!(preset_of(&rig, slot), Some((1, false)));
+        rig.turn_knobs(slot, &[(11, Some(100.))]).unwrap();
+        assert_eq!(preset_of(&rig, slot), Some((1, true)));
     }
 }
 
@@ -1344,6 +1847,131 @@ fn a_gesture_with_two_knobs_is_one_step_of_the_history() {
     assert_eq!(rig.knob(eq, gain), Some(on_curve));
     assert_eq!(rig.knob(eq, frequency), Some(700.0));
     assert_eq!(rig.project().points(of).len(), 1);
+}
+
+#[test]
+fn dropping_a_touch_leaves_no_points_or_history_step() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let before = rig.knob(slot, 0);
+    let steps = rig.history().len();
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.play();
+    rig.play_for(5 * TICK);
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.play_for(10 * TICK);
+    assert!(rig.is_writing(knob));
+    assert_ne!(rig.knob(slot, 0), before);
+
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && !rig.is_writing(knob));
+    assert_eq!(rig.knob(slot, 0), before);
+    assert!(rig.project().points(knob).is_empty());
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn dropping_a_second_pull_restores_the_latched_ride() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let first = parameter.to_unit(-6.);
+    let second = parameter.to_unit(-24.);
+    rig.set_automation_mode(&[track], AutomationMode::Latch);
+    rig.play();
+    rig.play_for(5 * TICK);
+    let start = rig.playhead() as Ticks;
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.turn_by_hand(slot, &[(0, -6.)], true).unwrap();
+    rig.play_for(10 * TICK);
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(10 * TICK);
+    assert_eq!(rig.value_of(knob), Some(second));
+
+    let steps = rig.history().len();
+    rig.drop_hold(slot, &[0]);
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && rig.is_writing(knob));
+    assert_eq!(rig.history().len(), steps);
+    assert_eq!(rig.value_of(knob), Some(first));
+    rig.play_for(10 * TICK);
+    let end = rig.playhead() as Ticks;
+    rig.stop();
+    rig.tick();
+    assert_eq!(at(&rig, knob, start), first);
+    assert_eq!(at(&rig, knob, end - 1), first);
+    assert!(!values(&rig, knob).contains(&second));
+}
+
+#[test]
+fn dropping_a_pull_keeps_the_pass_that_the_cycle_closed() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let value = Effect::Gain.parameter(0).unwrap().to_unit(-6.);
+    rig.set_automation_mode(&[track], AutomationMode::Touch);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play();
+    rig.play_for(BAR_TIME / 2);
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    rig.play_for(3 * BAR_TIME / 4);
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), value);
+    let before = rig.project().points(knob);
+    let steps = rig.history().len();
+
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(5 * TICK);
+    rig.drop_hold(slot, &[0]);
+    assert!(!rig.is_held(knob) && !rig.is_writing(knob));
+    assert_eq!(rig.project().points(knob), before);
+    assert_eq!(rig.history().len(), steps);
+}
+
+#[test]
+fn dropping_a_pull_after_wrap_resumes_write_from_the_cycle_start() {
+    let mut rig = Rig::new("Anna");
+    let track = TrackId::OUTPUT;
+    let slot = rig.insert_effect(track, Effect::Gain, None).unwrap();
+    let knob = Automated::Knob(slot, 0);
+    let parameter = Effect::Gain.parameter(0).unwrap();
+    let first = parameter.to_unit(-6.);
+    let second = parameter.to_unit(-24.);
+    rig.edit(|e| e.add_points(knob, &[(0, first)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.set_cycle(Some((BAR, 2 * BAR)), true);
+    rig.play_from(BAR + BEAT);
+    rig.play_for(BAR_TIME / 4);
+    assert!(!rig.is_held(knob) && rig.is_writing(knob));
+    rig.turn_by_hand(slot, &[(0, -24.)], false).unwrap();
+    rig.play_for(3 * BAR_TIME / 4);
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), second);
+
+    rig.drop_hold(slot, &[0]);
+    let points = rig.being_written(knob).unwrap();
+    assert_eq!(points[0], (BAR, first));
+    assert!(points.iter().all(|&(_, value)| value == first));
+    assert_eq!(at(&rig, knob, 2 * BAR - 1), second);
+}
+
+#[test]
+fn dropping_a_stopped_knob_keeps_its_setting_without_an_edit() {
+    let mut rig = Rig::new("Anna");
+    let slot = rig
+        .insert_effect(TrackId::OUTPUT, Effect::Gain, None)
+        .unwrap();
+    let before = rig.knob(slot, 0);
+    let steps = rig.history().len();
+    rig.turn_by_hand(slot, &[(0, -6.)], false).unwrap();
+    assert_ne!(rig.knob(slot, 0), before);
+
+    rig.drop_hold(slot, &[0]);
+    assert_eq!(rig.knob(slot, 0), before);
+    assert_eq!(rig.history().len(), steps);
 }
 
 #[test]

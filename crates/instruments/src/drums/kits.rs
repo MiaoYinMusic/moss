@@ -546,7 +546,7 @@ const KITS: [Kit; 14] = [
     },
     Kit {
         name: "Hand Drums",
-        good_for: "Percussion beside another kit",
+        good_for: "Percussion to add",
         whole: &[(All::Vary, 60.), (All::Drive, 11.), (All::Level, 3.4)],
         each: &[],
         pads: &[

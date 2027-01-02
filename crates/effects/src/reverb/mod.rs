@@ -17,14 +17,14 @@ mod tank;
 use crate::cells::{CELL, Glide, Ring, STEPS};
 use crate::parameter::beats;
 use crate::{Dsp, Frame, Seen, Settings};
-pub use curves::{Echoes, reverb_cuts, reverb_decay, reverb_echoes};
+pub use curves::{Echoes, reverb_cuts, reverb_decay, reverb_echoes, reverb_wash};
 use diffusion::Diffusion;
 use ducker::Ducker;
 use early::Early;
 pub use presets::PRESETS;
 use spaces::{SPACES, Shape, Space};
 use std::array::from_fn;
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, LN_10, PI, SQRT_2};
+use std::f64::consts::{FRAC_PI_2, LN_10, PI, SQRT_2};
 use tank::{Loss, NO_LOSS, Tank, WIDEST};
 
 const LINES: usize = 16;
@@ -273,7 +273,8 @@ pub(super) struct Reverb {
     still: usize,
     /// Cells since input above SILENCE, or `usize::MAX` if none has come in.
     since_input: usize,
-    wet: [f32; CELL],
+    /// Both sides before Wet, for a window.
+    wet: Stereo,
 }
 
 impl Reverb {
@@ -314,7 +315,7 @@ impl Reverb {
             ringing: 0.,
             still: 0,
             since_input: usize::MAX,
-            wet: [0.; CELL],
+            wet: [[0.; CELL]; 2],
         }
     }
 
@@ -427,9 +428,10 @@ impl Reverb {
             }
             let middle = 0.5 * (y[0] + y[1]);
             let side = 0.5 * (y[0] - y[1]) * width;
-            self.wet[t] = middle;
-            l[t] = dry * l[t] + wet * (middle + side);
-            r[t] = dry * r[t] + wet * (middle - side);
+            let space = [middle + side, middle - side];
+            [self.wet[0][t], self.wet[1][t]] = space;
+            l[t] = dry * l[t] + wet * space[0];
+            r[t] = dry * r[t] + wet * space[1];
         }
         self.cut_states = [low, high];
     }
@@ -504,8 +506,7 @@ impl Dsp for Reverb {
         };
         self.tank.shimmer.share.set([climbs as f32], quick);
 
-        let open = 1. - share(knob::DIFFUSION);
-        let (sin, cos) = (FRAC_PI_4 * (1. - open * open)).sin_cos();
+        let [cos, sin] = diffusion::mixes(share(knob::DIFFUSION));
         self.diffusion.angle.set([cos as f32, sin as f32], quick);
         let smear = 0.5 * share(knob::DIFFUSION);
         self.early.smear_factor.set([smear as f32], quick);
@@ -590,8 +591,8 @@ impl Dsp for Reverb {
         }
     }
 
-    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> f32 {
-        self.wet[i]
+    fn picture(&self, i: usize, _: &[f32], _: &[f32]) -> [f32; 2] {
+        self.wet.map(|side| side[i])
     }
 
     fn has_pending_echo(&self) -> bool {
@@ -613,6 +614,10 @@ impl Dsp for Reverb {
             reduction: self.ducker.reduction as f32,
             ..Seen::default()
         }
+    }
+
+    fn is_held(&self) -> bool {
+        self.is_held
     }
 
     fn at_rest(&self) -> bool {

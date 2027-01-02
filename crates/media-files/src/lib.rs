@@ -4,6 +4,8 @@
 #[cfg_attr(not(target_os = "macos"), path = "decode_audio_linux.rs")]
 mod decode_audio;
 mod file_store;
+#[path = "../../file_sync.rs"]
+mod file_sync;
 pub mod midi_file;
 mod peaks;
 mod record_and_export;
@@ -16,7 +18,9 @@ pub use decode_audio::{
 };
 pub use file_store::{Hash, Store};
 pub use peaks::{Channel, Peaks};
-pub use record_and_export::{Format, LoopInfo, Recorder, write_wav, write_wav_with};
+pub use record_and_export::{
+    Format, LoopInfo, Recorder, write_wav, write_wav_with, write_wav_with_progress,
+};
 pub use resample::to_44100;
 pub use write_m4a::write_m4a;
 
@@ -123,6 +127,29 @@ impl Pending {
         }
         self.path.clear();
         Ok(())
+    }
+
+    fn check_absent(path: &Path) -> io::Result<()> {
+        match path.symlink_metadata() {
+            Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn publish_new(self, path: &Path) -> io::Result<()> {
+        match fs::hard_link(&self.path, path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
+            Err(_) => {
+                // Some removable volumes have no hard links. As with audio export,
+                // check again just before renaming the complete file.
+                static RENAMING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _renaming = RENAMING.lock().unwrap();
+                Self::check_absent(path)?;
+                self.publish(path)
+            }
+        }
     }
 }
 

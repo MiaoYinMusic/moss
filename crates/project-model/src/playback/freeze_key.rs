@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use sha2::{Digest, Sha256};
 
-use crate::playback::algorithms::Algorithms;
-use crate::playback::track_renders::PassageSound;
+use crate::playback::algorithms::Hashed;
+use crate::playback::track_renders::{PassageSound, Stretch};
 use crate::project::logarithms::Logarithms;
 use crate::{
     Clip, Device, FileHash, MAX_TIME, ParseHashError, Project, Slot, Ticks, TrackId, TrackKind,
@@ -17,7 +17,7 @@ use crate::{
 /// file would sound the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FreezeKey {
-    /// What lies on the track: its regions as they are heard, its instrument and its inserts.
+    /// What the track plays: its regions as they are heard, its instrument and its inserts.
     pub(crate) own: [u8; 32],
     /// What it follows: the tempo in the first half, and the time signatures and everything that
     /// its side chains hear in the second.
@@ -77,7 +77,7 @@ impl Project {
         if !self.track(track)?.kind.has_clips() || self.output_mask(track) != 0 {
             return None;
         }
-        self.clips_on(track).next()?;
+        self.played_on(track).next()?;
         let mut hash = Sha256::new();
         // Another number if Moss plays the same track in another way.
         hash.update(b"moss freeze 1\0");
@@ -117,12 +117,12 @@ impl Project {
     /// The strips that the side chains of a track hear, directly or through others.
     pub fn steering(&self, track: TrackId) -> BTreeSet<TrackId> {
         let slots = self.slots(track).iter().filter(|slot| !slot.bypassed);
-        self.upstream(slots.filter_map(|slot| slot.side_chain))
+        self.upstream(slots.filter_map(|slot| self.heard_side_chain(slot)))
     }
 
     /// Where the file of a track ends at the latest. Nothing that comes later is in it.
     pub fn freeze_end(&self, track: TrackId) -> Option<Ticks> {
-        let clips = self.clips_on(track).filter(|clip| !clip.muted);
+        let clips = self.played_on(track).filter(|clip| !clip.muted);
         let end = clips.map(|clip| clip.repeats_until).max()?;
         let tail = self.tempo.ticks_for_seconds(end, LONGEST_TAIL_SECONDS);
         Some(end + tail.ceil() as Ticks)
@@ -136,7 +136,7 @@ impl Project {
             let mut curves = self
                 .automated_knobs(slot.id)
                 .filter_map(|of| self.heard_curve(of));
-            slot.side_chain.is_some()
+            self.heard_side_chain(slot).is_some()
                 || curves.any(|curve| curve.points().last().is_some_and(|p| p.0 > tick))
         })
     }
@@ -151,7 +151,13 @@ impl Project {
         end: Ticks,
         hash: &mut Sha256,
     ) -> Option<()> {
-        self.hash_route(id, strips, 0, end, Logarithms::SAME_EVERYWHERE, hash)?;
+        self.hash_route(
+            id,
+            strips,
+            Stretch::to_the_end(0, end, Hashed::Now),
+            Logarithms::SAME_EVERYWHERE,
+            hash,
+        )?;
         if let Some((from, pair)) = self.track(id)?.input {
             hash.update(from.raw().to_le_bytes());
             hash.update([pair]);
@@ -180,9 +186,10 @@ impl Project {
         hash.update((passages.len() as u64).to_le_bytes());
         for passage in &passages {
             hash.update(passage.start.to_le_bytes());
-            hash.update(
-                postcard::to_stdvec(&self.hashed_pieces(passage, Algorithms::Numbered)?).ok()?,
-            );
+            hash.update(postcard::to_stdvec(&self.hashed_pieces(passage, Hashed::Now)?).ok()?);
+            if let Some(algorithm) = passage.slicing_algorithm() {
+                hash.update(algorithm);
+            }
             match &passage.sound {
                 // Another render of the same notes can be another performance.
                 PassageSound::Notes { version, .. } => {
@@ -208,7 +215,7 @@ impl Project {
 
     /// What the instrument of the track plays by itself.
     fn hash_music(&self, track: TrackId, end: Ticks, hash: &mut Sha256) -> Option<()> {
-        let clips = self.clips_on(track);
+        let clips = self.played_on(track);
         let clips: Vec<_> = clips.filter(|c| !c.muted && plays_live(c)).collect();
         let mut music = self.performance_of(clips.iter().copied());
         self.process_midi(track, &mut music, clips);
@@ -241,14 +248,14 @@ impl Project {
             plugin_build: None,
             ..slot.clone()
         };
-        hash.update(self.settings_hash(&slot, 0, end, Algorithms::Numbered)?);
+        hash.update(self.settings_hash(&slot, Stretch::to_the_end(0, end, Hashed::Now))?);
         if let Device::Instrument { number: 3, .. } = slot.device {
             // The Wave Synth. Versions that do not know it froze silence under the key without
             // this. Another number if Moss plays the same settings in another way, also if only one
             // of the effects of the mixer does that it plays inside.
             hash.update(b"wave 1");
         }
-        if let Some(source) = slot.side_chain {
+        if let Some(source) = self.heard_side_chain(&slot) {
             hash.update(b"side chain");
             hash.update(source.raw().to_le_bytes());
         }

@@ -921,7 +921,7 @@ impl Editor {
                 check_amount(kind, value)?;
             }
             let events = lane_of(&editor.project.controls(source), kind);
-            let lane = pass.before_write(editor, &range, events.into_iter());
+            let lane = pass.before_write(editor, &range, events.iter().copied());
             let old = crate::Curve::of(kind.motion(), &lane);
             if old.is_none() && points.is_empty() {
                 return Ok(());
@@ -943,9 +943,7 @@ impl Editor {
             if !step && left >= 0 && !lane.iter().any(|c| c.tick == left) {
                 new.insert(left, (was(left), Bend::STRAIGHT));
             }
-            if let Some(point) = lane.iter().rfind(|c| c.tick <= left) {
-                editor.bend_line(point, bend(point.tick, left));
-            }
+            editor.bend_before_write(&events, &lane, left, bend);
             if !lane.iter().any(|c| c.tick == right) {
                 // The line that is cut goes on behind the range.
                 new.insert(right, (was(right), bend(right, MAX_TIME)));

@@ -19,6 +19,15 @@ use crate::{Address, TlsOptions};
 thread_local! {
     pub(crate) static CLOCK: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
     pub(crate) static OFFSET: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+    /// In nanoseconds. Many short steps in microseconds would add up to a clock that is late.
+    pub(crate) static NOW: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) };
+}
+
+/// From now on, the clock of this computer only goes on with this for the clients on this thread.
+/// They still have to find out how far the clock of the server is away from it.
+pub fn pass(time: Duration) {
+    let now = NOW.get().unwrap_or_else(|| 1_000 * wire::now());
+    NOW.set(Some(now + time.as_nanos() as i64));
 }
 
 /// How wrong the last client was that has worked out the time of the server on this thread, or
@@ -150,7 +159,7 @@ pub struct Relay {
 struct Wish {
     /// How many more bytes may go to the server.
     room: AtomicU64,
-    held: Mutex<Option<Held>>,
+    held: Mutex<Option<Hold>>,
     /// The clock of the server is so late, in microseconds.
     late: AtomicI64,
     is_cut: AtomicBool,
@@ -166,6 +175,13 @@ pub enum Held {
     People,
     /// The time of the server.
     Pong,
+    /// The numbered changes of the song.
+    History,
+}
+
+struct Hold {
+    kind: Held,
+    reached: bool,
 }
 
 impl Relay {
@@ -260,7 +276,19 @@ impl Relay {
 
     /// Holds this back from whoever connects after the first call, until this says something else.
     pub fn hold(&self, held: Option<Held>) {
-        *self.wish.held.lock().unwrap() = held;
+        *self.wish.held.lock().unwrap() = held.map(|kind| Hold {
+            kind,
+            reached: false,
+        });
+    }
+
+    pub fn has_reached_hold(&self) -> bool {
+        self.wish
+            .held
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|hold| hold.reached)
     }
 
     /// For whoever connects from now on, the clock of the server is so fast. It is the same if
@@ -399,14 +427,20 @@ struct Replies<'a> {
 }
 
 impl Replies<'_> {
-    fn is_held(&self, reply: &Reply) -> bool {
+    fn hit_hold(&self, reply: &Reply) -> bool {
         let kind = match reply {
             Reply::Room(_) => Held::Room,
             Reply::People(_) => Held::People,
-            Reply::Pong { .. } => Held::Pong,
+            Reply::Pong { t0, .. } if t0.saturating_abs() != wire::RESTORE_ROOM_PING => Held::Pong,
+            Reply::Change(..) => Held::History,
             _ => return false,
         };
-        *self.wish.held.lock().unwrap() == Some(kind)
+        let mut held = self.wish.held.lock().unwrap();
+        let Some(hold) = held.as_mut().filter(|hold| hold.kind == kind) else {
+            return false;
+        };
+        hold.reached |= self.ready.is_empty();
+        true
     }
 }
 
@@ -418,7 +452,7 @@ impl Read for Replies<'_> {
                 && let Some(message) = self.bytes.get(4..end)
             {
                 match wire::decode(message) {
-                    Ok(reply) if self.is_held(&reply) => {
+                    Ok(reply) if self.hit_hold(&reply) => {
                         if !self.ready.is_empty() {
                             break;
                         }

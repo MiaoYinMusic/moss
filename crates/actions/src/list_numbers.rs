@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
+use std::sync::Arc;
 
 use moss_project_model::{Clip, ClipId, FileHash, Note, ObjectId, Project, SAME_HIT, TakeId};
 
@@ -121,7 +122,7 @@ impl Told {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Known {
     rows: BTreeMap<usize, Row>,
     /// It was told more than this, which no longer counts.
@@ -130,7 +131,7 @@ struct Known {
 }
 
 /// All numbers of one connection. Another one starts from nothing.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ListNumbers {
     lists: BTreeMap<Key, Known>,
     previous: BTreeSet<Key>,
@@ -139,6 +140,10 @@ pub(crate) struct ListNumbers {
 }
 
 impl ListNumbers {
+    fn row(&self, key: &Key, n: usize) -> Option<Row> {
+        self.lists.get(key)?.rows.get(&n).copied()
+    }
+
     /// A take heard here may have been started by somebody else.
     pub fn take_number(&mut self, clip: ClipId, take: TakeId, place: usize) -> usize {
         let row = Row::Id(take.into());
@@ -253,7 +258,7 @@ impl ListNumbers {
 #[derive(Default)]
 pub(crate) struct Numbering {
     /// The project before the first action, if there is more than one.
-    pub before: Option<Project>,
+    pub before: Option<Arc<Project>>,
     /// Lists as they were then, as soon as one is asked for.
     start: BTreeMap<Key, Vec<Row>>,
     pub told: Told,
@@ -302,7 +307,7 @@ impl ActionContext<'_> {
         let key = (c.id, list);
         let now = self.rows(self.project(), c, list)?;
         if !self.numbers.start.contains_key(&key) {
-            let before = self.numbers.before.as_ref();
+            let before = self.numbers.before.as_deref();
             let there = before.and_then(|p| Some((p, p.clip(c.id)?)));
             let start = there.map(|(p, c)| self.rows(p, c, list)).transpose()?;
             // An earlier action can have made the region or filled it.
@@ -328,6 +333,12 @@ impl ActionContext<'_> {
         let mut used = BTreeMap::new();
         let mut found = Vec::new();
         for n in numbers {
+            if (self.sent_with).is_some_and(|sent| sent.row(&key, n) != self.known.row(&key, n)) {
+                return Err(Problem::new(format!(
+                    "The numbers of {id} have changed while this request waited, so {} {n} is not certain. {again}",
+                    kind.to_lowercase()
+                )));
+            }
             let row = match known.and_then(|known| known.rows.get(&n)) {
                 Some(row) => *row,
                 None if self.known.previous.contains(&key) => {

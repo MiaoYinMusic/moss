@@ -49,6 +49,7 @@ use crate::state::{Core, media_hash};
 use crate::{FileState, Job, Notice, Offer, Profile, SessionError};
 use file_transfers::Files;
 use local_server::{Closed, LocalServer};
+pub use presence::Hand;
 use presence::People;
 use settling::{Settling, Told};
 pub(crate) use shared_playback::lead;
@@ -64,6 +65,9 @@ const QUIET: Duration = Duration::from_secs(2);
 /// If more changes than this come in one tick, others probably follow. The server sends up to
 /// 64 at once.
 const MANY_CHANGES: usize = 32;
+
+/// The number of a shared project, and its invitation as soon as others can have it.
+pub type SharedAs = (moss_sharing::Id, Option<String>);
 
 /// How long the editor waits for more of them.
 const COLLECTING: Duration = Duration::from_millis(500);
@@ -85,8 +89,8 @@ const CATCHING_UP: Duration = Duration::from_secs(10);
 /// How often it looks whether that is here. It reads folders for that.
 const LOOKING: Duration = Duration::from_millis(100);
 
-/// After the server here has let the others in again, they are back within this time, and with them
-/// what they have done meanwhile. The longest pause between two tries of a client is 5 seconds.
+/// Gives the others time to reconnect and send their status and edits. The longest pause between
+/// two tries of a client is 5 seconds, before time for the connection itself.
 const COMING_BACK: Duration = Duration::from_secs(6);
 
 const NOT_UP_TO_DATE: &str = "Not everything has arrived from the others yet. Wait a moment, and \
@@ -169,6 +173,7 @@ struct Move {
     without: usize,
     look_at: Instant,
     until: Instant,
+    looked_late: bool,
 }
 
 struct Creation {
@@ -236,7 +241,8 @@ impl Sharing {
         if let Some(folder) = core.editor.folder()
             && let Some(old) = invite::left_behind(folder)
             && (!is_from_here(core, &old)
-                || local_server::retire(&core.profile, &old.project).is_ok())
+                || (invite::flush(folder).is_ok()
+                    && local_server::retire(&core.profile, &old.project).is_ok()))
         {
             invite::forget_former(folder);
         }
@@ -395,7 +401,7 @@ impl Sharing {
         if self.listing_wish == Some(true) {
             self.listing_wish = None;
         }
-        self.people.forget();
+        self.people.forget(Instant::now());
         self.room.connection_lost(core);
         core.changed.sharing = true;
     }
@@ -431,8 +437,8 @@ impl Sharing {
 
     /// First in each tick: changes of others go into `core.editor`, files that have
     /// arrived into `core.store`. Both can be in there when this returns. In the
-    /// room, the transport follows.
-    pub fn receive(&mut self, core: &mut Core) {
+    /// room, the transport follows. Returns whether it had a start scheduled this tick.
+    pub fn receive(&mut self, core: &mut Core) -> bool {
         self.new_listing(core);
         self.follow_route(core);
         if self.retry_at.is_some_and(|at| Instant::now() >= at) {
@@ -446,24 +452,24 @@ impl Sharing {
                         Address::Local(_) => LOCAL_START_FAILED.into(),
                         Address::Tls { .. } => invite.address.unreachable(),
                     };
-                    return self.creation_failed(core, reason);
+                    self.creation_failed(core, reason);
+                    return false;
                 }
             },
             (Some(client), _, _) => client.poll(),
             _ => Vec::new(),
         };
         self.hear(core, events);
-        self.move_on(core);
         self.set_clock(core);
         self.files.collect(core);
         if !core.transport.recording {
-            self.come_back(core);
+            self.come_back(core, Instant::now());
         }
         if let (Some(client), Some(others)) = (&self.client, self.others_play(core)) {
-            self.room.decide(core, client, others);
+            self.room.decide(core, client, &self.people, others);
         }
-        let is_connected = self.is_connected();
-        self.room.tick(core, self.client.as_ref(), is_connected);
+        let can_tell_tempo = self.is_connected() && core.editor.has_joined();
+        self.room.tick(core, self.client.as_ref(), can_tell_tempo)
     }
 
     /// Dates edits by the client's last measurement, which follows changes to the clock.
@@ -509,7 +515,10 @@ impl Sharing {
                 break;
             }
         }
-        if self.waiting_until.is_some_and(|at| Instant::now() >= at) {
+        if self.waiting_until.is_some_and(|at| {
+            let now = Instant::now();
+            now >= at || self.moving.as_ref().is_some_and(|it| now >= it.until)
+        }) {
             self.take_waiting(core);
         }
     }
@@ -590,6 +599,10 @@ impl Sharing {
     }
 
     fn handle(&mut self, core: &mut Core, event: Event) {
+        self.handle_at(core, event, Instant::now());
+    }
+
+    fn handle_at(&mut self, core: &mut Core, event: Event, now: Instant) {
         if self.creating.is_some() {
             match event {
                 Event::Connected => {
@@ -614,10 +627,26 @@ impl Sharing {
         }
         match event {
             Event::Connected => {
-                self.heard_at = Some(Instant::now());
+                self.heard_at = Some(now);
                 self.files.connected();
+                let listeners_may_return = self.people.connected(now);
+                if self.room.after_recording != AfterRecording::StaysOut && listeners_may_return {
+                    self.room.keep_playback_private = true;
+                }
                 self.state.status = SharingStatus::Connected;
+                if let Some(client) = &self.client
+                    && self.room.play_to_restore(core).is_some()
+                {
+                    client.probe_room();
+                }
                 core.changed.sharing = true;
+            }
+            Event::RoomEmpty { generation } => {
+                if let Some(client) = connected(&self.client, &self.state)
+                    && let Some(play) = self.room.play_to_restore(core)
+                {
+                    client.restore_room(generation, play);
+                }
             }
             Event::Listed(name) => {
                 // A copy hosted in Moss also speaks the protocol but has no list.
@@ -667,7 +696,7 @@ impl Sharing {
                     self.listing_wish = None;
                     self.lists_soon = false;
                 }
-                self.people.forget();
+                self.people.forget(now);
                 self.room.connection_lost(core);
                 let why = if self.through_server() {
                     format!(
@@ -687,7 +716,7 @@ impl Sharing {
             }
             Event::ChangesPaused { reason } => core.notice(reason),
             Event::Changes(changes) => {
-                self.heard_at = Some(Instant::now());
+                self.heard_at = Some(now);
                 match self.waiting_until {
                     Some(_) => self.waiting.extend(changes),
                     None => self.take_changes(core, changes),
@@ -696,7 +725,7 @@ impl Sharing {
             // My own changes also come back among the others, with their numbers.
             Event::Acknowledged { .. } => {}
             Event::People(people) => {
-                if self.people.set(people, core.editor.me()) {
+                if self.people.set(people, core.editor.me(), now) {
                     core.notice(
                         "Someone is using an older version of Moss. Ask them to update before \
                          using new features, or their copy will stop syncing until they update.",
@@ -742,6 +771,7 @@ impl Sharing {
         let could_go_on = core.editor.check_alternative().is_ok();
         let open = core.editor.alternative();
         let was_deleted = core.editor.alternative_deleted_by(open).is_some();
+        let had_joined = core.editor.has_joined();
         let received = core.editor.receive(readable);
         core.changed.project.other |= core.editor.alternatives() != alternatives;
         core.changed.alternatives |= core.editor.closed_changes() > closed;
@@ -761,7 +791,12 @@ impl Sharing {
         let new_tempo = core.editor.project().tempo();
         // The room plays Main. Another alternative has a tempo of its own.
         if *new_tempo != tempo && core.editor.alternative() == ChangeId::MAIN {
-            let now = self.client.as_ref().map(Client::server_time_us);
+            // A tempo point from initial replay is part of the room's tempo map.
+            let now = self
+                .client
+                .as_ref()
+                .filter(|_| had_joined)
+                .map(Client::server_time_us);
             self.room.others_have_set(&tempo, new_tempo.clone(), now);
         }
         self.files.project_changed();
@@ -823,6 +858,15 @@ impl Sharing {
         self.people.recording = tracks;
     }
 
+    /// The numbers of a device that I hold, for the others to see.
+    pub fn show_hand(&mut self, core: &Core, hand: Hand) {
+        self.people.show_hand(hand, core.editor.alternative());
+    }
+
+    pub fn set_time_of_hands(&mut self, time: Instant) {
+        self.people.time = Some(time);
+    }
+
     /// Last in each tick: the changes of this computer since the last call, files
     /// that are needed here, and what others can see of me. Without a connection,
     /// the changes wait in the editor.
@@ -850,6 +894,9 @@ impl Sharing {
             core.changed.sharing |= self.state.upload_errors != errors;
             self.state.upload_errors = errors;
         }
+        let downloads_to_retry = self.files.has_downloads_to_retry(missing);
+        core.changed.sharing |= self.state.downloads_to_retry != downloads_to_retry;
+        self.state.downloads_to_retry = downloads_to_retry;
         let uploads = self.files.uploads();
         // With those that still wait for the disk here.
         let unsent = self.unsent.len() + core.editor.outgoing().len();
@@ -942,6 +989,7 @@ impl Sharing {
         timeout: Duration,
     ) -> Result<(), SessionError> {
         if self.invite.is_some() {
+            self.files.retry_downloads();
             if !self.state.upload_errors.is_empty() {
                 self.files.retry_uploads();
                 self.state.uploads = self.files.uploads();
@@ -1043,6 +1091,7 @@ impl Sharing {
             without,
             look_at: now,
             until: now + CATCHING_UP,
+            looked_late: false,
         });
         self.settling.move_soon();
         self.invitation_only = !listed;
@@ -1052,9 +1101,8 @@ impl Sharing {
         Ok(())
     }
 
-    /// Knows who is there now, also after this window has stood still. With edits that have come
-    /// in this tick, it looks again when they are settled, unless it is late.
-    fn move_on(&mut self, core: &mut Core) {
+    /// Runs after the tick has received and settled the others' edits.
+    pub fn move_on(&mut self, core: &mut Core) {
         let (Some(invite), Some(it)) = (&self.invite, &mut self.moving) else {
             return;
         };
@@ -1083,7 +1131,16 @@ impl Sharing {
                 Err(error) => return self.stay(core, error.to_string()),
             },
         };
-        if is_late || matches!(self.state.status, SharingStatus::Refused(_)) {
+        let refused = matches!(self.state.status, SharingStatus::Refused(_));
+        // A change may still be on its way from the source or waiting to be sent.
+        if is_late
+            && !refused
+            && reason == NOT_UP_TO_DATE
+            && let Some(it) = &mut self.moving
+            && !it.looked_late
+        {
+            it.looked_late = true;
+        } else if is_late || refused {
             self.stay(core, reason);
         }
     }
@@ -1158,6 +1215,7 @@ impl Sharing {
             return;
         };
         self.room.leave(core);
+        core.restore_own_cycle();
         self.disconnect(core);
         let still_wanted = self.files.still_wanted();
         *self = Self {
@@ -1278,6 +1336,9 @@ impl Sharing {
         self.take_waiting(core);
         self.send_rest(core);
         self.room.leave(core);
+        if !core.transport.recording {
+            core.restore_own_cycle();
+        }
         self.close(None);
         // Not the invitation of a server that has not taken the project yet.
         self.former = core.editor.folder().and_then(invite::last_known);
@@ -1379,7 +1440,7 @@ impl Sharing {
 
     /// The same for all alternatives: a copy has all of them.
     pub fn missing_in_all(&self, core: &Core) -> BTreeSet<FileHash> {
-        match self.is_shared() {
+        match self.is_shared() || self.previously_shared {
             true => self.missing_to_move(core, None),
             false => BTreeSet::new(),
         }
@@ -1389,14 +1450,20 @@ impl Sharing {
     /// file, but whoever is there can be sending it: all upload what they have, the small files
     /// first.
     pub fn missing_files(&self, core: &Core) -> MissingFiles {
-        // Without a connection, nobody knows.
+        // An offline share can still receive files after reconnecting.
         let is_alone = self.people.nobody_else_is_online();
         let missing = self.missing_in_all(core).into_iter();
-        let (nobody, coming) = missing.partition(|file| is_alone && self.files.is_absent(*file));
+        let (nobody, coming): (_, BTreeSet<_>) =
+            missing.partition(|file| !self.is_shared() || is_alone && self.files.is_absent(*file));
+        let received = self
+            .files
+            .received()
+            .filter(|(file, _)| coming.contains(file))
+            .collect();
         MissingFiles {
             coming,
             nobody,
-            received: self.files.received(),
+            received,
         }
     }
 
@@ -1447,6 +1514,11 @@ impl Sharing {
         self.invite.is_some()
     }
 
+    pub fn shared_as(&self) -> Option<SharedAs> {
+        let invite = self.invite.as_ref()?;
+        Some((invite.project, self.state.invite.clone()))
+    }
+
     /// Whether what others did is probably all here. What Moss writes by itself
     /// is newer than any of it, and must not win against a person.
     pub fn is_quiet(&self) -> bool {
@@ -1473,6 +1545,10 @@ impl Sharing {
     /// The others who are there now, and where.
     pub fn elsewhere(&self, core: &Core) -> BTreeMap<PersonId, ChangeId> {
         self.people.elsewhere(core.editor.alternative())
+    }
+
+    pub(super) fn hands<'a>(&'a self, core: &'a Core) -> impl Iterator<Item = (Hand, &'a str)> {
+        self.people.hands(core)
     }
 
     pub(super) fn people(&self, core: &Core) -> Vec<PersonState> {
@@ -1512,11 +1588,13 @@ impl Sharing {
             if !on {
                 // If somebody brings me in later, it was not this press.
                 self.people.call(false);
+                self.room.keep_playback_private = false;
             }
             core.changed.sharing = true;
             return;
         }
         let after = std::mem::take(&mut self.room.after_recording);
+        self.room.keep_playback_private = false;
         if on != self.room.is_following() || after != AfterRecording::StaysOut {
             self.people.call(on);
             core.changed.sharing = true;
@@ -1524,12 +1602,14 @@ impl Sharing {
         self.enter_room(core, on);
     }
 
-    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed.
+    /// Somebody else has pressed it. Whoever plays or records alone is not disturbed, and whoever
+    /// [comes back](Self::come_back) after a recording needs nobody for that.
     fn answer_call(&mut self, core: &mut Core, person: PersonId) {
+        if self.room.after_recording != AfterRecording::StaysOut {
+            return;
+        }
         if core.transport.recording {
-            if self.room.after_recording == AfterRecording::StaysOut {
-                self.room.after_recording = AfterRecording::BroughtInBy(person);
-            }
+            self.room.after_recording = AfterRecording::BroughtInBy(person);
         } else if !core.transport.playing && !self.room.is_following() {
             self.enter_room(core, true);
             core.changed.brought_in = Some(person);
@@ -1538,7 +1618,8 @@ impl Sharing {
 
     fn enter_room(&mut self, core: &mut Core, on: bool) {
         let client = connected(&self.client, &self.state);
-        self.room.follow(core, client, self.others_play(core), on);
+        let others = self.others_play(core);
+        self.room.follow(core, client, &self.people, others, on);
     }
 
     /// Whether somebody else plays in the room. `None` until the server has said who is there and
@@ -1574,6 +1655,11 @@ impl Sharing {
         self.room.play(core, client, from)
     }
 
+    /// Play was pressed here, and the room has not answered yet.
+    pub fn has_asked_to_play(&self) -> bool {
+        self.room.asked().is_some()
+    }
+
     pub fn stop(&mut self, core: &mut Core) -> bool {
         let client = connected(&self.client, &self.state);
         self.room.stop(core, client)
@@ -1581,29 +1667,25 @@ impl Sharing {
 
     pub fn seek(&mut self, core: &mut Core, tick: Ticks) -> bool {
         let client = connected(&self.client, &self.state);
-        self.room.seek(core, client, tick)
+        self.room.seek(core, client, &self.people, tick)
     }
 
-    /// Whether somebody begins to play in a tempo that the others do not have yet. They cannot
-    /// begin without it. `is_new` is as in [`Self::look_at_time`].
-    pub fn begins_in_new_tempo(&self, is_new: bool) -> bool {
-        (is_new || self.room.waits_for.is_some()) && self.room.begins()
+    /// A start can need the held tempo as soon as it is requested or when the room receives it.
+    pub fn begins_with_listeners(&self, core: &Core, starts: bool) -> bool {
+        self.is_connected()
+            && self.room.is_following()
+            && (starts || self.room.begins())
+            && core.editor.is_written()
+            && self.people.has_listener(core.editor.alternative())
     }
 
     /// Call it in each tick, when the edits that go to the others now are out of the editor.
-    /// `is_new` says that the tempo may be another one. The room hears of it only together with
-    /// the edit: if the others counted on with the old one, one of them would take the lead.
-    pub fn look_at_time(&mut self, core: &mut Core, is_new: bool) {
-        let held = core.editor.outgoing();
-        let waits_for = &mut self.room.waits_for;
-        if is_new {
-            *waits_for = held.last().map(|edit| edit.id);
-        } else if waits_for.is_none_or(|edit| held.iter().any(|it| it.id == edit)) {
-            return;
-        } else {
-            *waits_for = None;
+    /// The room hears of the new tempo only together with the edit.
+    pub fn look_at_time(&mut self, core: &mut Core, held: Option<ChangeId>, time_changed: bool) {
+        let before = std::mem::replace(&mut self.room.waits_for, held);
+        if before != held || time_changed {
+            self.song_changed(core);
         }
-        self.song_changed(core);
     }
 
     /// The tempo or the cycle are different, so that the position in the room is
@@ -1620,30 +1702,45 @@ impl Sharing {
             true => AfterRecording::ComesBack,
             false => self.room.after_recording,
         };
+        let keep_playback_private = self.room.keep_playback_private;
         self.room.leave(core);
         self.room.after_recording = after;
+        self.room.keep_playback_private = keep_playback_private;
     }
 
-    /// The recording has ended, or did not begin. What plays on here is for the room only if that
-    /// starts nobody. Otherwise this computer stays out until it stops, the room plays or nobody
-    /// else is in it. So this is asked in every tick.
-    pub fn come_back(&mut self, core: &mut Core) {
+    pub fn recording_ended(&self, core: &mut Core) {
+        if self.room.after_recording == AfterRecording::StaysOut && !self.room.is_following() {
+            core.restore_own_cycle();
+        }
+    }
+
+    /// Return after recording when I stop, the room plays or I can bring my playback in safely.
+    /// Check again each tick because the room and the tempo edit can still be on their way.
+    pub fn come_back(&mut self, core: &mut Core, now: Instant) {
         let after = self.room.after_recording;
         if after == AfterRecording::StaysOut {
             return;
         }
         let client = connected(&self.client, &self.state);
         let others_play = self.others_play(core);
-        let room_plays = (client.zip(others_play))
-            .is_some_and(|(client, others_play)| self.room.plays(client, others_play));
-        let starts_nobody = room_plays || self.people.nobody_else_is_there();
-        if core.transport.playing && (others_play.is_none() || !starts_nobody) {
+        let room_plays = (client.zip(others_play)).is_some_and(|(client, others_play)| {
+            self.room.plays(client, &self.people, others_play)
+        });
+        let can_bring_playback = !self.room.keep_playback_private
+            && self.room.waits_for.is_none()
+            && self.people.nobody_else_is_there(now);
+        if core.transport.playing
+            && (client.is_none() || others_play.is_none() || !(room_plays || can_bring_playback))
+        {
             return;
         }
         self.room.after_recording = AfterRecording::StaysOut;
+        self.room.keep_playback_private = false;
         match core.transport.playing {
             // With the answer from above: asked again, the clock could say something else.
-            true => self.room.follow(core, client, Some(room_plays), true),
+            true => self
+                .room
+                .follow(core, client, &self.people, Some(room_plays), true),
             // Who has just pressed stop does not want to hear something else now.
             false => self.room.wait(core),
         }
@@ -1676,6 +1773,12 @@ fn is_from_here(core: &Core, invite: &Invite) -> bool {
 /// [`STILL_CROSSED`] in a closed alternative.
 fn still_crossed_in(core: &Core, id: ChangeId, person: PersonId) -> String {
     let who = core.editor.name_of(person);
+    if id == ChangeId::MAIN {
+        return format!(
+            "{who} is recording, and has made an edit in Main that does not fit together \
+             with another one. Wait until they stop, and try again."
+        );
+    }
     let alternative = core.alternative_name(id);
     format!(
         "{who} is recording, and has made an edit in “{alternative}” that does not fit together \

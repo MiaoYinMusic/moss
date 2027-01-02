@@ -40,7 +40,9 @@ pub fn allocation_violations() -> u64 {
 pub struct CheckedAllocator;
 
 fn check(operation: &str, size: usize) {
-    if !FORBIDDEN.get() {
+    // A panic allocates while it prints its message, with a lock in the hand that a report needs,
+    // too. The report would wait for ever.
+    if !FORBIDDEN.get() || std::thread::panicking() {
         return;
     }
     // Building the report allocates, so lift the ban meanwhile.
@@ -83,7 +85,7 @@ unsafe impl GlobalAlloc for CheckedAllocator {
 /// * Subnormal floats are flushed to zero. A decaying reverb tail otherwise
 ///   drifts into them, and arithmetic on them can be many times slower.
 pub struct AudioThreadGuard {
-    saved_fpcr: u64,
+    saved_float_control: u64,
     /// Restoring must happen on the thread that was changed.
     _not_send: PhantomData<*mut ()>,
 }
@@ -92,7 +94,7 @@ impl AudioThreadGuard {
     pub fn enter() -> Self {
         FORBIDDEN.set(true);
         Self {
-            saved_fpcr: set_fpcr(|fpcr| fpcr | FLUSH_TO_ZERO),
+            saved_float_control: set_float_control(|control| control | FLUSH_SUBNORMALS),
             _not_send: PhantomData,
         }
     }
@@ -100,17 +102,25 @@ impl AudioThreadGuard {
 
 impl Drop for AudioThreadGuard {
     fn drop(&mut self) {
-        set_fpcr(|_| self.saved_fpcr);
+        set_float_control(|_| self.saved_float_control);
         FORBIDDEN.set(false);
     }
 }
 
 /// The FZ bit of the AArch64 floating-point control register.
-const FLUSH_TO_ZERO: u64 = 1 << 24;
+#[cfg(target_arch = "aarch64")]
+const FLUSH_SUBNORMALS: u64 = 1 << 24;
+
+/// The flush-to-zero and denormals-are-zero bits of MXCSR.
+#[cfg(target_arch = "x86_64")]
+const FLUSH_SUBNORMALS: u64 = (1 << 15) | (1 << 6);
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+const FLUSH_SUBNORMALS: u64 = 0;
 
 /// Changes the floating-point control register and returns its old value.
 #[cfg(target_arch = "aarch64")]
-fn set_fpcr(change: impl FnOnce(u64) -> u64) -> u64 {
+fn set_float_control(change: impl FnOnce(u64) -> u64) -> u64 {
     use std::arch::asm;
     let old: u64;
     // SAFETY: reads and writes only this thread's FPCR. The caller restores it
@@ -122,8 +132,22 @@ fn set_fpcr(change: impl FnOnce(u64) -> u64) -> u64 {
     old
 }
 
-#[cfg(not(target_arch = "aarch64"))]
-fn set_fpcr(_: impl FnOnce(u64) -> u64) -> u64 {
+#[cfg(target_arch = "x86_64")]
+fn set_float_control(change: impl FnOnce(u64) -> u64) -> u64 {
+    use std::arch::asm;
+    let mut old = 0_u32;
+    // SAFETY: both instructions address initialized u32s. The guard only sets
+    // the two flush bits and restores the original MXCSR on this same thread.
+    unsafe {
+        asm!("stmxcsr [{}]", in(reg) &raw mut old, options(nostack, preserves_flags));
+        let new = change(u64::from(old)) as u32;
+        asm!("ldmxcsr [{}]", in(reg) &raw const new, options(nostack));
+    }
+    u64::from(old)
+}
+
+#[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+fn set_float_control(_: impl FnOnce(u64) -> u64) -> u64 {
     0
 }
 
@@ -153,15 +177,43 @@ mod tests {
         assert_eq!(violations_on_this_thread(), before + 2);
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn a_panic_under_the_guard_prints_its_message_and_is_no_violation() {
+        let before = violations_on_this_thread();
+        let panic = std::panic::catch_unwind(|| {
+            let _guard = AudioThreadGuard::enter();
+            panic!("it fails, as the test wants");
+        });
+        assert!(panic.is_err());
+        assert_eq!(violations_on_this_thread(), before);
+    }
+
+    #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
     #[test]
     fn guard_flushes_subnormals_and_then_stops() {
-        let halve = |x: f32| black_box(black_box(x) * black_box(0.5));
-        assert!(halve(f32::MIN_POSITIVE) > 0.0);
-        {
+        let halve = || black_box(black_box(f32::MIN_POSITIVE) * black_box(0.5)).to_bits();
+        let usual = f32::MIN_POSITIVE.to_bits() >> 1;
+        assert_eq!(halve(), usual);
+        let guarded = {
             let _guard = AudioThreadGuard::enter();
-            assert_eq!(halve(f32::MIN_POSITIVE), 0.0);
-        }
-        assert!(halve(f32::MIN_POSITIVE) > 0.0);
+            halve()
+        };
+        assert_eq!(guarded, 0);
+        assert_eq!(halve(), usual);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn guard_treats_subnormal_inputs_as_zero_and_then_stops() {
+        let subnormal = f32::from_bits(f32::MIN_POSITIVE.to_bits() >> 1);
+        let double = || black_box(black_box(subnormal) * black_box(2.0)).to_bits();
+        let usual = f32::MIN_POSITIVE.to_bits();
+        assert_eq!(double(), usual);
+        let guarded = {
+            let _guard = AudioThreadGuard::enter();
+            double()
+        };
+        assert_eq!(guarded, 0);
+        assert_eq!(double(), usual);
     }
 }

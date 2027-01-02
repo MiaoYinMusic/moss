@@ -5,8 +5,11 @@
 //! optionally `MOSS_SEEDS_FROM`.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
-use moss_audio_engine::render_offline;
+use moss_audio_engine::{
+    AudioProcessor, NoteEvent, Transport, render_offline, render_offline_with,
+};
 use moss_project_model::{
     EditError, FadeType, FlexMode, NewPrint, NewTake, NewTakes, Stroke, TimeSignature,
     demo::SplitMix64,
@@ -120,6 +123,86 @@ fn a_print_tail_can_resume_after_silence_during_a_hold() {
         .remove(0);
     let plan = PrintPlan::new(e.project(), &song.anna, &job).unwrap();
     assert!(matches!(plan.tail, Tail::Playing { may_return: true }));
+}
+
+struct ClockedTail;
+
+impl AudioProcessor for ClockedTail {
+    fn process(
+        &mut self,
+        time: &Transport,
+        _: &[NoteEvent],
+        _: Instant,
+        left: &mut [f32],
+        right: &mut [f32],
+    ) {
+        if time.position_beats < 12.0 {
+            let level = time.bpm as f32 / 480.0 + f32::from(time.time_signature.0) / 8.0;
+            left.fill(level);
+            right.fill(level);
+        }
+    }
+}
+
+#[test]
+fn a_side_chain_print_is_replaced_when_its_tail_hears_a_new_clock() {
+    for signature in [false, true] {
+        let mut song = Song::new();
+        song.record_takes(1, 0, BAR).unwrap();
+        let e = &mut song.editor;
+        let key = e.add_track(TrackKind::Audio, "", None).unwrap();
+        let slot = e.project().segments(song.track)[0].through[0];
+        e.set_side_chain(&[slot], Some(key)).unwrap();
+
+        let job = |e: &Editor, again| {
+            e.project()
+                .print_jobs(e.me(), |_| true, |_| true, |_, _| again)
+                .pop()
+        };
+        let play = |e: &Editor, job: &moss_project_model::PrintJob| {
+            let PrintPlan { plan, range, tail } =
+                PrintPlan::new(e.project(), &song.anna, job).unwrap();
+            let insert = (
+                key_of(song.track),
+                1,
+                Box::new(ClockedTail) as Box<dyn AudioProcessor>,
+            );
+            render_offline_with(&plan, vec![insert], range, tail, 0, SAMPLE_RATE, |_| true)
+                .unwrap()
+                .samples
+        };
+        let before = job(e, false).unwrap();
+        let old = play(e, &before);
+        e.publish_print(&NewPrint {
+            bpm: before.tempo.bpm_at(0.0),
+            job: before.clone(),
+            file: file(3),
+            gain: 1.0,
+            frames: old.len() as u64 / 2,
+        })
+        .unwrap();
+        assert!(job(e, false).is_none());
+
+        if signature {
+            e.set_signature(2 * BAR, TimeSignature::new(3, 4)).unwrap();
+        } else {
+            e.add_tempo_point(BAR + BAR / 4, Bpm::new(90.)).unwrap();
+        }
+        let fresh = play(e, &job(e, true).unwrap());
+        assert_ne!(old, fresh);
+        let replacement = job(e, false).map_or(old, |new| {
+            assert_ne!(new.recipe, before.recipe);
+            play(e, &new)
+        });
+        assert_same(&replacement, &fresh, "the file after changing the clock");
+
+        let current = job(e, true).unwrap();
+        e.add_tempo_point(25 * BAR, Bpm::new(150.)).unwrap();
+        e.set_signature(25 * BAR, TimeSignature::new(5, 4)).unwrap();
+        let later = job(e, true).unwrap();
+        assert_eq!(current.recipe, later.recipe);
+        assert_eq!(play(e, &later), fresh);
+    }
 }
 
 impl Song {

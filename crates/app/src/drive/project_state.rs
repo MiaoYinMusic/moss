@@ -243,6 +243,11 @@ fn write_track(
                 writeln!(out, "    knob {group:?} {name:?} {}", knob.text(*value))?;
             }
         }
+        // The steps of a pattern, or the chords of single keys.
+        let fields = Project::midi_fields(slot, None).unwrap_or_default();
+        if !fields.is_empty() {
+            writeln!(out, "    fields {fields:?}")?;
+        }
         for sound in project.sounds(slot.id) {
             let z = sound.zone;
             writeln!(
@@ -250,6 +255,15 @@ fn write_track(
                 "    zone {} key {} frames {}..{} reverse {}",
                 z.file, z.root, z.start, z.end, z.reverse
             )?;
+            let ((low, high), (soft, hard)) = (z.keys, z.velocities);
+            writeln!(
+                out,
+                "    on keys {low}..{high} velocities {soft}..{hard} gain {} pan {} cents {} choke {}",
+                z.gain_db, z.pan, z.cents, z.choke
+            )?;
+            if let Some((start, end)) = z.sustain {
+                writeln!(out, "    loop {start}..{end} fade {}", z.crossfade)?;
+            }
             writeln!(out, "    here sample {:?}", session.file_state(z.file))?;
         }
         let window = if state.window_is_open {

@@ -3,10 +3,13 @@
 use super::*;
 use crate::commands::{
     DeleteSelection, NextRegion, PreviousRegion, SliceAtTransients, ZoomIn, ZoomToFit,
+    ZoomVerticalIn,
 };
 use crate::ui_tests::zoom::{HANDS, cursor_style, draw_around, let_go, zoom_tool};
 use gpui::{Entity, MouseUpEvent, Render, TestAppContext, VisualTestContext, div};
-use moss_project_model::{ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, demo};
+use moss_project_model::{
+    ClipTarget, Editor, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE as BAR, demo,
+};
 use moss_project_session::Transient;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -25,6 +28,8 @@ const FINE: Modifiers = Modifiers {
     shift: true,
     ..ALT
 };
+/// Without Option, which with Shift means the fine pitch of a note.
+const FINE_TIME: Modifiers = Modifiers { alt: false, ..FINE };
 
 /// What the focused editor does not use reaches the window.
 struct Parent(Entity<AudioEditor>, Rc<RefCell<Vec<&'static str>>>);
@@ -93,6 +98,7 @@ impl<'a> Rig<'a> {
         let track = project.clip(DRUMS).unwrap().track;
         let hits = self.hits.iter().map(|frame| Transient {
             frame: *frame as u64,
+            loudest: *frame as u64 + 480,
             strength: 1.0,
         });
         let analysis = Arc::new(Analysis {
@@ -232,6 +238,16 @@ impl<'a> Rig<'a> {
         self.cx.simulate_mouse_up(to, button, modifiers);
     }
 
+    fn scroll_sideways(&mut self, at: Pt, pixels: f32) {
+        self.cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: gpui::ScrollDelta::Pixels(point(px(pixels), px(0.))),
+            touch_phase: TouchPhase::Started,
+            ..Default::default()
+        });
+        self.cx.run_until_parked();
+    }
+
     fn take(&self) -> Vec<AudioEvent> {
         std::mem::take(&mut *self.events.borrow_mut())
     }
@@ -262,6 +278,32 @@ impl<'a> Rig<'a> {
 }
 
 const NONE: Modifiers = Modifiers { alt: false, ..ALT };
+
+#[gpui::test]
+fn an_open_question_keeps_menu_commands_from_the_audio_editor(cx: &mut TestAppContext) {
+    use crate::commands::ToggleFlex;
+
+    let rig = Rig::new(cx);
+    let focus = rig.read(|e| e.focus.clone());
+    rig.cx.update(|window, cx| {
+        focus.focus(window, cx);
+    });
+    rig.cx.dispatch_action(ToggleFlex);
+    assert_eq!(rig.take(), [AudioEvent::ToggleFlex]);
+
+    rig.cx.update(|window, cx| {
+        crate::file_dialogs::ask("Replace it?", None, &[n!("Cancel")], window, cx).detach();
+    });
+    rig.cx.update(|window, cx| window.simulate_next_frame(cx));
+    rig.cx.dispatch_action(ToggleFlex);
+    assert!(rig.take().is_empty());
+
+    rig.cx.simulate_prompt_answer("Cancel");
+    rig.cx.run_until_parked();
+    rig.cx.update(|window, cx| window.simulate_next_frame(cx));
+    rig.cx.dispatch_action(ToggleFlex);
+    assert_eq!(rig.take(), [AudioEvent::ToggleFlex]);
+}
 
 #[gpui::test]
 fn the_upper_half_makes_one_marker_and_the_lower_half_three(cx: &mut TestAppContext) {
@@ -304,6 +346,72 @@ fn a_dragged_hit_snaps_to_the_grid_and_the_others_stay(cx: &mut TestAppContext) 
     let wanted = 48_000.0 + 11.0 * frames_per_px;
     let tick = TICKS_PER_SHOWN_TICK as f64 * 1.5625;
     assert!((heard as f64 - wanted).abs() <= tick, "{heard} {wanted}");
+}
+
+#[gpui::test]
+fn a_marker_follows_a_still_pointer_when_the_view_zooms(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let frame = 24_000;
+    let marker = rig.at(frame, 0.25);
+    rig.click(marker, 1);
+    rig.apply();
+    let from = marker + point(px(3.), px(0.));
+    let to = from + point(px(18.), px(0.));
+    let offset = rig.read(|e| e.tick(from.x) - e.tick(marker.x));
+    rig.cx.simulate_mouse_down(from, MouseButton::Left, NONE);
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE);
+
+    let under = rig.read(|e| e.tick(to.x));
+    rig.cx.dispatch_action(ZoomIn);
+    rig.cx.run_until_parked();
+    assert_ne!(rig.read(|e| e.tick(to.x)), under);
+    rig.read(|e| {
+        let shown = e.place_of(DRUMS, frame).unwrap().x;
+        let wanted = e.x(e.tick(to.x) - offset);
+        assert!((shown - wanted).abs() < px(1.), "{shown:?} {wanted:?}");
+    });
+    assert_eq!(rig.take(), []);
+    let shown = rig.read(|e| e.place_of(DRUMS, frame).unwrap());
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, FINE);
+    rig.apply();
+    assert_eq!(rig.read(|e| e.place_of(DRUMS, frame).unwrap()), shown);
+}
+
+#[gpui::test]
+fn a_marker_click_does_not_move_it_when_the_view_zooms(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let at = rig.at(24_000, 0.25);
+    rig.click(at, 1);
+    rig.apply();
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    let under = rig.read(|e| e.tick(at.x));
+    rig.cx.dispatch_action(ZoomIn);
+    rig.cx.run_until_parked();
+    assert_ne!(rig.read(|e| e.tick(at.x)), under);
+    rig.cx.simulate_mouse_up(at, MouseButton::Left, NONE);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
+fn a_vertical_marker_drag_does_not_move_it_when_the_view_zooms(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let at = rig.at(24_000, 0.25);
+    rig.click(at, 1);
+    rig.apply();
+    let to = at + point(px(0.), px(18.));
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE);
+    let under = rig.read(|e| e.tick(to.x));
+    rig.cx.dispatch_action(ZoomIn);
+    rig.cx.run_until_parked();
+    rig.read(|e| {
+        assert_ne!(e.tick(to.x), under);
+        let region = e.region(DRUMS).unwrap();
+        let original = region.tick_of(&region.flex, 24_000);
+        assert_eq!(e.place_of(DRUMS, 24_000).unwrap().x, e.x(original));
+    });
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, FINE);
+    assert_eq!(rig.take(), []);
 }
 
 #[gpui::test]
@@ -544,6 +652,41 @@ fn a_slip_on_a_note_off_the_grid_stretches_nothing(cx: &mut TestAppContext) {
             }]
         );
         assert!(is_moved, "{what}: {events:?}");
+    }
+}
+
+/// Eighth triplets have no lines in 6/8, sixteenth triplets have. The song begins in 4/4, but
+/// where the note is counts.
+#[gpui::test]
+fn the_keys_move_a_pitch_by_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    let before_the_note = TICKS_PER_QUARTER / 4;
+    (rig.project.set_signature(before_the_note, signature)).unwrap();
+    rig.turn_on_flex_pitch();
+    let note = rig.read(|e| {
+        let r = e.region(DRUMS).unwrap();
+        let first = r.notes().next().unwrap();
+        e.bar(r, first, 0)
+    });
+    rig.click(note.center(), 1);
+    rig.take();
+    // An eighth lasts a quarter of a second.
+    for (division, frames) in [(12, 12_000), (24, 4_000)] {
+        rig.editor
+            .update(rig.cx, |editor, cx| editor.set_division(division, cx));
+        (rig.cx).simulate_keystrokes(&crate::commands::pressed("alt-right"));
+        let events = rig.take();
+        let [
+            AudioEvent::Pitch {
+                action: PitchAction::Move(way, ..),
+                ..
+            },
+        ] = &events[..]
+        else {
+            panic!("{events:?}")
+        };
+        assert_eq!(*way, frames, "/{division}");
     }
 }
 
@@ -829,6 +972,127 @@ fn adjacent_peaks_over_full_scale_share_one_red_line_even_when_zoomed(cx: &mut T
     });
 }
 
+impl Rig<'_> {
+    /// As far zoomed out as possible, at `scale` device pixels for a point: 100 regions that are
+    /// `length` long, and one begins `every` ticks after the other.
+    fn zoom_out(&mut self, scale: f32, every: Ticks, length: Ticks) {
+        let window = self.cx.window_handle();
+        self.cx.simulate_window_scale_factor_change(window, scale);
+        self.cx.run_until_parked();
+        self.editor.update(self.cx, |editor, cx| {
+            let content = editor.content.as_mut().unwrap();
+            let mut region = content.regions[0].clone();
+            region.clip.length = length;
+            region.period = length;
+            let regions = (0..100).map(|i| {
+                region.clip.start = i * every;
+                region.clip.repeats_until = region.clip.end();
+                region.clone()
+            });
+            content.regions = regions.collect();
+            let extent = editor.extent();
+            editor.viewport.zoom_at(0., 1e-9, extent);
+            cx.notify();
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// The titles and the bodies of all regions, and nothing that is narrower than a pixel.
+    fn titles_and_bodies(&mut self, scale: f32) -> [Vec<Rect>; 2] {
+        let title = self.drawn(|e| crate::widgets::theme::under_text(e.regions()[0].colors.title));
+        let body = self.drawn(|e| e.regions()[0].colors.body);
+        [title, body].map(|mut drawn| {
+            drawn.retain(|it| it.size.width >= px(0.99 / scale));
+            drawn
+        })
+    }
+}
+
+#[gpui::test]
+fn a_region_of_a_pixel_or_less_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    for scale in [1., 1.25, 1.5, 2.] {
+        // A point is a bar. They begin everywhere between two pixels.
+        for length in [BAR / 4, BAR * 13 / 10] {
+            rig.zoom_out(scale, 337 * BAR / 100, length);
+            let there = rig.titles_and_bodies(scale).map(|drawn| drawn.len());
+            assert_eq!(there, [100, 100], "at {scale}, {length} long");
+        }
+    }
+}
+
+#[gpui::test]
+fn many_short_regions_beside_each_other_leave_no_gap(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    for scale in [1., 1.25, 1.5, 2.] {
+        let length = 3 * BAR / 10;
+        rig.zoom_out(scale, length, length);
+        for mut drawn in rig.titles_and_bodies(scale) {
+            drawn.sort_by(|a, b| f32::from(a.left()).total_cmp(&b.left().into()));
+            let ends = drawn.windows(2).map(|it| it[1].left() - it[0].right());
+            assert!(ends.into_iter().all(|gap| gap < px(0.01)), "at {scale}");
+            let all = drawn.last().unwrap().right() - drawn[0].left();
+            assert!((all - px(30.)).abs() < px(1.), "at {scale}: {all}");
+        }
+    }
+}
+
+/// Regions can lie over each other. They come from the lowest to the highest.
+#[gpui::test]
+fn a_thin_region_over_a_long_one_is_there_on_every_display(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.show(&[]);
+    let [below, above] = [1, 2].map(crate::widgets::theme::track);
+    for scale in [1., 1.25, 1.5, 2.] {
+        rig.zoom_out(scale, 10 * BAR, BAR * 2 / 5);
+        rig.editor.update(rig.cx, |editor, cx| {
+            let regions = &mut editor.content.as_mut().unwrap().regions;
+            regions.truncate(20);
+            let mut long = regions[0].clone();
+            long.clip.length = 300 * BAR;
+            long.period = long.clip.length;
+            long.clip.repeats_until = long.clip.end();
+            long.colors = below;
+            for region in regions.iter_mut() {
+                region.colors = above;
+            }
+            regions.insert(0, long);
+            cx.notify();
+        });
+        rig.cx.run_until_parked();
+        let mut there = rig.drawn(|_| above.body);
+        there.retain(|it| it.size.width >= px(0.99 / scale));
+        assert_eq!(there.len(), 20, "at {scale}");
+    }
+}
+
+#[gpui::test]
+fn silence_is_a_line_on_every_display_and_at_every_height(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.hear(&[(24_000..24_400, [0.8, 0.0])], false);
+    for scale in [1., 1.1, 1.25, 1.5, 1.75, 2.] {
+        let window = rig.cx.window_handle();
+        rig.cx.simulate_window_scale_factor_change(window, scale);
+        for height in 200..360 {
+            rig.cx.simulate_resize(size(px(1040.0), px(height as f32)));
+            rig.cx.run_until_parked();
+            let middle = rig.read(|e| e.waves().center().y);
+            let ink = rig.drawn(|e| e.regions()[0].colors.wave);
+            let mut border = rig.drawn(|_| crate::widgets::theme::border());
+            border.retain(|it| (it.top() - middle).abs() <= px(1.0));
+            let pixel = px(0.99 / scale);
+            let lines = [ink, border].map(|drawn| {
+                let wide = drawn.iter().filter(|it| it.size.width > px(100.0));
+                wide.filter(|it| it.size.height >= pixel).count()
+            });
+            // One for each channel, and one between them.
+            assert_eq!(lines, [2, 1], "at {scale}, {height} high");
+        }
+    }
+}
+
 #[gpui::test]
 fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -861,6 +1125,41 @@ fn a_piece_of_a_region_shows_only_what_is_in_it(cx: &mut TestAppContext) {
     });
 }
 
+/// Up to 0.2.14, Moss has put it there.
+#[gpui::test]
+fn a_marker_on_the_loudest_moment_is_the_place_of_that_hit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let old = FlexPoint::new(36_480, 36_480);
+    rig.project.flex(DRUMS, &[old], "Add Flex Marker").unwrap();
+    rig.show(&[DRUMS]);
+    let hits = rig.read(|e| {
+        let region = e.region(DRUMS).unwrap();
+        region
+            .hits(&region.flex, region.whole())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(hits[1..4], [24_000, 36_480, 48_000]);
+}
+
+/// As for quantizing. Up to 0.2.14, Moss has sliced regions at the loudest moment.
+#[gpui::test]
+fn a_hit_is_shown_on_the_side_of_a_cut_where_it_is_loudest(cx: &mut TestAppContext) {
+    for (cut, shown) in [(36_240, &[36_480, 48_000][..]), (36_480, &[48_000])] {
+        let mut rig = Rig::new(cx);
+        let pieces = rig.project.slice_clip(DRUMS, &[cut]).unwrap();
+        rig.show(&pieces);
+        let [left, right] = [pieces[0], pieces[1]].map(|piece| {
+            rig.read(|e| {
+                let region = e.region(piece).unwrap();
+                let hits = region.hits(&region.flex, region.whole());
+                hits.collect::<Vec<_>>()
+            })
+        });
+        assert_eq!(left, [12_000, 24_000], "{cut}");
+        assert_eq!(right[..shown.len()], *shown, "{cut}");
+    }
+}
+
 #[gpui::test]
 fn of_two_regions_the_one_that_is_heard_is_taken(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -873,6 +1172,43 @@ fn of_two_regions_the_one_that_is_heard_is_taken(cx: &mut TestAppContext) {
     let chosen = |editor: &AudioEditor, p| editor.region_at(p).map(|r| r.clip.id);
     assert_eq!(rig.read(|e| chosen(e, before)), Some(DRUMS));
     assert_eq!(rig.read(|e| chosen(e, shared)), Some(copy));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_in_the_audio_editor_asks_to_toggle_the_region(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    let pieces = rig.project.slice_clip(DRUMS, &[42_000]).unwrap();
+    let [a, b] = pieces[..] else {
+        panic!("{pieces:?}");
+    };
+    rig.show(&[a, b]);
+    let at = rig.at(12_000, 0.75);
+    rig.cx.simulate_click(at, Modifiers::control());
+    let toggle = AudioEvent::Select {
+        clip: a,
+        extend: true,
+    };
+    assert_eq!(rig.take(), std::slice::from_ref(&toggle));
+    rig.show(&[b]);
+    rig.cx.simulate_click(at, Modifiers::control());
+    assert_eq!(rig.take(), [toggle]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_the_audio_editor(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    let position = rig.read(|e| e.areas.lane.center());
+    let before = rig.read(|e| e.viewport.ticks_per_px());
+    rig.cx.simulate_event(ScrollEvent {
+        position,
+        modifiers: Modifiers::control(),
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        touch_phase: TouchPhase::Started,
+        ..Default::default()
+    });
+    assert!(rig.read(|e| e.viewport.ticks_per_px()) < before);
 }
 
 #[gpui::test]
@@ -991,6 +1327,15 @@ fn q_takes_the_grid_that_was_chosen(cx: &mut TestAppContext) {
         .update(rig.cx, |editor, _| editor.grid.snap = Snap::Beat);
     rig.cx.dispatch_action(crate::commands::Quantize);
     assert_eq!(rig.take(), [AudioEvent::Quantize(TICKS_PER_QUARTER)]);
+
+    // Eighth triplets have no lines in 6/8, but Q still means them.
+    let signature = moss_project_model::TimeSignature::new(6, 8);
+    rig.project.set_signature(0, signature).unwrap();
+    rig.show(&[DRUMS]);
+    rig.editor
+        .update(rig.cx, |editor, _| editor.grid.snap = Snap::Division);
+    rig.cx.dispatch_action(crate::commands::Quantize);
+    assert_eq!(rig.take(), [AudioEvent::Quantize(division)]);
 }
 
 #[gpui::test]
@@ -1041,6 +1386,143 @@ fn pitch_drags_send_one_operation_on_release(cx: &mut TestAppContext) {
             action: PitchAction::Shift(13),
             notes
         }] if notes.len() == 2 && notes[1].shift == -45));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_flex_pitch_note_without_changing_other_notes(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let [(a, first), (b, second)] = rig.notes(DRUMS)[..] else {
+        panic!("the drums have two notes here");
+    };
+    rig.click(first, 1);
+    rig.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(rig.chosen(), [a, b]);
+    rig.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(rig.chosen(), [a]);
+    assert!(rig.take().is_empty());
+}
+
+#[gpui::test]
+fn pitch_note_bodies_and_edges_follow_a_still_pointer_when_the_view_scrolls(
+    cx: &mut TestAppContext,
+) {
+    use super::pitch::Handle;
+
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    for (handle, reversed, moves_start, moves_end) in [
+        (Handle::Body, false, true, true),
+        (Handle::Left, false, true, false),
+        (Handle::Right, false, false, true),
+        (Handle::Right, true, true, false),
+    ] {
+        rig.project.set_region_reverse(&[DRUMS], reversed).unwrap();
+        rig.show(&[DRUMS]);
+        rig.editor.update(rig.cx, |e, cx| {
+            e.fit();
+            cx.notify();
+        });
+        rig.cx.run_until_parked();
+        let (note, from, pressed) = rig.read(|e| {
+            let r = e.region(DRUMS).unwrap();
+            let note = r.notes().next().unwrap();
+            let bar = e.bar(r, note, 0);
+            let x = match handle {
+                Handle::Left => bar.left() + px(1.),
+                Handle::Right => bar.right() - px(1.),
+                _ => bar.center().x,
+            };
+            (note, point(x, bar.center().y), e.tick(x))
+        });
+        let to = from + point(px(10.), px(0.));
+        rig.cx.simulate_mouse_down(from, MouseButton::Left, NONE);
+        rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE_TIME);
+
+        let under = rig.read(|e| e.tick(to.x));
+        rig.scroll_sideways(to, -18.);
+        let preview = rig.read(|e| {
+            let pointer_tick = e.tick(to.x);
+            assert!(pointer_tick > under);
+            let r = e.region(DRUMS).unwrap();
+            let frame = if moves_start { note.from } else { note.to };
+            let original = r.tick_of(&r.flex, frame as i64);
+            let bars = &e.content.as_ref().unwrap().bars;
+            let wanted = e.grid.snap(
+                original + (pointer_tick - pressed),
+                bars,
+                e.viewport.ticks_per_px(),
+                FINE_TIME,
+            );
+            let delta = (r.heard_at(wanted as f64) - r.heard_at(original)).round() as i64;
+            let a = if moves_start { delta } else { 0 };
+            let b = if moves_end { delta } else { 0 };
+            let action = PitchAction::Move(a, b, r.notes().collect());
+            let shown = &e.pitch.drag.as_ref().unwrap().action;
+            assert_eq!(
+                shown.as_ref(),
+                Some(&action),
+                "{handle:?}, reversed {reversed}"
+            );
+            action
+        });
+        assert_eq!(rig.take(), []);
+        rig.cx.simulate_mouse_up(to, MouseButton::Left, FINE_TIME);
+        assert_eq!(
+            rig.take(),
+            [AudioEvent::Pitch {
+                clip: DRUMS,
+                notes: vec![note],
+                action: preview,
+            }]
+        );
+    }
+}
+
+#[gpui::test]
+fn a_small_sideways_slip_does_not_move_a_pitch_note_when_the_view_scrolls(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let (_, at) = rig.notes(DRUMS)[0];
+    let to = at + point(px(3.), px(0.));
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE_TIME);
+    let under = rig.read(|e| e.tick(to.x));
+    rig.scroll_sideways(to, -18.);
+    assert!(rig.read(|e| e.tick(to.x)) > under);
+    assert!(rig.read(|e| e.pitch.drag.as_ref().unwrap().action.is_none()));
+    let to = to + point(px(0.5), px(0.));
+    rig.cx.simulate_mouse_move(to, MouseButton::Left, FINE_TIME);
+    rig.cx.simulate_mouse_up(to, MouseButton::Left, FINE_TIME);
+    assert_eq!(rig.take(), []);
+}
+
+#[gpui::test]
+fn scrolling_sideways_preserves_the_pitch_preview(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    let (_, at) = rig.notes(DRUMS)[0];
+    let height = rig.read(|e| e.pitch_height());
+    let way = 0.52 * height;
+    let up = at - point(px(0.), px(way));
+    rig.cx.simulate_mouse_down(at, MouseButton::Left, NONE);
+    rig.cx.simulate_mouse_move(up, MouseButton::Left, NONE);
+    rig.cx.dispatch_action(ZoomVerticalIn);
+    rig.cx.run_until_parked();
+    assert!(rig.read(|e| e.pitch_height()) > 2. * way);
+    let under = rig.read(|e| e.tick(up.x));
+    rig.scroll_sideways(up, -2. * height);
+    assert!(rig.read(|e| e.tick(up.x)) > under);
+    rig.cx.simulate_mouse_up(up, MouseButton::Left, NONE);
+    assert!(matches!(
+        &rig.take()[..],
+        [AudioEvent::Pitch {
+            clip: DRUMS,
+            action: PitchAction::Shift(100),
+            ..
+        }]
+    ));
 }
 
 /// Of the regions that are selected, one is worked on, whichever comes first.
@@ -1123,13 +1605,30 @@ fn octave_commands_move_flex_pitch_notes_by_twelve_hundred_cents(cx: &mut TestAp
         .collect();
     assert_eq!(shifts, [(1200, 2), (-1200, 2), (1200, 2), (100, 2)]);
 
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     {
-        // Super is the key of the desktop, and Ctrl+Alt stands for the Control of a Mac.
+        // AltGr and Super do not edit notes.
         let others = "ctrl-alt-up ctrl-alt-shift-down ctrl-alt-left super-alt-up super-j";
         rig.cx.simulate_keystrokes(others);
         assert_eq!(rig.take(), []);
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn shift_i_leaves_the_pitch_scissors_alone(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.turn_on_flex_pitch();
+    rig.show(&[DRUMS]);
+    let [(_, at), _] = rig.notes(DRUMS)[..] else {
+        panic!("the drums have two notes here");
+    };
+    rig.click(at, 1);
+    rig.cx
+        .simulate_keystrokes(&crate::commands::pressed("ctrl-i"));
+    assert!(!rig.read(|e| e.pitch.scissors));
+    rig.cx.simulate_keystrokes("i");
+    assert!(rig.read(|e| e.pitch.scissors));
 }
 
 #[gpui::test]

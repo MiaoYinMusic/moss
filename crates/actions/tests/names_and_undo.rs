@@ -2071,10 +2071,7 @@ fn signature_reports_short_bar_and_new_numbers() {
 #[test]
 fn corrective_errors_name_the_argument_or_alternative() {
     let (mut d, mut s) = song();
-    let missing = match cfg!(windows) {
-        true => "C:/nope/missing.wav",
-        false => "/nope/missing.wav",
-    };
+    let hidden = s.folder().join(".hidden").join("Take.wav");
     let cases = [
         (
             json!([{"do":"delete_controller","region":"r1","controller":64,"from":"1","to":"9"}]),
@@ -2098,8 +2095,8 @@ fn corrective_errors_name_the_argument_or_alternative() {
         ),
         (json!([{"do":"set_strip","track":"Keys","name":""}]), "name"),
         (
-            json!([{"do":"import_audio","path":missing,"at":"1"}]),
-            "file not found",
+            json!([{"do":"import_audio","path":hidden,"at":"1"}]),
+            "outside hidden folders",
         ),
     ];
     let mut failures = vec![];
@@ -2573,6 +2570,35 @@ fn an_action_stays_if_others_were_built_on_it() {
     );
     let gone = d.undo(&mut s, chosen(mixed, &[1])).unwrap_err().text;
     assert!(gone.contains("already undone"), "{gone}");
+}
+
+#[test]
+fn undo_advice_keeps_the_later_step_that_must_go_first() {
+    let (mut d, mut s) = song();
+    let mixed = step(
+        &mut d,
+        &mut s,
+        json!([
+            {"do":"set_strip","track":"Keys","volume_db":-3},
+            {"do":"set_strip","track":"Keys","volume_db":-6}
+        ]),
+    );
+    let later = step(
+        &mut d,
+        &mut s,
+        json!([{"do":"set_strip","track":"Keys","volume_db":-9}]),
+    );
+    let before = s.project().clone();
+    let len = s.history().len();
+    let why = d.undo(&mut s, chosen(mixed, &[1])).unwrap_err().text;
+    assert!(why.contains(&format!("Undo step {later} first.")), "{why}");
+    assert_eq!((s.project(), s.history().len()), (&before, len));
+
+    d.undo(&mut s, later).unwrap();
+    let why = d.undo(&mut s, chosen(mixed, &[1])).unwrap_err().text;
+    assert!(why.contains("Use actions:[1, 2]"), "{why}");
+    d.undo(&mut s, chosen(mixed, &[1, 2])).unwrap();
+    assert_eq!(s.project().tracks_in_order()[0].volume_db, 0.0);
 }
 
 /// Two sections of two bars, and behind them a region and a marker at bar 5.

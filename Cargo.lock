@@ -4407,6 +4407,7 @@ version = "0.2.14"
 dependencies = [
  "anyhow",
  "dunce",
+ "futures-channel",
  "gpui",
  "gpui_platform",
  "image",
@@ -4456,6 +4457,7 @@ dependencies = [
  "libc",
  "moss-project-model",
  "objc2-core-audio",
+ "objc2-core-audio-types",
  "rtrb",
  "windows-sys 0.61.2",
 ]

@@ -4,8 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::actions::{
-    effects::{built_in, info, own_effect, param_name, pattern, shown, somebody_elses, title},
-    groups, pitch as tuning,
+    drums,
+    effects::{
+        built_in, info, list_automation_value, own_effect, param_name, pattern, shown,
+        somebody_elses, title,
+    },
+    groups, pitch as tuning, presets,
     sampler::recording_id,
 };
 use moss_project_model::{
@@ -13,9 +17,10 @@ use moss_project_model::{
     SlotId, Tap, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::{
-    FreezeState, Session, instrument_presets::PresetsOfSlots, presets, wave_synth::is_off_point,
+    FactoryDevice, FreezeState, PADS, Session, Silence, instrument_presets::PresetsOfSlots,
+    wave_synth::is_off_point,
 };
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::action_context::{Pointing, Regions};
 use crate::action_runner::open_alternative;
@@ -826,6 +831,9 @@ fn strip(
     if track.muted {
         about["muted"] = json!(true);
     }
+    if let Some(Silence::Stack(stack)) = session.silence(track.id) {
+        about["muted_by"] = json!(names.of(Thing::Track(stack)));
+    }
     if let Some(output) = track.output {
         about["output"] = json!(names.of(Thing::Track(output)));
     } else if !matches!(track.kind, TrackKind::Output | TrackKind::Folder) {
@@ -1600,7 +1608,7 @@ impl ActionRunner {
                     let frames = crate::actions::flex_markers::hits(
                         p,
                         c,
-                        found.transients.iter().map(|t| t.frame as i64),
+                        found.hits_for(p, c).map(|(frame, _)| frame),
                     );
                     let all = list_numbers::frames(recording.file, frames.iter().copied());
                     told.page(c.id, List::Hit, &all, rows(skip));
@@ -1611,6 +1619,11 @@ impl ActionRunner {
                     let mut hits = page(skip, rows);
                     result["hits"] = hits["items"].take();
                     result["more_hits"] = hits["more"].take();
+                    if result.get("skip").is_none()
+                        && let Some(next) = hits.get("skip")
+                    {
+                        result["skip"] = next.clone();
+                    }
                 }
                 result
             }
@@ -1757,7 +1770,8 @@ fn mixer(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
             let sounds = moss_project_session::built_in_parameters(&i.device).unwrap_or_default();
             value["pad_sounds"] = (sounds.iter().filter(|knob| knob.name == "Sound"))
                 .map(|knob| {
-                    let sound = s.knob(i.id, knob.id).unwrap_or(knob.default);
+                    let sound = s.knob_of_song(i.id, knob.id);
+                    let sound = sound.unwrap_or(knob.default);
                     (knob.group.to_lowercase(), json!(knob.text(sound)))
                 })
                 .collect();
@@ -1855,35 +1869,21 @@ fn knob_notes(device: &moss_project_model::Device, result: &mut Value) {
     }
 }
 
-/// Those presets of a device that the question asks for.
+/// Those presets of a device that the question asks for. A plug-in keeps its own.
 fn preset_list(
     s: &Session,
     device: &moss_project_model::Device,
     q: &Query,
 ) -> Result<Value, Problem> {
     let words = q.search.as_deref().unwrap_or_default();
-    if moss_project_session::wave_synth::is_wave_synth(device) {
-        let rows = crate::actions::presets::rows(s, q.category.as_deref(), words)?;
-        return Ok(page(q.skip, rows));
-    }
-    if q.category.is_some() {
-        return Err(Problem::new("These presets have no categories."));
-    }
-    let words = words.to_lowercase();
-    let mut presets = presets(device);
-    presets.retain(|preset| {
-        let name = preset.name.to_lowercase();
-        words.split_whitespace().all(|word| name.contains(word))
-    });
-    let names = presets.iter().map(|preset| json!(preset.name));
-    let mut result = page(q.skip, names);
-    let shown = presets.iter().skip(q.skip).take(MOST);
-    let good_for = shown.filter_map(|it| Some((it.name.to_owned(), json!(it.good_for?))));
-    let good_for: Map<_, _> = good_for.collect();
-    if !good_for.is_empty() {
-        result["good_for"] = Value::Object(good_for);
-    }
-    Ok(result)
+    let rows = match FactoryDevice::of(device) {
+        Some(device) => presets::rows(s, device, q.category.as_deref(), words)?,
+        None if q.category.is_some() => {
+            return Err(Problem::new("These presets have no categories."));
+        }
+        None => Vec::new(),
+    };
+    Ok(page(q.skip, rows))
 }
 
 /// The bands of an EQ have the same knobs, so one row tells them all: "Band 1–8 Gain", with one
@@ -1917,6 +1917,7 @@ fn join_bands(rows: Vec<Value>) -> Vec<Value> {
 /// The knobs that are asked for. Of a device with more than a page of them, a reader usually needs
 /// one group, so the answer says which there are.
 fn of_group<'a>(
+    device: &moss_project_model::Device,
     all: Vec<&'a moss_effects::Parameter>,
     group: Option<&str>,
 ) -> Result<(Vec<&'a moss_effects::Parameter>, Value), Problem> {
@@ -1933,6 +1934,13 @@ fn of_group<'a>(
             Value::Null
         };
         return Ok((all, names));
+    };
+    let group = if drums::is_built_in(device)
+        && let Some(pad) = drums::named_pad(group)
+    {
+        PADS[pad].1
+    } else {
+        group
     };
     if !groups.iter().any(|it| it.eq_ignore_ascii_case(group)) {
         let names: Vec<_> = groups.iter().map(|it| format!("“{it}”")).collect();
@@ -1957,7 +1965,7 @@ fn defaults(
     let list = parameters
         .iter()
         .filter(|k| !is_off_point(device, &none, k.id));
-    let (list, mut groups) = of_group(list.collect(), group)?;
+    let (list, mut groups) = of_group(device, list.collect(), group)?;
     let mut rows: Vec<_> = (list.into_iter())
         .map(|k| {
             let spec = info(k);
@@ -1988,11 +1996,15 @@ fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Va
     {
         let is_shown =
             |k: &&moss_effects::Parameter| !is_off_point(&slot.device, &slot.knobs, k.id);
-        let (list, groups) = of_group(parameters.iter().filter(is_shown).collect(), group)?;
+        let (list, groups) = of_group(
+            &slot.device,
+            parameters.iter().filter(is_shown).collect(),
+            group,
+        )?;
         let mut result = page(
             skip,
             list.into_iter().map(|k| {
-                let v = s.knob(id, k.id).unwrap_or(k.default);
+                let v = s.knob_of_song(id, k.id).unwrap_or(k.default);
                 let mut item = info(k);
                 item["name"] = json!(title(k));
                 item["value"] = shown(k, v);
@@ -2005,15 +2017,17 @@ fn knobs(s: &Session, id: SlotId, group: Option<&str>, skip: usize) -> Result<Va
             result["groups"] = groups;
         }
         if !moss_project_session::wave_synth::is_wave_synth(&slot.device) {
-            let names = presets(&slot.device).into_iter().map(|preset| preset.name);
-            result["presets"] = names.collect();
+            let device = FactoryDevice::of(&slot.device).into_iter();
+            let names = device.flat_map(FactoryDevice::presets).map(|it| &it.name);
+            result["presets"] = names.map(|name| json!(name)).collect();
         }
         knob_notes(&slot.device, &mut result);
         if let Some(pattern) = pattern(slot, &[]) {
             result["pattern"] = pattern;
         }
-        let presets = PresetsOfSlots::new(s.instrument_presets());
-        crate::actions::wave_synth::describe(s, &presets, slot, &mut result);
+        let known = PresetsOfSlots::new(s.instrument_presets());
+        let _ = presets::describe(s.project(), &known, slot, &mut result);
+        crate::actions::wave_synth::describe(s.project(), slot, &mut result);
         if let moss_project_session::SlotStatus::Crashed(why) = s.slot_state(id).status {
             result["remarks"] = json!([why]);
         }
@@ -2143,6 +2157,49 @@ fn knob_value(p: &moss_effects::Parameter, unit: f64) -> f64 {
     plain
 }
 
+fn automation_value(s: &Session, of: Automated, kind: TrackKind, stored: f64) -> Value {
+    let (value, exact) = match of {
+        Automated::Pan(_) => {
+            let v = crate::musical_input::tidy(percent(stored));
+            (json!(v), v / 100. == stored)
+        }
+        Automated::Knob(id, k) => {
+            if let Some(slot) = s.project().slot(id)
+                && let Some(knob) = moss_project_session::built_in_parameter(slot, k)
+            {
+                if let Some(mut item) = list_automation_value(knob, stored) {
+                    if item.get("value").is_some() {
+                        item["text"] = json!(s.text_of(of, stored));
+                    }
+                    return item;
+                }
+                let v = crate::musical_input::tidy(knob_value(knob, stored));
+                if knob.needs_text() {
+                    (json!(knob.text(v)), knob.to_unit(v) == stored)
+                } else if slot.device.midi_effect().is_some() && v.fract() != 0. {
+                    // MIDI effect edits require whole numbers, but an
+                    // interpolated guard can lie between them.
+                    (json!(knob.from_unit(stored)), false)
+                } else {
+                    (json!(v), knob.to_unit(v) == stored)
+                }
+            } else {
+                (json!(stored), false)
+            }
+        }
+        Automated::Parameter(..) if kind == TrackKind::Instrument => {
+            (json!(amount(stored as f32)), true)
+        }
+        _ => (json!(stored), true),
+    };
+    let mut item = json!({"value":value,"text":s.text_of(of,stored)});
+    // A guard between choices can be at a position that no plain knob setting can express.
+    if !exact {
+        item["exact"] = json!({"raw":stored});
+    }
+    item
+}
+
 fn automation(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Value {
     let mut items = vec![];
     let mut total = 0;
@@ -2156,46 +2213,11 @@ fn automation(s: &Session, names: &mut ShortIds, t: &Track, skip: usize) -> Valu
             .skip(skip.saturating_sub(total))
             .take(MOST - items.len())
         {
-            let stored = point.value;
-            let (value, exact) = match of {
-                Automated::Pan(_) => {
-                    let v = crate::musical_input::tidy(percent(stored));
-                    (json!(v), v / 100. == stored)
-                }
-                Automated::Knob(id, k) => {
-                    if let Some(slot) = p.slot(id)
-                        && let Some(knob) = moss_project_session::built_in_parameter(slot, k)
-                    {
-                        let v = crate::musical_input::tidy(knob_value(knob, stored));
-                        if knob.needs_text() {
-                            (json!(knob.text(v)), knob.to_unit(v) == stored)
-                        } else if slot.device.midi_effect().is_some() && v.fract() != 0. {
-                            // MIDI effect edits require whole numbers, but an
-                            // interpolated guard can lie between them.
-                            (json!(knob.from_unit(stored)), false)
-                        } else {
-                            (json!(v), knob.to_unit(v) == stored)
-                        }
-                    } else {
-                        (json!(stored), false)
-                    }
-                }
-                Automated::Parameter(..) if t.kind == TrackKind::Instrument => {
-                    (json!(amount(stored as f32)), true)
-                }
-                _ => (json!(stored), true),
-            };
-            let mut item = json!({
-               "target":target, "at":position(point.tick,p.bars()),
-               "value":value, "text":s.text_of(of,stored)
-            });
+            let mut item = automation_value(s, of, t.kind, point.value);
+            item["target"] = target.clone();
+            item["at"] = json!(position(point.tick, p.bars()));
             if matches!(of, Automated::Parameter(..)) {
                 item["name"] = json!(s.names_of(of).map(|(_, name)| name));
-            }
-            // A guard between choices can be at a position that no
-            // plain knob setting can express.
-            if !exact {
-                item["exact"] = json!({"raw":stored});
             }
             if !point.bend.is_straight() {
                 item["bend"] = json!(point.bend.get());

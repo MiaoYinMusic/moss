@@ -4,12 +4,13 @@
 
 use std::sync::mpsc;
 
-use moss_project_model::{AllSongs, ChangeId, ClipId, Person, Ticks};
+use moss_project_model::{AllSongs, ChangeId, ClipId, FileHash, NewRecording, Person, Ticks};
 
 use super::super::settling::IN_VAIN;
 use super::super::{NOT_UP_TO_DATE, STILL_CROSSED};
-use super::alternatives::{BAR, agree, invite, names, note, together};
+use super::alternatives::{BAR, agree, invite, names, note, send_as_newer, together};
 use super::*;
+use crate::sounds::Preview;
 use crate::support::LIMIT;
 
 pub(super) const SOON: Duration = Duration::from_millis(50);
@@ -106,6 +107,61 @@ const IN_SLOW: &str = "In the alternative “Slow”: ";
 fn told_of_slow(rig: &Rig) -> usize {
     let notices = rig.notices();
     notices.iter().filter(|it| it.starts_with(IN_SLOW)).count()
+}
+
+fn with_bright_locked() -> (Rig, Rig, ChangeId, ChangeId) {
+    let (mut a, mut b, slow, clips) = with_three_regions();
+    looks_after([&mut a, &mut b], Duration::MAX);
+    let bright = a.core.editor.new_alternative("Bright").unwrap();
+    a.core.editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    cross(&mut a, &mut b, slow, clips);
+
+    b.core.editor.open_alternative(bright).unwrap();
+    a.core.editor.open_alternative(bright).unwrap();
+    let track = a.project().tracks_in_order()[0].id;
+    a.core.editor.rename_track(track, "Bright Voice").unwrap();
+    send_as_newer(&mut a);
+    b.until("Bright is locked", |b| {
+        b.editor().check_alternative().is_err()
+    });
+    assert_eq!(b.editor().alternative(), bright);
+    assert!(
+        b.editor()
+            .alternatives()
+            .iter()
+            .any(|it| it.id == bright && it.needs_update)
+    );
+    assert!(!is_settled(&b, slow));
+    (a, b, slow, bright)
+}
+
+#[test]
+fn what_crossed_in_a_closed_alternative_is_settled_while_the_open_one_is_locked() {
+    let (_a, mut b, slow, bright) = with_bright_locked();
+    looks_after([&mut b], SOON);
+    until([&mut b], "Slow is settled", |[b]| is_settled(b, slow));
+    assert_eq!(b.editor().alternative(), bright);
+    assert!(b.editor().check_alternative().is_err());
+    assert_eq!(told_of_slow(&b), 1);
+}
+
+#[test]
+fn nothing_begins_to_settle_elsewhere_while_the_project_is_read_only() {
+    let (_a, mut b, slow, _) = with_bright_locked();
+    let log = b.song().join("changes.log");
+    let rights = log.metadata().unwrap().permissions();
+    let mut read_only = rights.clone();
+    read_only.set_readonly(true);
+    fs::set_permissions(&log, read_only).unwrap();
+    looks_after([&mut b], Duration::ZERO);
+    assert!(b.sharing.settling.pace.is_due());
+    b.tick();
+    let started = b.sharing.settling.is_running();
+    fs::set_permissions(&log, rights).unwrap();
+    assert!(!started);
+    assert!(!is_settled(&b, slow));
+    until([&mut b], "Slow is settled", |[b]| is_settled(b, slow));
 }
 
 #[test]
@@ -394,6 +450,166 @@ fn save_as_settles_all_alternatives_first() {
     }
 }
 
+#[test]
+fn save_as_settles_a_closed_alternative_while_the_open_one_is_locked() {
+    let (_a, mut b, slow, bright) = with_bright_locked();
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    assert!(is_settled(&b, slow), "{:?}", spans(&b, slow));
+    assert_eq!(b.editor().alternative(), bright);
+    assert!(b.editor().check_alternative().is_err());
+}
+
+#[test]
+fn save_as_names_the_closed_alternative_the_disk_refuses_while_the_open_one_is_locked() {
+    let (_a, mut b, slow, _) = with_bright_locked();
+    break_the_log(&b);
+    let copy = b.folder().join("Copy.moss");
+    b.save_as(&copy).unwrap();
+    assert_eq!(b.path(), Some(copy));
+    assert_eq!(spans(&b, slow), [(0, 2 * BAR), (BAR, 3 * BAR)]);
+    b.tick();
+    let notices = b.notices();
+    let told: Vec<_> = notices
+        .iter()
+        .filter(|it| it.starts_with(IN_SLOW))
+        .collect();
+    assert_eq!(told.len(), 1, "{notices:?}");
+    assert!(told[0].contains("Moss could not put together"));
+    assert!(told[0].contains("Check in the copy"));
+}
+
+/// Ben's removal hides Anna's recording until his edit is taken back.
+fn a_recording_hidden_by_a_crossing() -> (Rig, Rig, ChangeId, FileHash) {
+    let (mut a, mut b, voice) = together();
+    looks_after([&mut a, &mut b], Duration::MAX);
+    let file = FileHash([7; 32]);
+    let editor = &mut a.core.editor;
+    let slow = editor.new_alternative("Slow").unwrap();
+    let intro = editor.add_song_section("Intro", BAR).unwrap();
+    let verse = editor.add_song_section("Verse", BAR).unwrap();
+    let recording = NewRecording {
+        file,
+        frames: 1_000,
+        beat_zero: 0,
+        bpm: None,
+        follow_tempo: false,
+    };
+    editor
+        .add_recording(voice, recording, 0, 0, "Take")
+        .unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a, &mut b]);
+    assert_eq!(b.files_on_their_way(), 1);
+
+    let editor = &mut a.core.editor;
+    editor.open_alternative(slow).unwrap();
+    editor.move_song_sections(&[verse], Some(intro)).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    let editor = &mut b.core.editor;
+    editor.open_alternative(slow).unwrap();
+    editor.remove_song_sections(&[intro]).unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    agree([&mut a]);
+    agree([&mut b]);
+    agree([&mut a, &mut b]);
+    assert!(spans(&b, slow).is_empty());
+    assert_eq!(b.files_on_their_way(), 0);
+    (a, b, slow, file)
+}
+
+#[test]
+fn save_as_refuses_a_missing_recording_that_returns_in_a_closed_alternative() {
+    let (mut a, mut b, slow, file) = a_recording_hidden_by_a_crossing();
+    b.sharing.files.pace.quiet = Duration::ZERO;
+    // Cache the file list while Ben's removal still hides the recording.
+    b.sharing.files.project_changed();
+    b.until("the file list is ready", |b| {
+        b.sharing.files.knows_elsewhere(ChangeId::MAIN)
+    });
+    assert_eq!(b.files_on_their_way(), 0);
+    let original = b.path();
+    let invite = b.sharing().invite.clone();
+    let main = b.project().clone();
+    let copy = b.folder().join("Copy.moss");
+    b.core.preview = Preview::File {
+        file: FileHash([8; 32]),
+        from: 0,
+        position: None,
+    };
+    let listening = b.listening().unwrap();
+    let why = b.save_as_confirmed(&copy, false).unwrap_err().to_string();
+    assert!(why.starts_with("One file of this project has not arrived from the others yet"));
+    assert!(!copy.exists());
+    assert_eq!(b.path(), original);
+    assert_eq!(b.sharing().invite, invite);
+    assert_eq!(b.listening(), Some(listening));
+    assert!(b.editor().alternative() == ChangeId::MAIN && *b.project() == main);
+    let restored = spans(&b, slow);
+    assert!(matches!(restored.as_slice(), [(BAR, _)]), "{restored:?}");
+    let missing = b.missing_files();
+    let missing: Vec<_> = missing.coming.union(&missing.nobody).copied().collect();
+    assert_eq!(missing, [file]);
+    agree([&mut a, &mut b]);
+    assert_eq!(spans(&a, slow), restored);
+}
+
+#[test]
+fn save_as_without_confirmation_checks_the_settled_song_too() {
+    let (_a, mut b, _, _) = a_recording_hidden_by_a_crossing();
+    let copy = b.folder().join("Copy.moss");
+    let why = b.save_as(&copy).unwrap_err().to_string();
+    assert!(why.starts_with("One file of this project has not arrived from the others yet"));
+    assert!(!copy.exists());
+}
+
+#[test]
+fn save_as_after_stop_sharing_still_checks_a_restored_recording() {
+    let (_a, mut b, slow, file) = a_recording_hidden_by_a_crossing();
+    b.stop_sharing().unwrap();
+    let original = b.path();
+    let copy = b.folder().join("Copy.moss");
+    let Err(why) = b.prepare_save_as(&copy, &Default::default()) else {
+        panic!("Save As accepted a recording without approval");
+    };
+    let why = why.to_string();
+    assert!(
+        why.starts_with("One file of this project has not arrived"),
+        "{why}"
+    );
+    assert!(!copy.exists());
+    assert_eq!(b.path(), original);
+    assert!(matches!(spans(&b, slow).as_slice(), [(BAR, _)]));
+    assert_eq!(b.missing_files().nobody, [file].into());
+
+    let write = b.prepare_save_as(&copy, &[file].into()).unwrap();
+    assert!(b.finish_save_as(&mut write().unwrap()).unwrap());
+    assert_eq!(b.path(), Some(copy));
+}
+
+#[test]
+fn save_as_only_goes_without_the_files_that_were_accepted() {
+    let (_a, mut b, slow, file) = a_recording_hidden_by_a_crossing();
+    let copy = b.folder().join("Copy.moss");
+    let mut without = [FileHash([8; 32])].into();
+    let Err(why) = b.prepare_save_as(&copy, &without) else {
+        panic!("Save As accepted a file that nobody approved");
+    };
+    let why = why.to_string();
+    assert!(
+        why.starts_with("One file of this project has not arrived"),
+        "{why}"
+    );
+    assert!(!copy.exists());
+
+    without.insert(file);
+    let write = b.prepare_save_as(&copy, &without).unwrap();
+    assert!(b.finish_save_as(&mut write().unwrap()).unwrap());
+    assert_eq!(b.path(), Some(copy));
+    assert_eq!(spans(&b, slow)[0].0, BAR);
+}
+
 /// It is written from memory. That is the way out if the disk does not give the song any more.
 #[test]
 fn save_as_works_also_if_the_other_alternatives_cannot_be_read() {
@@ -662,8 +878,12 @@ fn somebody_edits_in_main_all_the_time_and_the_song_still_moves() {
     assert!(is_settled(&a, slow));
 }
 
-/// Ben has renamed the track in “Slow”, but what the server gets of that is different.
-fn rename_in_slow(b: &mut Rig, slow: ChangeId, as_it_arrives: impl Fn(&mut [u8])) {
+/// Ben has renamed the track in “Slow”, but what others get of that is different.
+fn rename_in_slow(
+    b: &mut Rig,
+    slow: ChangeId,
+    as_it_arrives: impl Fn(&mut [u8]),
+) -> moss_sharing::Change {
     let editor = &mut b.core.editor;
     editor.open_alternative(slow).unwrap();
     let track = editor.project().tracks_in_order()[0].id;
@@ -677,38 +897,76 @@ fn rename_in_slow(b: &mut Rig, slow: ChangeId, as_it_arrives: impl Fn(&mut [u8])
     as_it_arrives(&mut bytes[inside..]);
     let author = made[0].author.person.to_bytes();
     let id = made[0].id.to_bytes();
-    let client = b.sharing.client.as_ref().unwrap();
-    (client.send(moss_sharing::Change { id, author, bytes })).unwrap();
+    moss_sharing::Change { id, author, bytes }
 }
 
-/// Anna's song moves, although nobody can look into “Slow”.
-fn moves_without_a_look(as_it_arrives: impl Fn(&mut [u8]), needs_update: bool) {
-    let (mut a, mut b, slow, _) = with_three_regions();
-    let Some(_remote) = choose_a_server(&a) else {
+fn send(rig: &Rig, change: moss_sharing::Change) {
+    let client = rig.sharing.client.as_ref().unwrap();
+    client.send(change).unwrap();
+}
+
+/// The song moves, although nobody can look into “Slow”.
+fn moves_without_a_look(mut anna: Rig, slow: ChangeId, needs_update: bool) {
+    let Some(_remote) = choose_a_server(&anna) else {
         return;
     };
-    let seen = a.editor().seen();
-    rename_in_slow(&mut b, slow, as_it_arrives);
-    a.until("Anna has it", |a| a.editor().seen() > seen);
-    let all = a.editor().alternatives();
+    let all = anna.editor().alternatives();
     let it = all.iter().find(|it| it.id == slow).unwrap();
     assert_eq!(it.needs_update, needs_update);
-    assert!(a.core.editor.read_alternative(slow).is_err());
-    a.move_to_server(true, 0).unwrap();
-    give_time(&mut a);
-    a.until("it moves", |a| !a.sharing().moving);
-    assert_moved(&a);
+    assert!(anna.core.editor.read_alternative(slow).is_err());
+    anna.move_to_server(true, 0).unwrap();
+    give_time(&mut anna);
+    anna.until("it moves", |anna| !anna.sharing().moving);
+    assert_moved(&anna);
 }
 
 #[test]
 fn a_move_does_not_wait_for_an_alternative_that_needs_a_newer_moss() {
-    moves_without_a_look(|made| made[0] = 99, true);
+    let (mut a, mut b, slow, _) = with_three_regions();
+    let seen = a.editor().seen();
+    let change = rename_in_slow(&mut b, slow, |made| made[0] = 99);
+    send(&b, change);
+    a.until("Anna has it", |a| a.editor().seen() > seen);
+    moves_without_a_look(a, slow, true);
+}
+
+/// This server takes no damaged change, but an older one did, and Anna has her song from there.
+#[test]
+fn a_move_does_not_wait_for_a_damaged_alternative() {
+    let mut a = Rig::new("Anna");
+    let editor = &mut a.core.editor;
+    editor.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    let slow = editor.new_alternative("Slow").unwrap();
+    editor.open_alternative(ChangeId::MAIN).unwrap();
+    let copy = a.folder().join("Copy.moss");
+    fs::create_dir(&copy).unwrap();
+    fs::copy(a.song().join("changes.log"), copy.join("changes.log")).unwrap();
+    // She has made an edit on another computer.
+    let mut other = Rig::new("Other");
+    other.core.editor = Editor::open(&copy, a.profile.me().clone()).unwrap().0;
+    other.core.editor.take_outgoing();
+    // It is about another change than the one around it says.
+    let damaged = rename_in_slow(&mut other, slow, |made| made[1] ^= 1);
+    let damaged = Change::from_bytes(&damaged.bytes).unwrap();
+    a.core.editor.receive([(1, damaged)]).unwrap();
+    a.core.editor.leave_server().unwrap();
+    a.share().unwrap();
+    agree([&mut a]);
+    moves_without_a_look(a, slow, false);
 }
 
 #[test]
-fn a_move_does_not_wait_for_a_damaged_alternative() {
-    // It is about another change than the one around it says.
-    moves_without_a_look(|made| made[1] ^= 1, false);
+fn a_damaged_change_closes_no_alternative_for_the_others() {
+    let (mut a, mut b, slow, _) = with_three_regions();
+    let change = rename_in_slow(&mut b, slow, |made| made[1] ^= 1);
+    send(&b, change);
+    b.until("he hears of it", |b| {
+        matches!(b.sharing().status, SharingStatus::Refused(_))
+    });
+    (a.edit(|e| e.add_track(TrackKind::Audio, "Choir", None))).unwrap();
+    agree([&mut a]);
+    a.open_alternative(slow).unwrap();
+    assert_eq!(names(&a), ["Voice", "Keys"]);
 }
 
 /// 0.2.13 and before take back in Main what has crossed there, and never look into “Slow”. A

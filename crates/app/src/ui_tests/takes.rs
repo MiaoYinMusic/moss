@@ -287,7 +287,7 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
                     first_frame: if is_second { 96_000 } else { 0 },
                     frames: 24_000,
                     pass: u32::from(is_second),
-                    makes_takes: true,
+                    midi_take: None,
                     new_region,
                     previous: is_second.then_some(PreviousPass {
                         start,
@@ -313,6 +313,114 @@ fn a_recording_counts_only_the_takes_it_will_join(cx: &mut TestAppContext) {
     });
 }
 
+#[gpui::test]
+fn a_red_note_take_keeps_its_name_over_a_region_where_nobody_plays(cx: &mut TestAppContext) {
+    use crate::timeline::paint::{colors, recording_names};
+    use moss_project_session::LiveEvent;
+
+    let parts = support::Rig::without_project("window");
+    let mut session = Session::create(&parts.song(), parts.setup()).unwrap();
+    let start = 2 * BAR;
+    let (track, region) = session
+        .edit(|e| {
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.add_slot(track, synth(), None, None)?;
+            let region = e.add_midi_clip(track, start, 2 * BAR, "Existing")?;
+            let source = e.project().clip(region).unwrap().source;
+            let note = NewNote {
+                hold: Default::default(),
+                start: 0,
+                length: BEAT,
+                key: 48,
+                velocity: 100,
+            };
+            e.add_notes(source, &[note])?;
+            Ok((track, region))
+        })
+        .unwrap();
+    let r = Rig::with(session, parts, cx);
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(track), vec![region], cx);
+        w.session_mut().seek(start - BAR);
+    });
+    let Folder {
+        rig: mut r, row, ..
+    } = Folder::selected(r, track, start - BAR);
+    r.cx.dispatch_action(SetOverlappingMidi {
+        overlapping: OverlappingMidi::TakeFolder,
+    });
+    r.press("r", false);
+    let bar = 4.0 * 60_000.0 / r.project(Project::bpm).get();
+    // Let the count-in and half the first bar pass.
+    r.advance((1.5 * bar) as u64);
+    for event in [
+        LiveEvent::NoteOn {
+            key: 60,
+            velocity: 100,
+        },
+        LiveEvent::NoteOff { key: 60 },
+    ] {
+        r.document
+            .update(r.cx, |w, _| w.session_mut().play_live(event));
+        r.advance(50);
+    }
+    let name = |r: &mut Rig, over_region| {
+        r.frames();
+        let red = colors(0, Some(0xf4574c), false).body;
+        let tick = if over_region {
+            start + BEAT
+        } else {
+            start - 3 * BEAT
+        };
+        let x = r.at(tick, row).x;
+        let lane = r.timeline(|t| t.lane_bounds(row));
+        assert!(r.cx.update(|window, _| {
+            window.painted_quads().iter().any(|quad| {
+                let bounds = quad.bounds.map(|v| px(v.0 / window.scale_factor()));
+                let y = bounds.center().y;
+                quad.background.as_solid() == Some(red)
+                    && bounds.left() < x
+                    && x < bounds.right()
+                    && lane.top() < y
+                    && y < lane.bottom()
+            })
+        }));
+        r.document.read_with(r.cx, |w, _| {
+            let [preview] = w.recording() else {
+                panic!("expected one red region")
+            };
+            assert!(preview.start < start && !preview.notes.is_empty());
+            assert_eq!(preview.end > start, over_region);
+            let [name, _] = recording_names(w, preview);
+            name
+        })
+    };
+    let before = name(&mut r, false);
+    r.advance(bar as u64);
+    let over = name(&mut r, true);
+    assert_eq!(over, "Take 1");
+    assert_eq!(before, "Take 1");
+    r.press("space", false);
+    r.tick();
+    let [landed] = r.selected()[..] else {
+        panic!("expected one new region")
+    };
+    assert_ne!(landed, region);
+    r.project(|p| {
+        let region = p.clip(region).unwrap();
+        assert_eq!(region.name, "Existing");
+        let notes = p.notes(region.source);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].key, 48);
+        assert!(p.takes_of(region).is_none());
+        let landed = p.clip(landed).unwrap();
+        assert!(p.takes_of(landed).is_none());
+        let notes = p.notes(landed.source);
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].key, 60);
+    });
+}
+
 /// It counts deleted takes, too. Over the repetitions of a loop, notes begin a new region. One
 /// without notes becomes the first take.
 #[gpui::test]
@@ -322,7 +430,7 @@ fn the_red_region_of_notes_has_the_name_of_the_finished_take(cx: &mut TestAppCon
 
     for (is_loop, is_empty, expected) in [
         (false, false, "Take 4"),
-        (true, false, "Recording"),
+        (true, false, "Take 1"),
         (false, true, "Take 2"),
     ] {
         let Folder {
@@ -381,8 +489,8 @@ fn the_red_region_of_notes_has_the_name_of_the_finished_take(cx: &mut TestAppCon
             let folder = p.takes_of(p.clip(landed).unwrap());
             folder.map(|it| it.takes.last().unwrap().name.clone())
         });
-        let finished = finished.unwrap_or("Recording".into());
-        assert_eq!([shown, finished], [expected; 2]);
+        assert_eq!(shown, expected);
+        assert_eq!(finished.as_deref(), (!is_loop).then_some(expected));
     }
 }
 
@@ -458,7 +566,7 @@ fn the_red_region_has_the_name_of_the_finished_take(cx: &mut TestAppContext) {
                     first_frame: 0,
                     frames: 24_000,
                     pass: passes.len() as u32 - 1,
-                    makes_takes: true,
+                    midi_take: None,
                     new_region: false,
                     previous: None,
                     passes,
@@ -801,6 +909,22 @@ fn a_recording_neither_selects_nor_opens_what_it_did_not_change(cx: &mut TestApp
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_records_without_opening_the_record_menu(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.session_mut().use_offline_input(1);
+        w.select_track(TrackId::from_raw(2), cx);
+    });
+    r.tick();
+    let record = r.center("record");
+    r.cx.simulate_click(record, Modifiers::control());
+    assert!(r.transport().recording);
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.press("cmd-.", false);
+}
+
 #[gpui::test]
 fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut TestAppContext) {
     use OverlappingAudio::{NewRegion, TakeFolder};
@@ -841,8 +965,7 @@ fn the_record_button_has_a_menu_for_what_a_recording_does_over_others(cx: &mut T
     assert_eq!(r.shell(|s| s.open_popup), None);
     assert_eq!(chosen(&mut r), NewRegion);
 
-    // A click with Control is the same as the right button, and records nothing.
-    r.cx.simulate_click(button, Modifiers::control());
+    context_click(r.cx, button);
     r.frames();
     assert_eq!(r.shell(|s| s.open_popup), Some(Popup::Record));
     // The group for notes has an item with the same name. This one is above New Region.
@@ -887,10 +1010,10 @@ fn both_record_menus_offer_capture_even_before_playback(cx: &mut TestAppContext)
         matches!(&record.items[1], gpui::MenuItem::Action { name, action, .. }
             if name.as_ref() == "Capture as Recording" && action.partial_eq(&CaptureRecording))
     );
-    let key = if cfg!(target_os = "linux") {
-        "Shift+R"
-    } else {
+    let key = if cfg!(target_os = "macos") {
         "⇧R"
+    } else {
+        "Shift+R"
     };
     assert_eq!(Command::of::<CaptureRecording>().key_hint(), key);
     let button = r.center("record");
@@ -1837,6 +1960,19 @@ fn joining_on_two_tracks_selects_both_results(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn joining_on_two_tracks_follows_only_the_half_selected_while_waiting(cx: &mut TestAppContext) {
+    let (mut r, drums) = record_after_drums(cx, 0.75);
+    let [left, right] = select_on_two_tracks(&mut r, drums);
+    r.press("cmd-j", false);
+    r.document.update(r.cx, |w, cx| {
+        w.select(Some(w.project().clip(left).unwrap().track), vec![left], cx);
+    });
+    finish_join(&mut r);
+    assert!(r.project(|p| p.clip(right).is_none() && p.clip(drums).is_none()));
+    assert_eq!(r.selected(), [left]);
+}
+
+#[gpui::test]
 fn joining_in_a_closed_stack_selects_the_new_region(cx: &mut TestAppContext) {
     let (mut r, drums) = record_after_drums(cx, 0.75);
     let track = r.clip(drums).0;
@@ -1874,6 +2010,48 @@ fn flatten_and_merge_keeps_the_folder_name(cx: &mut TestAppContext) {
         let clip = p.clip(joined).unwrap();
         assert!(clip.chosen.is_none());
         assert_eq!(clip.name, "Chorus");
+    });
+}
+
+#[gpui::test]
+fn flatten_and_merge_selects_results_from_midi_and_audio_folders(cx: &mut TestAppContext) {
+    let (mut f, _) = recorded_comp(cx);
+    let audio = f.clip;
+    let midi = f.rig.document.update(f.rig.cx, |w, cx| {
+        let midi = w
+            .edit(cx, |e| {
+                let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+                let passes = [60, 62].map(|key| NewMidiTake {
+                    start: 8 * BAR,
+                    end: 9 * BAR,
+                    notes: vec![NewNote {
+                        start: 8 * BAR,
+                        length: BEAT,
+                        key,
+                        velocity: 100,
+                        hold: Default::default(),
+                    }],
+                    ..Default::default()
+                });
+                e.record_midi_takes(track, None, &passes, Some(1))
+            })
+            .unwrap();
+        let track = w.project().clip(audio).unwrap().track;
+        w.select(Some(track), vec![audio, midi], cx);
+        midi
+    });
+    f.rig.cx.dispatch_action(crate::commands::FlattenAndMerge);
+    finish_join(&mut f.rig);
+    let selected = f.rig.selected();
+    assert_eq!(selected.len(), 2);
+    assert!(selected.contains(&midi));
+    f.rig.project(|p| {
+        assert!(p.clip(audio).is_none());
+        assert!(
+            selected
+                .iter()
+                .all(|&id| p.clip(id).unwrap().chosen.is_none())
+        );
     });
 }
 
@@ -2665,6 +2843,50 @@ fn an_alias_that_plays_another_take_is_still_one(cx: &mut TestAppContext) {
         w.edit(cx, |e| e.make_independent(&[alias]));
     });
     assert!(!is_alias(&f, clip) && !is_alias(&f, alias));
+}
+
+#[gpui::test]
+fn copies_of_a_take_folder_stop_being_aliases_when_their_windows_only_touch(
+    cx: &mut TestAppContext,
+) {
+    let f = Folder::of_notes(cx);
+    let (clip, start) = (f.clip, f.start);
+    let copy_start = start + 4 * BAR;
+    f.rig.document.update(f.rig.cx, |w, cx| {
+        let copy = w
+            .edit(cx, |e| {
+                let track = e.project().clip(clip).unwrap().track;
+                let target = ClipTarget {
+                    clip,
+                    track,
+                    start: copy_start,
+                };
+                let copy = e.copy_clips(&[target], true)?[0];
+                let folder = e.project().takes_of(e.project().clip(copy).unwrap());
+                let first = Choice::Take(folder.unwrap().takes[0].id);
+                e.choose_take(copy, first)?;
+                Ok(copy)
+            })
+            .unwrap();
+        let original = w.project().clip(clip).unwrap();
+        let alias = w.project().clip(copy).unwrap();
+        assert_ne!(original.source, alias.source);
+        assert!(w.is_alias(clip) && w.is_alias(copy));
+
+        let cut = original.source_start + BAR;
+        let right = original.to_timeline(cut);
+        let left = alias.to_timeline(cut);
+        w.edit(cx, |e| {
+            e.trim_right(&[(clip, right)])?;
+            e.trim_left(&[(copy, left)])
+        })
+        .unwrap();
+        assert_eq!(
+            w.project().clip(clip).unwrap().source_end,
+            w.project().clip(copy).unwrap().source_start
+        );
+        assert!(!w.is_alias(clip) && !w.is_alias(copy));
+    });
 }
 
 #[gpui::test]

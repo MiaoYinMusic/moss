@@ -121,7 +121,7 @@ fn a_slow_pad_is_wide_and_stays_in_the_middle() {
 
 #[test]
 fn a_slice_sounds_the_same_on_each_key() {
-    for name in ["Slice", "Vocal Chop", "Tight Break", "Crate Break"] {
+    for name in ["Loop Pieces", "Vocal Chop", "Tight Break", "Crate Break"] {
         let knobs = presets().find(|it| it.0 == name).unwrap().1;
         assert!(knobs.contains(&(2004, 0.)), "{name}");
     }
@@ -185,11 +185,11 @@ fn clips() {
         piece.play(&knobs(preset))
     };
     let one_snare = {
-        let mut piece = piece("One Shot");
+        let mut piece = piece("Whole Hits");
         piece.samples.truncate(1);
         piece.notes.truncate(16);
         piece.beats = 4.5;
-        piece.play(&knobs("One Shot"))
+        piece.play(&knobs("Whole Hits"))
     };
     let snares = {
         let mut piece = piece("Living Hits");
@@ -209,9 +209,9 @@ fn clips() {
             ]),
         ),
         (
-            "Slice, then Tight Break, then Crate Break",
+            "Loop Pieces, then Tight Break, then Crate Break",
             join(
-                ["Slice", "Tight Break", "Crate Break"]
+                ["Loop Pieces", "Tight Break", "Crate Break"]
                     .map(|it| part(it, it, 4.))
                     .into(),
             ),

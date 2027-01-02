@@ -4,6 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
@@ -13,10 +15,38 @@ use moss_project_model::{
     OverlappingAudio, OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
+use crate::transport::Cycle;
 use crate::{AutomationMode, Keyboards, PluginHost, Profile, SessionError, Transport};
 
 /// Where a project keeps recordings until they are complete.
 pub(crate) const UNFINISHED: &str = "unfinished";
+
+/// The media of an untitled song stays until its last copy has finished reading it.
+pub(crate) struct TemporaryMedia {
+    pub path: PathBuf,
+    keep: AtomicBool,
+}
+
+impl TemporaryMedia {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            keep: AtomicBool::new(false),
+        }
+    }
+
+    pub fn keep(&self) {
+        self.keep.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for TemporaryMedia {
+    fn drop(&mut self) {
+        if !self.keep.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
 
 /// What a session needs that lives longer than one project.
 pub struct Setup {
@@ -270,6 +300,17 @@ pub struct TrackState {
     pub silenced_by_solo: bool,
 }
 
+/// Why nothing of a track is heard, however loud it is. If several are true, the first one counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Silence {
+    /// Its own mute is on.
+    Muted,
+    /// The mute of this track stack around it is on.
+    Stack(TrackId),
+    /// Another track is soloed, and this one has nothing to do with it.
+    Solo,
+}
+
 /// Something that takes time, for a progress display.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Job {
@@ -304,7 +345,7 @@ pub(crate) struct Core {
     /// The files of the project. Clone it for a thread.
     pub store: Store,
     /// Where they are if the project is not on disk.
-    pub temporary: Option<PathBuf>,
+    pub temporary: Option<Arc<TemporaryMedia>>,
     pub profile: Rc<Profile>,
     pub plugins: Rc<dyn PluginHost>,
     pub keyboards: Rc<Keyboards>,
@@ -318,9 +359,13 @@ pub(crate) struct Core {
     /// The editor knows the frozen ones.
     pub thawing: BTreeSet<TrackId>,
     pub transport: Transport,
+    /// The personal locators and switch while the transport uses the room's Cycle.
+    pub own_cycle: Option<(Cycle, bool)>,
     pub audition: Option<crate::take_audition::TakeAudition>,
     /// The tracks that play another take for it.
     pub audition_tracks: BTreeSet<TrackId>,
+    /// The preset that somebody tries here. See [`Core::slot_heard`].
+    pub tried: Option<crate::tried_presets::Tried>,
     /// When takes were heard from rest. Plug-in moves can arrive late, even after the
     /// next one has begun.
     pub private: Vec<std::ops::Range<u64>>,
@@ -331,6 +376,8 @@ pub(crate) struct Core {
     /// Goes up whenever a playback begins somewhere by a command. A correction
     /// that keeps a shared playback in step is none, other than for `jumps`.
     pub starts: u64,
+    /// Counts releases of live MIDI, including when stopping from rest.
+    pub stops: u64,
     /// A key already down at Play begins here, even if the first tick comes late.
     pub started_at: Ticks,
     /// Parts say here what is different; the next `tick` returns it.
@@ -475,7 +522,7 @@ impl Core {
     /// Where the project is, also one that nobody has saved yet.
     pub fn place(&self) -> Option<&Path> {
         let folder = self.editor.folder().map(|folder| folder.path());
-        folder.or(self.temporary.as_deref())
+        folder.or_else(|| self.temporary.as_ref().map(|media| media.path.as_path()))
     }
 
     /// Also of one that is closed or deleted.

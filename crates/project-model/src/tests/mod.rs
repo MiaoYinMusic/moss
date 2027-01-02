@@ -21,6 +21,7 @@ mod random;
 mod region_automation;
 mod region_automation_random;
 mod sampler;
+mod stack_regions;
 mod template;
 mod undo;
 
@@ -199,11 +200,9 @@ fn live_fields(
 /// What must be true of every project at any time.
 fn check(editor: &Editor) {
     let project = editor.project();
-    assert_eq!(
-        *project,
-        Project::of(editor.document()),
-        "computed in steps and at once"
-    );
+    let at_once = Project::of(editor.document());
+    assert_eq!(project.removed.0, at_once.removed.0);
+    assert_eq!(*project, at_once, "computed in steps and at once");
     check_lists(project);
     assert_eq!(project.strips_in_order().len(), project.tracks.len() + 1);
     for track in project.strips_in_order() {
@@ -245,8 +244,30 @@ fn check(editor: &Editor) {
             );
         }
     }
+    let mut layers = std::collections::BTreeMap::<_, Vec<_>>::new();
+    let mut own = Vec::new();
     for clip in project.clips() {
-        assert!(project.track(clip.track).unwrap().kind.has_clips());
+        let kind = project.track(clip.track).unwrap().kind;
+        assert_eq!(clip.above, None);
+        if kind == TrackKind::Bus {
+            assert_eq!(clip.kind, TrackKind::Instrument);
+            assert_eq!(clip.sound_from, clip.track);
+            assert_eq!(clip.pinned, None);
+            assert!(project.played_on(clip.track).next().is_none());
+            for track in project.players(clip.track) {
+                let played = crate::Clip {
+                    above: Some(clip.track),
+                    track,
+                    sound_from: track,
+                    ..clip.clone()
+                };
+                assert_eq!(project.played(clip.id, track), Some(&played));
+                layers.entry(track).or_default().push(played);
+            }
+        } else {
+            assert!(kind.has_clips());
+            own.push(clip);
+        }
         assert!(project.source(clip.source).is_some());
         if clip.kind == TrackKind::Instrument {
             let written = editor.document().record(clip.id.0).unwrap();
@@ -267,6 +288,12 @@ fn check(editor: &Editor) {
             assert!(pair[0].frame < pair[1].frame && pair[0].heard_at < pair[1].heard_at);
         }
     }
+    assert_eq!(project.layers, layers);
+    assert!(
+        project
+            .all_played()
+            .eq(own.into_iter().chain(layers.values().flatten()))
+    );
 }
 
 #[test]
@@ -288,13 +315,6 @@ fn midi_fx_slot_limit_order_chords_and_loop_guard() {
     );
     assert!(e.move_slot(chord, audio, 0).is_err());
     assert!(e.turn_knobs(arp, &[(3010, Some(1.))]).is_err());
-    for (slot, effect) in [(arp, Arpeggiator), (chord, Chord)] {
-        let count = effect.presets().len();
-        for i in 0..count {
-            e.load_midi_preset(slot, i).unwrap();
-        }
-        assert!(e.load_midi_preset(slot, count).is_err());
-    }
     for _ in 0..6 {
         e.insert_midi_effect(t, Velocity, None).unwrap();
     }
@@ -403,7 +423,16 @@ fn midi_fx_one_performance_for_overlapping_loop_passes() {
     let changed = recipe(&e);
     assert_ne!(original, changed);
     e.turn_knobs(slot, &[(3001, Some(4.))]).unwrap();
-    assert_ne!(changed, recipe(&e));
+    let tuned = recipe(&e);
+    assert_ne!(changed, tuned);
+    e.undo(crate::UndoScope::Everything).unwrap();
+    assert_eq!(recipe(&e), changed);
+    e.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(jobs(&e), first);
+    e.redo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(recipe(&e), changed);
+    e.redo(crate::UndoScope::Everything).unwrap();
+    assert_eq!(recipe(&e), tuned);
 }
 
 #[test]

@@ -167,7 +167,10 @@ fn a_new_output_keeps_the_automation_that_is_being_written() {
     let source = region(&mut rig, track, 0, 1000 * BEAT);
     rig.set_automation_mode(&[track], AutomationMode::Latch);
     let state = |s: &Session| s.project().slot(slot).unwrap().state;
-    rig.until("how it has started", |s| state(s).is_some());
+    // The clock of the gestures must not go on before Play.
+    support::wait_for_message([&mut rig], "how it has started", |[rig]| {
+        state(rig).is_some()
+    });
     let started = state(&rig);
     rig.play();
     rig.play_for(Duration::from_millis(160));
@@ -895,6 +898,7 @@ fn a_fixed_choice_ignores_curves() {
             rig.turn_by_hand(slot, &[(26, 2.)], finished).unwrap();
             rig.play_for(BAR / 100);
             assert_eq!((rig.knob(slot, 26), latency(&rig)), (Some(2.), 240));
+            assert_eq!(rig.slot_state(slot).latency_ms(), 5.);
         }
         rig.play_for(BAR);
         rig.stop();

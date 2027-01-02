@@ -28,6 +28,7 @@ use moss_ui_kit::words;
 use self::bundle::Bundle;
 use self::release::{Problem, SIGNER, Source, Staged};
 pub use self::release::{REPOSITORY, Version, page};
+pub(crate) use self::window::{MIN_SIZE, NotesWindow};
 use crate::application;
 
 /// Where the program is inside of Moss.app.

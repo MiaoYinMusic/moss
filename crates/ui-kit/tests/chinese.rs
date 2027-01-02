@@ -26,7 +26,7 @@ impl Render for View {
 fn a_choice_is_typed_as_the_window_shows_it_or_in_english(cx: &mut TestAppContext) {
     words::start("zh-Hans");
     let (view, cx) = cx.add_window_view(|_, cx| {
-        let parameters = cx.new(|cx| Parameters::new(TABLE, Some(|_, _| (0., 0.)), cx));
+        let parameters = cx.new(|cx| Parameters::new(TABLE, cx));
         cx.observe(&parameters, |_, _, cx| cx.notify()).detach();
         View(parameters)
     });
@@ -56,5 +56,5 @@ fn a_choice_is_typed_as_the_window_shows_it_or_in_english(cx: &mut TestAppContex
 #[test]
 fn the_latch_of_the_arpeggiator_is_no_automation_mode() {
     words::start("zh-Hans");
-    assert_eq!(name_of(&switch(1, "Latch", false)), "保持");
+    assert_eq!(name_of(&switch(1, "Latch", false)), "闩锁");
 }

@@ -16,7 +16,6 @@ use crate::session::job_edit;
 use crate::sharing::Sharing;
 use crate::sounds::Sounds;
 use crate::sounds::background_task::{Signals, Task};
-use crate::sounds::shared_renders::silence_nonsense;
 use crate::sounds::temporary_file::TemporaryFile;
 use crate::state::{Core, file_hash, media_hash};
 use crate::{AgentEdit, FileState, Job, JobKind, Session, SessionError};
@@ -68,6 +67,27 @@ enum How {
 }
 
 impl Session {
+    /// Checks whether a new recording can replace these regions without changing other sound.
+    pub fn check_join_recording(editor: &mut Editor, ids: &[ClipId]) -> Result<(), EditError> {
+        let p = editor.project();
+        let clips = ids
+            .iter()
+            .map(|&id| p.clip(id).ok_or(EditError::NoSuchClip(id)));
+        let clips = clips.collect::<Result<Vec<_>, _>>()?;
+        let first = clips
+            .first()
+            .ok_or(EditError::Impossible("Select audio regions to join."))?;
+        let mut group = Group::new(&clips, &first.name, How::Record);
+        (_, group.room) = group.sound(p);
+        let recording = group.recording(p)?;
+        editor
+            .preview(|e| {
+                e.replace_with_recording(ids, recording, group.end, &group.name)
+                    .map(drop)
+            })
+            .map(drop)
+    }
+
     pub fn join_regions(
         &mut self,
         ids: &[ClipId],
@@ -153,9 +173,13 @@ impl Session {
             };
             return Ok(Joined::Now(done.regions));
         }
-        let is_midi =
-            |g: &Group| (self.project().track(g.track)).is_some_and(|t| t.kind != TrackKind::Audio);
-        if groups.iter().any(is_midi) {
+        if groups.iter().any(|g| {
+            g.how == How::Join
+                && self
+                    .project()
+                    .track(g.track)
+                    .is_some_and(|t| t.kind != TrackKind::Audio)
+        }) {
             return Err(SessionError::say(
                 "This makes a new recording. Join the MIDI regions separately.",
             ));
@@ -170,7 +194,9 @@ impl Session {
         let (after, _) = self.core.editor.preview(|e| {
             let p = e.project();
             let files = groups.iter().filter(|g| g.how == How::Record);
-            let files: Vec<_> = files.map(|g| g.recording(p)).collect();
+            let files = files
+                .map(|g| g.recording(p))
+                .collect::<Result<Vec<_>, _>>()?;
             placed = place(e, &groups, files.into_iter())?.regions;
             Ok(())
         })?;
@@ -207,16 +233,19 @@ fn place(
     let mut result = BounceResult::default();
     for g in groups {
         result.tracks.push(g.track);
-        match g.how {
-            How::Join => result.regions.push(editor.join_clips(&g.ids)?),
-            How::Flatten => result.regions.push(editor.merge_takes(g.ids[0])?),
+        let id = match g.how {
+            How::Join => editor.join_clips(&g.ids)?,
+            How::Flatten => editor.merge_takes(g.ids[0])?,
             How::Record => {
                 let new = files.next().ok_or(EditError::Impossible(CHANGED))?;
                 result.recordings.push(new.file);
-                let id = editor.replace_with_recording(&g.ids, new, g.end, &g.name)?;
-                result.regions.push(id);
+                editor.replace_with_recording(&g.ids, new, g.end, &g.name)?
             }
-        }
+        };
+        result.regions.push(id);
+        result
+            .joined_from
+            .extend(g.ids.iter().map(|&old| (old, id)));
     }
     Ok(result)
 }
@@ -256,7 +285,7 @@ impl Group {
     }
 
     /// Without its file.
-    fn recording(&self, p: &Project) -> NewRecording {
+    fn recording(&self, p: &Project) -> Result<NewRecording, EditError> {
         let [head, tail] = self.room;
         let length = p.tempo().frames_between(self.start, self.end).ceil() as i64;
         let end = self.frame(p, self.end) + tail;
@@ -266,13 +295,19 @@ impl Group {
         if clock.recording_end(frames, head) < (self.end - self.start) as f64 {
             frames += 1;
         }
-        NewRecording {
+        // Two channels of four bytes, and a header.
+        if frames > u64::from(u32::MAX) / 8 - 16 {
+            return Err(EditError::Impossible(
+                "The file would be too large. Join fewer regions.",
+            ));
+        }
+        Ok(NewRecording {
             file: FileHash([0; 32]),
             frames,
             beat_zero: head,
             bpm: None,
             follow_tempo: false,
-        }
+        })
     }
 
     fn check_files(
@@ -476,7 +511,7 @@ impl Group {
         Ok(Part {
             clips,
             played: played.collect(),
-            new: self.recording(p),
+            new: self.recording(p)?,
         })
     }
 }
@@ -495,14 +530,38 @@ fn render(
     let mut written = Vec::new();
     for (i, part) in parts.iter().enumerate() {
         let progress = |f| signals.report((i as f32 + f) / parts.len() as f32);
-        let samples = part.samples(progress)?;
-        let file = TemporaryFile::new("wav");
+        if !progress(0.) {
+            return Err(SessionError::say(CANCELLED));
+        }
+        let mut samples = part.samples(progress)?;
+        if !progress(1.) {
+            return Err(SessionError::say(CANCELLED));
+        }
         let pairs = samples.as_chunks::<2>().0;
-        if pairs.iter().all(|[a, b]| a.to_bits() == b.to_bits()) {
-            let mono: Vec<_> = pairs.iter().map(|pair| pair[0]).collect();
-            write_wav(file.path(), &mono, SAMPLE_RATE, 1, Format::Float32).map_err(failed)?;
+        let frames = pairs.len();
+        let mono = pairs.iter().all(|[a, b]| a.to_bits() == b.to_bits());
+        let (wav, channels) = if mono {
+            for frame in 0..frames {
+                samples[frame] = samples[2 * frame];
+            }
+            (&samples[..frames], 1)
         } else {
-            write_wav(file.path(), &samples, SAMPLE_RATE, 2, Format::Float32).map_err(failed)?;
+            (samples.as_slice(), 2)
+        };
+        if !progress(1.) {
+            return Err(SessionError::say(CANCELLED));
+        }
+        let file = TemporaryFile::new("wav");
+        write_wav(file.path(), wav, SAMPLE_RATE, channels, Format::Float32).map_err(failed)?;
+        if !progress(1.) {
+            return Err(SessionError::say(CANCELLED));
+        }
+        if mono {
+            // Expand backward to keep the mono samples that are still needed.
+            for frame in (0..frames).rev() {
+                let sample = samples[frame];
+                samples[2 * frame..2 * frame + 2].fill(sample);
+            }
         }
         let mut peaks = Peaks::new();
         peaks.append(&samples)?;
@@ -528,12 +587,6 @@ impl Part {
     /// What is heard of the old regions, divided by the level at which the new one will
     /// be played. So it sounds like them, whatever fades and crossings playback gives it.
     fn samples(&self, progress: impl Fn(f32) -> bool) -> Result<Vec<f32>, SessionError> {
-        // Two channels of four bytes, and a header.
-        if self.new.frames > u64::from(u32::MAX) / 8 - 16 {
-            return Err(SessionError::say(
-                "The file would be too large. Join fewer regions.",
-            ));
-        }
         let length = self.new.frames as usize * 2;
         let mut samples = Vec::new();
         samples
@@ -542,26 +595,56 @@ impl Part {
         // One tick per frame, including across tempo changes in the song.
         let tempo = Bpm::new(187.5).expect("constant tempo").into();
         let whole = 0..self.new.frames as Ticks;
-        PlanClip::visit_region(&self.clips, &tempo, whole.clone(), |l, r| {
+        let mixed = PlanClip::visit_region(&self.clips, &tempo, whole.clone(), |l, r| {
             samples.extend(l.iter().zip(r).flat_map(|(&a, &b)| [a, b]));
-            progress(samples.len() as f32 / length as f32)
+            progress(0.5 * samples.len() as f32 / length as f32)
         });
-        if samples.len() != length {
+        if !mixed || samples.len() != length {
             return Err(SessionError::say(CANCELLED));
         }
-        let full: std::sync::Arc<[f32]> = vec![1.; length].into();
-        let mut played = self.played.clone();
-        for clip in &mut played {
-            clip.samples = full.clone();
-        }
         let mut rest = samples.as_chunks_mut::<2>().0.iter_mut();
-        PlanClip::visit_region(&played, &tempo, whole, |level, _| {
-            for (&level, pair) in level.iter().zip(rest.by_ref()) {
-                *pair = pair.map(|s| if level > 0. { s / level } else { 0. });
-            }
-            true
-        });
-        silence_nonsense(&mut samples);
+        let adjusted =
+            PlanClip::visit_region_levels(&self.played, &tempo, whole, self.new.frames, |levels| {
+                for (&level, pair) in levels.iter().zip(rest.by_ref()) {
+                    *pair = pair.map(|s| {
+                        let sample = if level > 0. { s / level } else { 0. };
+                        if sample.is_finite() { sample } else { 0. }
+                    });
+                }
+                progress(1. - rest.len() as f32 / length as f32)
+            });
+        if !adjusted {
+            return Err(SessionError::say(CANCELLED));
+        }
         Ok(samples)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_join_stops_when_cancelled_in_either_pass() {
+        let part = Part {
+            clips: Vec::new(),
+            played: Vec::new(),
+            new: NewRecording {
+                file: FileHash([0; 32]),
+                frames: 2049,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            },
+        };
+        for stop in [1, 3, 4, 6] {
+            let blocks = std::cell::Cell::new(0);
+            let result = part.samples(|_| {
+                blocks.set(blocks.get() + 1);
+                blocks.get() < stop
+            });
+            assert_eq!(result.unwrap_err().to_string(), CANCELLED);
+            assert_eq!(blocks.get(), stop);
+        }
     }
 }

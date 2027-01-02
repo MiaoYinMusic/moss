@@ -1,27 +1,20 @@
 //! An LFO: its shape over one cycle, and the points of a drawn one. A double-click makes a point,
 //! a drag moves it, a right-click removes it, and a drag with Shift bends a line.
 
-use super::envelope::surface_and_line;
 use super::sources::{ENVELOPES, TILES, first_id};
-use super::stage::dot;
 use super::*;
 use moss_project_session::wave_synth::{LFO_POINTS, LfoPoint, Points, lfo_value};
+use parts::shapes::{self, RANDOM, UNKNOWN, from_menu, new_points, place, steps};
 use widgets::parameters::Movement;
 
-/// The place of Drawn in the menu Shape, and of the one that is new in each cycle.
+/// The place of Drawn in the menu Shape.
 const DRAWN: usize = 6;
-pub(super) const RANDOM: usize = 5;
 /// Around the curve in a large picture and in a small one.
 const PADS: [f32; 2] = [16., 5.];
-/// A line that is bent so far holds its level and then jumps.
-const HOLDS: f64 = 100.;
 /// How near a point has to be to a line of the grid to jump on it, in points of the screen.
 const NEAR: f32 = 6.;
 /// The first half of Steps 16.
 const LEVELS: [f64; 8] = [62., 18., 88., 40., 100., 8., 72., 30.];
-
-/// Where Random stands as long as no note has drawn a level.
-const UNKNOWN: f64 = 50.;
 
 /// Drawings to begin with.
 pub(super) const DRAWINGS: [Text; 7] = [
@@ -33,23 +26,6 @@ pub(super) const DRAWINGS: [Text; 7] = [
     n!("Gate" as drawing),
     n!("Swing" as drawing),
 ];
-
-/// New points at these times, with their levels and curves.
-fn new_points(points: impl IntoIterator<Item = (f64, f64, f64)>) -> Vec<LfoPoint> {
-    let point = |(time, level, curve)| LfoPoint {
-        number: None,
-        time,
-        level,
-        curve,
-    };
-    points.into_iter().map(point).collect()
-}
-
-fn steps(levels: impl ExactSizeIterator<Item = f64>) -> Vec<LfoPoint> {
-    let step = 100. / levels.len() as f64;
-    let points = levels.enumerate();
-    new_points(points.map(|(n, level)| (n as f64 * step, level, HOLDS)))
-}
 
 pub(super) fn drawing(n: usize) -> Vec<LfoPoint> {
     match n {
@@ -69,26 +45,6 @@ pub(super) fn drawing(n: usize) -> Vec<LfoPoint> {
                 (half + 49.9, 0., 0.),
             ]
         })),
-    }
-}
-
-/// A shape from the menu as points, so that a hand can change it.
-fn from_menu(shape: usize) -> Vec<LfoPoint> {
-    // This comes nearest to a quarter of a sine: within 3 % of the height.
-    const ROUND: f64 = 43.;
-    match shape {
-        0 => new_points([
-            (0., 50., ROUND),
-            (25., 100., -ROUND),
-            (50., 50., ROUND),
-            (75., 0., -ROUND),
-        ]),
-        1 => new_points([(0., 0., 0.), (50., 100., 0.)]),
-        2 => new_points([(0., 0., 0.), (100., 100., 0.)]),
-        3 => new_points([(0., 100., 0.), (100., 0., 0.)]),
-        4 => new_points([(0., 100., HOLDS), (50., 0., HOLDS)]),
-        RANDOM => steps([UNKNOWN].into_iter()),
-        _ => Vec::new(),
     }
 }
 
@@ -152,12 +108,6 @@ fn field_of(b: Rect) -> Rect {
     let pad = PADS[usize::from(b.size.height < px(60.))];
     let extent = b.size - size(px(2. * pad), px(2. * pad));
     Rect::new(b.origin + point(px(pad), px(pad)), extent)
-}
-
-/// Where a point is, whose time and level are in percent.
-fn place(b: Rect, time: f64, level: f64) -> Pos {
-    let up = 1. - level as f32 * 0.01;
-    b.origin + point(b.size.width * (time as f32 * 0.01), b.size.height * up)
 }
 
 /// The time in percent, on a line of the grid if one is near.
@@ -477,21 +427,11 @@ impl Live {
     }
 
     pub(super) fn lfo_line(&self, source: usize, b: Rect) -> Vec<Pos> {
-        const STEPS: usize = 256;
-        let field = field_of(b);
         let points = Points::new(source - ENVELOPES, |id| self.set(id));
-        // On both sides of a jump there is a point, so that it stands upright.
-        const SIDE: f64 = 1e-6;
-        let first = first_id(source);
-        let jumps = points_of(first, |id| self.set(id)).into_iter();
-        let jumps = jumps.flat_map(|point| [point.time * 0.01 - SIDE, point.time * 0.01]);
-        let mut times: Vec<_> = (0..STEPS).map(|n| n as f64 / STEPS as f64).collect();
-        // At its end a cycle would begin again.
-        times.push(1. - SIDE);
-        times.extend(jumps.filter(|time| (0. ..1.).contains(time)));
-        times.sort_by(f64::total_cmp);
-        let at = |time| place(field, 100. * time, self.lfo_level(source, &points, time));
-        times.into_iter().map(at).collect()
+        let jumps = points_of(first_id(source), |id| self.set(id));
+        let jumps = jumps.into_iter().map(|point| point.time * 0.01);
+        let level = |time| self.lfo_level(source, &points, time);
+        shapes::line(field_of(b), jumps, level)
     }
 
     pub(super) fn lfo(&mut self, picture: Picture, source: usize, b: Rect, w: &mut Window) {

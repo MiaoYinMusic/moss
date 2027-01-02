@@ -111,15 +111,31 @@ fn command_plus_and_minus_zoom_sideways_but_not_while_typing(cx: &mut TestAppCon
     assert_eq!(r.view(), before);
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_wheel_zooms_around_the_pointer(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let p = r.at(2 * BAR, 1);
+    let tick = r.tick_at(p);
+    let before = r.view().ticks_per_px();
+    r.scroll(p, point(px(0.), px(30.)), Modifiers::control());
+    let after = r.view().ticks_per_px();
+    assert!(after < before);
+    assert!((r.tick_at(p) - tick).abs() < 0.01);
+    r.scroll(p, point(px(0.), px(-30.)), ZOOM);
+    assert!((r.view().ticks_per_px() - before).abs() < 0.001);
+}
+
 #[gpui::test]
 fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
     let mut r = Rig::new(cx);
-    let [horizontal, vertical] = match cfg!(target_os = "linux") {
-        true => [
+    let [horizontal, vertical] = if cfg!(target_os = "macos") {
+        ["⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥", "⌘↑ ⌘↓"]
+    } else {
+        [
             "Ctrl+Left Ctrl+Right or Ctrl+− Ctrl++. Hold Ctrl+Alt",
             "Ctrl+Up Ctrl+Down",
-        ],
-        false => ["⌘← ⌘→ or ⌘− ⌘+. Hold ⌃⌥", "⌘↑ ⌘↓"],
+        ]
     };
     let horizontal: &str =
         format!("Zoom Horizontal   {horizontal} and drag around an area, or click to go back")
@@ -140,6 +156,27 @@ fn the_zoom_sliders_name_their_keys(cx: &mut TestAppContext) {
             r.frames();
             assert!(r.is_shown(tip), "{slider} at {width}");
         }
+    }
+    r.cx.simulate_resize(size(px(1600.), MIN_WINDOW.height));
+    r.shell.clone().update(r.cx, |shell, cx| {
+        shell.layout.side = None;
+        cx.notify();
+    });
+    r.frames();
+    let region = r.at(BAR / 4, 0);
+    r.click(region);
+    r.press("p", false);
+    r.tick();
+    r.frames();
+    for (slider, tip) in [
+        ("roll-zoom-horizontal", horizontal),
+        ("roll-zoom-vertical", vertical),
+    ] {
+        let at = r.center(slider);
+        r.cx.simulate_mouse_move(at, None, NONE);
+        r.cx.executor().advance_clock(Duration::from_secs(1));
+        r.frames();
+        assert!(r.is_shown(tip), "{slider}");
     }
 }
 
@@ -411,5 +448,61 @@ fn the_pointer_follows_the_keys_over_an_editor_without_the_focus(cx: &mut TestAp
         }
         r.press(key, false);
         r.frames();
+    }
+}
+
+#[gpui::test]
+fn the_bar_of_the_piano_roll_fits_beside_each_panel(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 4, 0);
+    r.double_click(region);
+    r.tick();
+    r.press("cmd-a", false);
+    let tools = [
+        "roll-close",
+        "roll-chosen",
+        "roll-quantize",
+        "roll-pointer",
+        "roll-pencil",
+        "roll-velocity",
+        "roll-snap",
+        "roll-menu",
+    ];
+    let more = ["roll-Q-Range", "roll-zoom-vertical", "roll-zoom-horizontal"];
+    for side in [None, Some(Side::People), Some(Side::Audio)] {
+        r.shell.clone().update(r.cx, |shell, cx| {
+            shell.layout.side = side;
+            cx.notify();
+        });
+        for width in (1120..1700).step_by(8) {
+            (r.cx).simulate_resize(size(px(width as f32), MIN_WINDOW.height));
+            r.frames();
+            let end = width as f32 - side.map_or(0., Side::width);
+            let shown = (more.into_iter()).filter(|it| r.cx.debug_bounds(it).is_some());
+            let all: Vec<_> = tools.into_iter().chain(shown).collect();
+            lie_apart(&mut r, end, &all);
+            // The fields need no more room than there is beside the inspector alone.
+            assert!(side.is_some() || all.contains(&more[0]), "{width}");
+            assert_eq!(all.len() == 11, all.contains(&more[1]), "{width}");
+        }
+        if side == Some(Side::Audio) {
+            r.cx.simulate_resize(MIN_WINDOW);
+            r.frames();
+            r.click_and_draw("roll-quantize");
+            let last = r.cx.debug_bounds("roll-menu-Q-Range").unwrap();
+            assert!(last.bottom() <= MIN_WINDOW.height);
+            r.click_and_draw("roll-menu-Q-Strength");
+            // While one types, the field also has the place of the number of selected notes.
+            let editing: Vec<_> = (["roll-close", "roll-quantize-field"].into_iter())
+                .chain(tools.into_iter().skip(3))
+                .collect();
+            assert!(r.is_shown("text-field"));
+            assert!(!r.is_shown("roll-quantize"));
+            let end = f32::from(MIN_WINDOW.width) - Side::Audio.width();
+            lie_apart(&mut r, end, &editing);
+            r.press("escape", false);
+            r.frames();
+            assert!(r.is_shown("roll-quantize"));
+        }
     }
 }

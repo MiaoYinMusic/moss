@@ -11,7 +11,7 @@ use crate::change::MixEdit;
 use crate::project_folder::{ProjectFolder, read_log};
 use crate::{
     Agent, AllSongs, Alternative, ChangeId, ChangeKind, ClipTarget, ControlKind, Document,
-    EditError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
+    EditError, FolderError, NEWEST_FORMAT, NewControl, Outcome, UndoScope,
 };
 
 pub(super) fn session(index: usize) -> u64 {
@@ -102,6 +102,66 @@ fn undo_and_redo_are_about_the_open_alternative() {
     e.open_alternative(ChangeId::MAIN).unwrap();
     assert_eq!(e.redo(UndoScope::Edits).unwrap(), "Rename Region");
     check(&e);
+}
+
+#[test]
+fn an_alternative_inherits_only_the_skips_before_its_beginning() {
+    let scratch = Scratch::new("alternative-skip-undo");
+    let mut e = create(&scratch.project(), 0);
+    let scope = UndoScope::Edits;
+    let track = plain_track(&mut e);
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+    let slow = e.new_alternative("Slow").unwrap();
+
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    e.skip_undo(scope).unwrap();
+    let fast = e.new_alternative("Fast").unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+
+    e.open_alternative(slow).unwrap();
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+    e.open_alternative(fast).unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+
+    e.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    let before_skip = e.read_alternative(fast).unwrap();
+    e.skip_undo(scope).unwrap();
+    e.go_to(before_skip).unwrap();
+    assert_eq!(e.next_undo(scope), None);
+    let (e, repaired) = reopen(e, 1);
+    assert_eq!(repaired, None);
+    assert_eq!((e.alternative(), e.next_undo(scope)), (fast, None));
+}
+
+#[test]
+fn a_fork_received_late_does_not_inherit_a_local_skip() {
+    let scratch = Scratch::new("received-alternative-skip-undo");
+    let mut band = band(&scratch, 2);
+    let scope = UndoScope::Edits;
+    let anna = &mut band.editors[0];
+    let track = plain_track(anna);
+    let added = anna.next_undo(scope).unwrap();
+    anna.rename_track(track, "Lead").unwrap();
+    let renamed = anna.next_undo(scope).unwrap();
+    band.sync_all();
+
+    let slow = band.editors[1].new_alternative("Slow").unwrap();
+    band.editors[0].skip_undo(scope).unwrap();
+    band.sync_all_in_main();
+
+    let anna = &mut band.editors[0];
+    assert_eq!(anna.next_undo(scope), Some(added));
+    anna.open_alternative(slow).unwrap();
+    assert_eq!(anna.next_undo(scope), Some(renamed));
+    let fast = anna.new_alternative("Fast").unwrap();
+    let (anna, repaired) = reopen(band.editors.remove(0), 1);
+    assert_eq!(repaired, None);
+    assert_eq!(anna.alternative(), fast);
+    assert_eq!(anna.next_undo(scope), Some(renamed));
 }
 
 #[test]
@@ -212,6 +272,24 @@ fn a_copy_is_whole_when_its_first_change_has_a_number() {
     // The next server gives out other numbers, but nothing is missing.
     anna.leave_server().unwrap();
     assert!(anna.seen() == 0 && anna.has_joined());
+}
+
+#[test]
+fn a_copy_with_an_acknowledged_introduction_still_needs_the_earlier_history() {
+    let scratch = Scratch::new("join-with-a-gap");
+    let mut band = band(&scratch, 2);
+    band.editors[0].audio_track();
+    band.sync(0);
+
+    let ben = &mut band.editors[1];
+    let introduction = ben.unsent().next().unwrap().id;
+    ben.acknowledged(introduction, 3).unwrap();
+    let (mut ben, _) = reopen(std::mem::replace(ben, editor(1)), 1);
+    assert_eq!(ben.seen(), 0);
+    assert!(!ben.has_joined());
+    ben.receive((1..).zip(band.server.iter().cloned())).unwrap();
+    assert_eq!(ben.seen(), 3);
+    assert!(ben.has_joined());
 }
 
 #[test]
@@ -1548,6 +1626,44 @@ fn an_alternative_that_is_there_opens_also_if_the_log_cannot_say_so() {
     assert_eq!(e.alternative(), slow);
     let (e, told) = reopen(e, 1);
     assert_eq!((e.alternative(), told), (ChangeId::MAIN, None));
+}
+
+#[test]
+fn save_as_confirms_the_open_alternative_before_preparing_the_copy() {
+    use crate::project_file::REFUSED;
+
+    let scratch = Scratch::new("alternative-copy-confirm");
+    let original = scratch.project();
+    let mut e = create(&original, 0);
+    let slow = e.new_alternative("Slow").unwrap();
+    let copy = original.with_file_name("Copy.moss");
+
+    // The empty media folder and the project folder are synced before the log on Unix.
+    let syncs_before_log = if cfg!(windows) {
+        0
+    } else if cfg!(target_os = "macos") {
+        2
+    } else {
+        3
+    };
+    REFUSED.set(Some(syncs_before_log + 1));
+    let refused: Result<(), FolderError> =
+        e.save_as_with(&copy, |_| panic!("the log has not been confirmed"));
+    assert_eq!(REFUSED.take(), None);
+    assert!(matches!(
+        refused,
+        Err(FolderError::Io(_, error)) if error.kind() == std::io::ErrorKind::Other
+    ));
+    assert!(!copy.exists());
+    assert_eq!(e.folder().unwrap().path(), original);
+
+    e.save_as_with(&copy, |folder| {
+        assert_eq!(folder.confirmed(), folder.log_length());
+        Ok::<_, FolderError>(())
+    })
+    .unwrap();
+    let (e, told) = reopen(e, 1);
+    assert_eq!((e.alternative(), told), (slow, None));
 }
 
 /// Renaming an alternative is a step of mine in Main, but I was not there to look at it.

@@ -10,13 +10,14 @@ mod pedal;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent,
-    Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point, ScrollEvent, TouchPhase,
-    Window, point, prelude::*, px, size,
+    App, Axis, Bounds, Context, CursorStyle, EventEmitter, FocusHandle, Focusable, Hsla,
+    KeyDownEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
+    ScrollEvent, Size, TouchPhase, Window, point, prelude::*, px, size,
 };
 use moss_project_model::{
     Bars, Control, ControlId, ControlKind, MAX_TIME, NewNote, TICKS_PER_SHOWN_TICK, Ticks,
@@ -30,7 +31,7 @@ use crate::menus::{OpenMenu, Popup};
 use crate::timeline::SIDEWAYS;
 use crate::timeline::grid::Grid;
 use crate::timeline::viewport::{Extent, FormerViews, Viewport};
-use crate::widgets::{self, Menus};
+use crate::widgets::{self, CtrlOfPress, Menus, without_ctrl_of_press};
 use controller_lane::{Strip, StripDrag, Way};
 
 type Pt = Point<Pixels>;
@@ -215,6 +216,7 @@ pub enum RollEvent {
         verb: &'static str,
         kind: ControlKind,
         edit: ControlEdit,
+        cut: Option<Arc<[moss_project_model::NewControl]>>,
     },
     GoTo(Ticks),
     PreviewOn {
@@ -239,8 +241,13 @@ impl Focusable for PianoRoll {
 
 const KEY_WIDTH: f32 = 76.0;
 const RULER: f32 = 32.0;
-const KEY_HEIGHTS: std::ops::Range<f32> = 1.0..36.0;
+const KEY_HEIGHTS: Range<f32> = 1.0..36.0;
 const STEM: f32 = 6.0;
+
+/// All 128 keys are at least as high as the lanes, so nothing is empty below the lowest one.
+fn lowest_rows(lanes: Pixels) -> f32 {
+    (f32::from(lanes) / 128.0).clamp(KEY_HEIGHTS.start, KEY_HEIGHTS.end)
+}
 
 #[derive(Default, Clone, Copy)]
 struct Areas {
@@ -451,16 +458,29 @@ enum Drag {
     Velocity(BTreeMap<u128, u8>),
     /// In the events of a controller.
     Strip(StripDrag),
-    /// Makes the strip higher or lower than this.
-    Height(f32),
+    /// Makes the strip higher or lower.
+    Height(Pull),
     Zoom,
+}
+
+/// What a pull at the edge of the strip began with. Each step begins with it again, and so the way
+/// back leads to the same view, also if higher lanes had no place for it.
+struct Pull {
+    height: f32,
+    /// Lower than that if the pane had no room for it.
+    shown: Pixels,
+    viewport: Viewport,
+    fitted: Viewport,
+    fitted_to: Size<Pixels>,
+    former: FormerViews,
 }
 
 struct Gesture {
     pressed: Pt,
     now: Pt,
     moved: bool,
-    shift_click: bool,
+    adds: bool,
+    ctrl: CtrlOfPress,
     before: Vec<u128>,
     controls_before: BTreeSet<ControlId>,
     drag: Drag,
@@ -485,6 +505,11 @@ pub struct PianoRoll {
     right_limit: Ticks,
     selected: Vec<u128>,
     viewport: Viewport,
+    /// What fits the pane. As long as nobody has changed the time or the rows of `viewport`, they
+    /// are the same as here. A new width of the pane changes the time of both, a new height the rows.
+    fitted: Viewport,
+    /// The lanes that `fitted` is for.
+    fitted_to: Size<Pixels>,
     former: FormerViews,
     areas: Areas,
     fit_pending: bool,
@@ -526,6 +551,8 @@ impl PianoRoll {
             right_limit: MAX_TIME,
             selected: Vec::new(),
             viewport: Viewport::default(),
+            fitted: Viewport::default(),
+            fitted_to: Size::default(),
             former: FormerViews::default(),
             areas: Areas::default(),
             fit_pending: true,
@@ -728,21 +755,73 @@ impl PianoRoll {
         }
     }
 
-    fn prepare(&mut self, bounds: Rect) {
+    fn key_heights(&self) -> Range<f32> {
+        lowest_rows(self.areas.lanes.size.height)..KEY_HEIGHTS.end
+    }
+
+    /// Returns whether the size or the view is another one, which the toolbar does not show yet.
+    fn prepare(&mut self, bounds: Rect) -> bool {
+        let (before, old) = (self.viewport, self.areas);
         let strip = if self.strip.is_open {
             self.strip.height
         } else {
             0.0
         };
         self.areas = Areas::split(bounds, strip);
-        let extent = self.extent();
-        self.viewport.clamp(extent);
-        if !self.fit_pending || extent.width <= 1.0 || extent.height <= 1.0 {
-            return;
+        let (extent, heights) = (self.extent(), self.key_heights());
+        let (fitted_to, lanes) = (self.fitted_to, self.areas.lanes.size);
+        let other_width = fitted_to.width != lanes.width;
+        let other_height = fitted_to.height != lanes.height;
+        // What somebody holds stays under the pointer. After the release, the view goes along.
+        let is_held = (self.gesture.as_ref()).is_some_and(|g| !matches!(g.drag, Drag::Height(_)));
+        if (self.fit_pending || !is_held && (other_width || other_height))
+            && extent.width > 1.0
+            && extent.height > 1.0
+            && let Some(c) = &self.content
+        {
+            let (was, now) = (self.fitted, self.fit(c, extent));
+            self.fitted_to = lanes;
+            if self.fit_pending {
+                self.fit_pending = false;
+                self.fitted = now;
+                self.viewport = now;
+                self.former = FormerViews::default();
+            } else {
+                let all_keys = lowest_rows(fitted_to.height);
+                let follow = |view: &mut Viewport| {
+                    if other_width {
+                        view.time_goes_along(was, now);
+                    }
+                    // Rows that a person has chosen stay. But who sees all the keys goes on seeing
+                    // them all, and the lowest one never ends above the bottom.
+                    if other_height
+                        && !view.rows_go_along(was, now)
+                        && (view.track_height() == all_keys || view.track_height() < heights.start)
+                    {
+                        view.zoom_rows_at(0.0, 0.0, extent, heights.clone());
+                    }
+                };
+                follow(&mut self.fitted);
+                follow(&mut self.viewport);
+                self.former.for_each(follow);
+                let has_strip = |areas: Areas| areas.strip.size.height > px(0.0);
+                if has_strip(old) != has_strip(self.areas) && !before.has_rows_of(was) {
+                    // What is in the middle stays there.
+                    let by = self.areas.lanes.size.height - old.lanes.size.height;
+                    self.viewport.pan(0.0, f32::from(by) / 2.0, extent);
+                }
+            }
         }
-        let Some(c) = &self.content else { return };
-        self.fit_pending = false;
-        self.former = FormerViews::default();
+        if !is_held {
+            // A region that became shorter moves both, which is not the choice of a person.
+            self.viewport.clamp(extent);
+            self.fitted.clamp(extent);
+        }
+        old.lanes.size != lanes || before != self.viewport
+    }
+
+    /// The view with the whole region and all of its notes.
+    fn fit(&self, c: &RollContent, extent: Extent) -> Viewport {
         let (start, end) = c.region;
         let mut rows = self
             .notes
@@ -751,17 +830,22 @@ impl PianoRoll {
         let first = rows.next().unwrap_or(row(60));
         let (top, bottom) = rows.fold((first, first), |(lo, hi), n| (lo.min(n), hi.max(n)));
         // With room for one more key above and below.
-        let height = (extent.height / (bottom - top + 3) as f32).clamp(KEY_HEIGHTS.start, 16.0);
-        self.viewport.fit_time(start..end, extent);
-        self.fit_keys(top..bottom + 1, KEY_HEIGHTS.start..height);
+        let min = self.key_heights().start;
+        let height = (extent.height / (bottom - top + 3) as f32)
+            .min(16.0)
+            .max(min);
+        let mut view = Viewport::default();
+        view.fit_time(start..end, extent);
+        Self::fit_keys(&mut view, top..bottom + 1, extent, min..height);
+        view
     }
 
     /// Fills the view with these rows, or puts them in the middle if the keys would be too high.
-    fn fit_keys(&mut self, rows: std::ops::Range<usize>, heights: std::ops::Range<f32>) {
-        let (extent, first, count) = (self.extent(), rows.start, rows.len() as f32);
-        (self.viewport).fit_rows(rows, 0.0..0.0, extent, heights);
-        let middle = self.viewport.y_of_track(first) + count * self.viewport.track_height() / 2.0;
-        self.viewport.pan(0.0, extent.height / 2.0 - middle, extent);
+    fn fit_keys(view: &mut Viewport, rows: Range<usize>, extent: Extent, heights: Range<f32>) {
+        let (first, count) = (rows.start, rows.len() as f32);
+        view.fit_rows(rows, 0.0..0.0, extent, heights);
+        let middle = view.y_of_track(first) + count * view.track_height() / 2.0;
+        view.pan(0.0, extent.height / 2.0 - middle, extent);
     }
 
     /// As in the tracks area.
@@ -782,11 +866,9 @@ impl PianoRoll {
         let row_at = |y: Pixels| self.viewport.track_at((y - lanes.top()).into());
         // Its lowest pixel is still inside.
         let rows = row_at(area.top()).zip(row_at(area.bottom() - px(1.0)));
-        if is_high
-            && let Some((first, last)) = rows
-            && first < extent.tracks
-        {
-            self.fit_keys(first..extent.tracks.min(last + 1), KEY_HEIGHTS);
+        if is_high && let Some((first, last)) = rows {
+            let heights = self.key_heights();
+            Self::fit_keys(&mut self.viewport, first..last + 1, extent, heights);
         }
         self.former.keep(before, self.viewport);
     }
@@ -942,6 +1024,33 @@ impl PianoRoll {
         Some(self.bounds(self.notes.sorted[index].note).center())
     }
 
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || self.content.is_none() {
+            return;
+        }
+        let (at, visible) = match self.strip.active() {
+            Some(kind) => {
+                let area = self.areas.strip;
+                let selected = self.strip.selected_events();
+                let at = selected.first().map_or(area.center(), |event| {
+                    point(self.strip_x(event.tick), self.strip_y(kind, event.amount))
+                });
+                (at, area)
+            }
+            None => {
+                let area = self.areas.lanes;
+                let at = self
+                    .first_selected()
+                    .map_or(area.center(), |note| self.bounds(note).center());
+                (at, area)
+            }
+        };
+        let at = crate::app_menu::menu_position(at, visible);
+        // A menu at the edge must not pick a different note or controller.
+        self.show_context_menu(at, false, window, cx);
+    }
+
     /// As in the tracks area.
     pub fn press_for_menu(
         &mut self,
@@ -954,9 +1063,19 @@ impl PianoRoll {
         if !asks || self.gesture.is_some() || self.content.is_none() {
             return false;
         }
+        self.show_context_menu(at, true, window, cx)
+    }
+
+    fn show_context_menu(
+        &mut self,
+        at: Pt,
+        pick: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(kind) = self.strip.kind.filter(|_| self.areas.strip.contains(&at)) {
             self.focus.focus(window, cx);
-            self.open_strip_commands(kind, at, cx);
+            self.open_strip_commands(kind, at, pick, cx);
             return true;
         }
         if !self.areas.lanes.contains(&at) {
@@ -965,7 +1084,8 @@ impl PianoRoll {
         self.focus.focus(window, cx);
         self.leave_strip();
         // Beside the notes, the selection stays: they are easy to miss.
-        if let Some((note, _)) = self.hit(at)
+        if pick
+            && let Some((note, _)) = self.hit(at)
             && !self.selected(note.id)
         {
             self.selected = vec![note.id];
@@ -1004,7 +1124,14 @@ impl PianoRoll {
         let drag = if zooms {
             Drag::Zoom
         } else if self.on_strip_edge(p) {
-            Drag::Height(self.areas.strip.size.height.into())
+            Drag::Height(Pull {
+                height: self.strip.height,
+                shown: self.areas.strip.size.height,
+                viewport: self.viewport,
+                fitted: self.fitted,
+                fitted_to: self.fitted_to,
+                former: std::mem::take(&mut self.former),
+            })
         } else if self.areas.keys.contains(&p) {
             self.audition(self.key_at(p), self.last_velocity, true, cx);
             Drag::Keyboard
@@ -1034,7 +1161,7 @@ impl PianoRoll {
             if let Some((note, part)) = self.hit(p) {
                 self.draw_like(note.length);
                 if !self.selected(note.id) {
-                    if !m.shift {
+                    if !widgets::adds_to_selection(m) {
                         self.selected.clear();
                     }
                     self.selected.push(note.id);
@@ -1054,9 +1181,9 @@ impl PianoRoll {
                     was_aside: false,
                     limits: self.limits(),
                 })
-            } else if (self.draws(m) || event.click_count == 2) && self.editable() {
+            } else if (self.draws(m, cx) || event.click_count == 2) && self.editable() {
                 let Some(key) = self.key_at(p) else { return };
-                let start = self.snap(self.tick(p.x), m) - self.offset();
+                let start = self.snap(self.tick(p.x), without_ctrl_of_press(m)) - self.offset();
                 if !(0..MAX_TIME).contains(&start) {
                     return;
                 }
@@ -1072,10 +1199,11 @@ impl PianoRoll {
                     velocity,
                 })
             } else {
-                if !m.shift {
+                let extend = widgets::adds_to_selection(m);
+                if !extend {
                     self.selected.clear();
                 }
-                Drag::Band { extend: m.shift }
+                Drag::Band { extend }
             }
         } else {
             return;
@@ -1084,7 +1212,12 @@ impl PianoRoll {
             pressed: p,
             now: p,
             moved: false,
-            shift_click: m.shift,
+            adds: widgets::adds_to_selection(m),
+            ctrl: match drag {
+                // In the ruler it means nothing else.
+                Drag::Seek(_) => CtrlOfPress::default(),
+                _ => CtrlOfPress::new(m),
+            },
             before,
             controls_before,
             drag,
@@ -1188,7 +1321,7 @@ impl PianoRoll {
             return;
         };
         let p = event.position;
-        let m = event.modifiers;
+        let m = g.ctrl.leave_out(event.modifiers);
         let prev = g.now;
         g.now = p;
         // Same three-pixel drag threshold as the tracks area.
@@ -1247,11 +1380,21 @@ impl PianoRoll {
                     self.move_strip(kind, drag, way);
                 }
             }
-            Drag::Height(was) => self.set_strip_height(*was + f32::from(g.pressed.y - p.y)),
+            Drag::Height(pull) => {
+                self.set_strip_height((pull.shown + g.pressed.y - p.y).into());
+                self.views_from(pull);
+            }
             _ => {}
         }
         self.gesture = Some(g);
         cx.notify();
+    }
+
+    /// The next picture fits them to the lanes.
+    fn views_from(&mut self, pull: &Pull) {
+        self.viewport = pull.viewport;
+        self.fitted = pull.fitted;
+        self.fitted_to = pull.fitted_to;
     }
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -1262,7 +1405,11 @@ impl PianoRoll {
             self.selected.retain(|id| self.notes.by_id.contains_key(id));
             self.refresh_strip();
             match g.drag {
-                Drag::Height(was) => self.strip.height = was,
+                Drag::Height(pull) => {
+                    self.strip.height = pull.height;
+                    self.views_from(&pull);
+                    self.former = pull.former;
+                }
                 Drag::RulerZoom { view, .. } => self.viewport = view,
                 _ => {}
             }
@@ -1284,6 +1431,11 @@ impl PianoRoll {
         }
         match g.drag {
             Drag::Zoom => self.zoom_to(g.band()),
+            // The former views go along with the new height now, too.
+            Drag::Height(pull) => {
+                self.views_from(&pull);
+                self.former = pull.former;
+            }
             Drag::Seek(at) | Drag::RulerZoom { at, .. } => cx.emit(RollEvent::GoTo(at)),
             Drag::Draw(RollNote {
                 start,
@@ -1302,7 +1454,7 @@ impl PianoRoll {
             }
             Drag::Notes(edit) if !g.moved => {
                 let id = edit.anchor.id;
-                if !g.shift_click {
+                if !g.adds {
                     self.selected = vec![id];
                 } else if g.before.binary_search(&id).is_ok() {
                     self.selected.retain(|&n| n != id);
@@ -1510,10 +1662,6 @@ impl PianoRoll {
                     });
                 }
             }
-            (false, false, false, "p" | "e") => {
-                self.cancel(cx);
-                cx.emit(RollEvent::Close);
-            }
             _ => return false,
         }
         cx.notify();
@@ -1521,13 +1669,16 @@ impl PianoRoll {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
         if self.menu_key(event, window, cx) {
             return cx.stop_propagation();
         }
         let key = event.keystroke.key.as_str();
         let modifiers = as_mac(event.keystroke.modifiers);
         if (widgets::is_held(event, cx)
-            && matches!(key, "q" | "p" | "e" | ";" | "；")
+            && matches!(key, "q" | ";" | "；")
             && modifiers == Modifiers::default())
             || self.command(key, modifiers, cx)
         {
@@ -1541,24 +1692,50 @@ impl PianoRoll {
         } else {
             0.8
         };
-        let extent = self.extent();
-        let selected = self.first_selected();
         if matches!(key, "left" | "right") {
-            let tick = selected.map_or(self.playhead, |n| (n.start + self.offset()) as f64);
-            let x = [tick, self.playhead]
-                .map(|t| self.viewport.x_of(t))
-                .into_iter()
-                .find(|x| (0.0..=extent.width).contains(x))
-                .unwrap_or(extent.width / 2.0);
-            self.viewport.zoom_at(x, factor, extent);
+            self.zoom_time_by(factor);
         } else {
-            let y = selected
-                .map(|n| self.viewport.y_of_track(row(n.key)))
-                .filter(|y| (0.0..=extent.height).contains(y))
-                .unwrap_or(extent.height / 2.0);
-            self.viewport
-                .zoom_rows_at(y, factor as f32, extent, KEY_HEIGHTS);
+            self.zoom_keys_by(factor as f32);
         }
+    }
+
+    fn zoom_time_by(&mut self, factor: f64) {
+        let extent = self.extent();
+        let tick = self
+            .first_selected()
+            .map_or(self.playhead, |n| (n.start + self.offset()) as f64);
+        let x = [tick, self.playhead]
+            .map(|t| self.viewport.x_of(t))
+            .into_iter()
+            .find(|x| (0.0..=extent.width).contains(x))
+            .unwrap_or(extent.width / 2.0);
+        self.viewport.zoom_at(x, factor, extent);
+    }
+
+    fn zoom_keys_by(&mut self, factor: f32) {
+        let extent = self.extent();
+        let heights = self.key_heights();
+        let y = self
+            .first_selected()
+            .map(|n| self.viewport.y_of_track(row(n.key)))
+            .filter(|y| (0.0..=extent.height).contains(y))
+            .unwrap_or(extent.height / 2.0);
+        self.viewport.zoom_rows_at(y, factor, extent, heights);
+    }
+
+    fn set_zoom_level(&mut self, axis: Axis, level: f32, cx: &mut Context<Self>) {
+        let heights = self.key_heights();
+        let mut levels = self.viewport.zoom_levels(heights.clone());
+        match axis {
+            Axis::Horizontal => levels.horizontal = level,
+            Axis::Vertical => levels.vertical = level,
+        }
+        let (time, keys) = self.viewport.factors_to(levels, heights);
+        match axis {
+            Axis::Horizontal => self.zoom_time_by(time),
+            Axis::Vertical => self.zoom_keys_by(keys),
+        }
+        cx.notify();
     }
 
     fn zoom_at(&mut self, p: Pt, factor: f64, cx: &mut Context<Self>) {
@@ -1575,7 +1752,7 @@ impl PianoRoll {
             .scrolled_at
             .is_none_or(|at| at.elapsed() > Duration::from_millis(150));
         if paused || event.touch_phase == TouchPhase::Started {
-            self.scroll_zoom = event.modifiers.control && event.modifiers.alt;
+            self.scroll_zoom = widgets::wheel_zooms(event.modifiers);
         }
         self.scrolled_at = Some(Instant::now());
         let delta = event.delta.pixel_delta(px(20.0));
@@ -1583,7 +1760,8 @@ impl PianoRoll {
         let extent = self.extent();
         if self.scroll_zoom {
             let x = (event.position.x - self.areas.lanes.left()).into();
-            self.viewport.zoom_by_way(x, dy, extent);
+            self.viewport
+                .zoom_by_way(x, widgets::wheel_zoom(event), extent);
         } else {
             self.viewport.pan(dx, dy, extent);
         }

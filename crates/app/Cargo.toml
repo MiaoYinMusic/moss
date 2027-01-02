@@ -10,7 +10,7 @@ default-run = "moss"
 # Adds the script driver. It reuses the optional image and error crates below.
 drive = ["capture", "moss-ui-kit/drive", "dep:anyhow", "dep:image"]
 # Adds `--capture`, which saves a picture of the window for UI checks.
-capture = ["gpui/test-support", "gpui_platform/test-support"]
+capture = ["gpui/test-support", "gpui_platform/test-support", "dep:image"]
 # Adds `--bench-offscreen`, which measures rendering while the screen is locked.
 offscreen = [
     "gpui/test-support",
@@ -24,6 +24,8 @@ offscreen = [
 [dependencies]
 moss-actions.workspace = true
 serde_json.workspace = true
+# For the answers of dialogs, which GPUI returns through it.
+futures-channel.workspace = true
 moss-project-model.workspace = true
 moss-audio-engine.workspace = true
 moss-effects.workspace = true

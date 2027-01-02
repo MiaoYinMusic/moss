@@ -7,6 +7,7 @@ use super::side_filter::{Shape, SideFilter};
 use super::{LOOKAHEAD_MS, PERIOD_MS, speed};
 use crate::{Dsp, Effect, Frame, Ramp, Seen, Settings, db, millis};
 use moss_sound_kit::level::{Quadrature, SlidingMax, db_gain, power_db};
+use std::f64::consts::LN_10;
 use std::sync::Arc;
 
 /// The places of the numbers in the table, which only grows at its end.
@@ -53,14 +54,25 @@ fn makeup(v: &[f64]) -> f64 {
     v[at::MAKEUP] + v[at::AUTO_GAIN] * most * 0.5
 }
 
+fn numbers(values: &dyn Fn(u16) -> f64) -> [f64; at::ALL] {
+    let params = Effect::Compressor.parameters();
+    std::array::from_fn(|i| params[i].clamp(values(params[i].id)))
+}
+
 /// Steady-state transfer in dB for a constant detector level, including makeup and mix.
 pub fn compressor_curve(values: &dyn Fn(u16) -> f64, input: f64) -> f64 {
-    let params = Effect::Compressor.parameters();
-    let v: [f64; at::ALL] = std::array::from_fn(|i| params[i].clamp(values(params[i].id)));
+    let v = numbers(values);
     let slope = 1. - 1. / v[at::RATIO];
     let reduction = reduction(input, v[at::THRESHOLD], slope, Character::of(&v).knee(&v));
     let gain = makeup(&v) - reduction.min(v[at::RANGE]);
     input + 20. * (1. + v[at::MIX] * 0.01 * (db(gain) - 1.)).log10()
+}
+
+/// Over how many dB that curve bends, with the threshold in the middle. An Opto has a knee of its
+/// own if Knee is smaller.
+pub fn compressor_knee(values: &dyn Fn(u16) -> f64) -> f64 {
+    let v = numbers(values);
+    Character::of(&v).knee(&v)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -126,9 +138,10 @@ impl Law {
         let fall = whole - wait;
         let law = Self {
             is_vca: character == Character::Vca,
-            // Both make the knobs true at 10 dB over the threshold.
+            // At 10 dB over the threshold this takes the time of Attack.
             rise: speed(1.8 * attack),
-            fall: speed(0.69 * fall),
+            // The level falls by 10 dB in the time of Release, however far it has to go.
+            fall: speed(fall / LN_10),
             attack: speed(attack),
             release: speed(fall),
             memory,
@@ -264,7 +277,7 @@ impl Follower {
             if power > self.level {
                 self.level += law.rise * (power - self.level);
             } else if kept < self.level {
-                self.level += law.fall * (kept - self.level);
+                self.level = (self.level - law.fall * self.level).max(kept);
                 if self.level < SILENCE {
                     self.level = 0.;
                 }

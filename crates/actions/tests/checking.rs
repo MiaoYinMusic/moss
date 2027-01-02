@@ -425,6 +425,61 @@ fn tracks_that_nobody_hears_say_why() {
 }
 
 #[test]
+fn a_check_reports_mute_throughout_the_requested_passage() {
+    let mut band = Band::with(&["Pad"]);
+    band.act(json!([
+        {"do":"add_region","track":"Pad","at":"1","length":"4 bars","notes":[["1","4 bars","C3",90]]},
+        {"do":"write_automation","target":{"track":"Pad","control":"mute"},"from":"2","to":"3","hold":true}
+    ]));
+
+    let muted = band
+        .try_read(json!({"kind":"check","from":"2","to":"3"}))
+        .unwrap();
+    assert_eq!(
+        muted["not_heard"]["rows"],
+        json!([["t1", "muted by automation"]])
+    );
+
+    for (from, to) in [("1", "5"), ("1", "3"), ("2", "5"), ("3", "5")] {
+        let heard = band
+            .try_read(json!({"kind":"check","from":from,"to":to}))
+            .unwrap();
+        assert!(heard.get("not_heard").is_none(), "{heard}");
+    }
+    assert!(band.check().get("not_heard").is_none());
+}
+
+#[test]
+fn a_check_follows_a_bus_fader_over_the_part_of_a_loop_in_range() {
+    let mut band = Band::with(&["Pad"]);
+    band.act(json!([
+        {"do":"add_track","kind":"bus","name":"Room"},
+        {"do":"set_output","tracks":["Pad"],"to":"Room"},
+        {"do":"add_region","track":"Pad","at":"2","length":"1 bar","notes":[["2","1 bar","C3",90]]},
+        {"do":"set_region","regions":"r1","loop_until":"5"},
+        {"do":"write_automation","target":{"track":"Room","control":"volume"},"from":"2","to":"3","hold":-96},
+        {"do":"write_automation","target":{"track":"Room","control":"volume"},"from":"4","to":"5","hold":-96}
+    ]));
+
+    for (from, to) in [("1", "3"), ("4", "6")] {
+        let silent = band
+            .try_read(json!({"kind":"check","from":from,"to":to}))
+            .unwrap();
+        assert_eq!(
+            silent["not_heard"]["rows"],
+            json!([["t1", "t2: fader at −∞"]]),
+            "{silent}"
+        );
+    }
+    for (from, to) in [("1", "2"), ("3", "4"), ("5", "6")] {
+        let clear = band
+            .try_read(json!({"kind":"check","from":from,"to":to}))
+            .unwrap();
+        assert!(clear.get("not_heard").is_none(), "{clear}");
+    }
+}
+
+#[test]
 fn solo_and_plug_ins_that_are_not_here() {
     let mut band = Band::new();
     let (_, organ) = band.rig.add_instrument("Organ");

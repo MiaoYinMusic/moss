@@ -9,7 +9,8 @@ use crate::{
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind, Zone, ZoneId};
 use moss_project_session::eq_bands::ThresholdFromSound;
 use moss_project_session::{
-    AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined, MatchLoudness, SampleSearch,
+    AgentEdit, FileImport, FileState, GainMethod, GainProcess, GainTarget, Joined, MatchLoudness,
+    SampleSearch,
 };
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
@@ -182,6 +183,7 @@ impl Search {
         self,
         s: &Session,
         names: &mut crate::short_ids::ShortIds,
+        left_out: &[ZoneId],
         step: Option<u64>,
     ) -> Value {
         let project = s.project();
@@ -213,7 +215,21 @@ impl Search {
                     }
                     row
                 });
-                json!({"step": step, "zones": zones.collect::<Vec<_>>()})
+                let mut answer = json!({"step": step, "zones": zones.collect::<Vec<_>>()});
+                if !left_out.is_empty() {
+                    let rows = left_out.iter().map(|&id| {
+                        let sound = project.sound(id);
+                        let reason = match sound.map(|sound| s.file_state(sound.zone.file)) {
+                            Some(FileState::Missing) => "Its file has not arrived.",
+                            Some(FileState::Damaged) => "Its file is damaged.",
+                            Some(FileState::Unsupported(reason)) => reason,
+                            _ => "Its file, or one that takes turns with it, could not be read.",
+                        };
+                        json!({"zone": names.of(Thing::Zone(id)), "reason": reason})
+                    });
+                    answer["left_out"] = rows.collect();
+                }
+                answer
             }
         }
     }
@@ -297,7 +313,7 @@ fn import(
     Ok(json!({"queued":true}))
 }
 
-pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
+pub(crate) fn check_path(path: &Path) -> Result<(), Problem> {
     if !path.is_absolute()
         || path
             .components()
@@ -306,12 +322,6 @@ pub(crate) fn check_path(path: &std::path::Path) -> Result<(), Problem> {
         return Err(Problem::new(
             "Give the absolute path to a file outside hidden folders.",
         ));
-    }
-    if !path.exists() {
-        return Err(Problem::new(format!(
-            "file not found at {}. Give the full path of an existing file.",
-            path.display()
-        )));
     }
     Ok(())
 }
@@ -716,8 +726,9 @@ pub(crate) struct Jobs {
     trash: Option<Trash>,
     finished: std::collections::VecDeque<(u64, Value)>,
     pending: BTreeMap<u64, Pending>,
-    /// Who has saved which templates, for the window.
-    templates: Vec<(String, String)>,
+    /// Who has saved which templates, and with which [`lost_settings`](SavingTemplate), for the
+    /// window.
+    templates: Vec<(String, String, String)>,
 }
 enum Pending {
     Template(SavingTemplate),
@@ -1283,8 +1294,9 @@ impl crate::SharedRunnerState {
         }
     }
 
-    /// The agents and the templates that they have saved since the last call.
-    pub fn take_saved_templates(&self) -> Vec<(String, String)> {
+    /// The agents and the templates that they have saved since the last call, each with the
+    /// plug-ins that did not give their last settings.
+    pub fn take_saved_templates(&self) -> Vec<(String, String, String)> {
         std::mem::take(&mut self.jobs.borrow_mut().templates)
     }
 
@@ -1394,12 +1406,21 @@ impl Jobs {
                     self.pending.insert(number, Pending::Template(saving));
                     return Ok(running(None));
                 };
-                let saved = result.map(|template| {
-                    let agent = self.owners[&number].1.clone();
-                    self.templates.push((agent, template.name.clone()));
-                    json!({"template":template.name})
-                });
-                Ok(done(saved.map_err(|e| e.to_string())))
+                let saved = match result {
+                    Ok(Some(template)) => {
+                        let agent = self.owners[&number].1.clone();
+                        let lost = saving.lost_settings.clone();
+                        let mut result = json!({"template":template.name});
+                        if !lost.is_empty() {
+                            result["remarks"] = json!([lost]);
+                        }
+                        self.templates.push((agent, template.name, lost));
+                        Ok(result)
+                    }
+                    Ok(None) => Err("A newer save request superseded this one.".into()),
+                    Err(error) => Err(error.to_string()),
+                };
+                Ok(done(saved))
             }
             Pending::Search(search, what, step) => {
                 let Some(result) = search.poll(s) else {
@@ -1408,7 +1429,9 @@ impl Jobs {
                         .insert(number, Pending::Search(search, what, step));
                     return Ok(running(Some(progress)));
                 };
-                let answer = result.map(|changed| what.answer(s, names, changed.then_some(step)));
+                let answer = result.map(|changed| {
+                    what.answer(s, names, search.left_out(), changed.then_some(step))
+                });
                 Ok(done(answer.map_err(|e| e.to_string())))
             }
             Pending::Sample(task, slot, turn_of, step) => {
@@ -1586,7 +1609,10 @@ impl Jobs {
                 self.pending.insert(number, Pending::Cancelled);
                 true
             }
-            // It is there in a moment.
+            Some(Pending::Template(saving)) if saving.cancel() => {
+                self.pending.insert(number, Pending::Cancelled);
+                true
+            }
             Some(Pending::Cancelled | Pending::Template(_)) => false,
             Some(Pending::Freezing(freezing)) => freezing.cancel(s),
             Some(Pending::Levels(id, ..) | Pending::Rendering(id, ..)) => s.cancel(*id),

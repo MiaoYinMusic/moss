@@ -26,6 +26,9 @@ impl ProjectWindow {
         let root = root.on_action(in_shell::<ToggleCallMicrophone>(cx, |this, cx| {
             (this.document).update(cx, Workspace::toggle_call_microphone);
         }));
+        if crate::file_dialogs::is_asking(window, cx) {
+            return root;
+        }
         // Even where the menus are in reach above a dialog, the song behind it stays as it is.
         if self.has_dialog(cx) {
             // The Share dialog tells people to choose Save As.
@@ -85,7 +88,11 @@ impl ProjectWindow {
                 Self::go_to_end_of_last_region,
             ))
             .on_action(in_window::<GoToPosition>(cx, |this, window, cx| {
+                #[cfg(target_os = "macos")]
+                crate::macos::consume_field_opener(window);
                 this.open_entry(Subject::Position, true, window, cx);
+                #[cfg(target_os = "linux")]
+                crate::app_menu::consume_field_opener("/", window, cx);
             }))
             .on_action(in_timeline::<GoToBeginning>(cx, |t, cx| t.go_to(0, cx)))
             .on_action(in_timeline::<Rewind>(cx, Timeline::go_to_previous_bar))
@@ -239,7 +246,11 @@ impl ProjectWindow {
         let w = self.document.read(cx);
         let session = w.session();
         let editor = session.editor();
-        let can_undo = session.transport().recording
+        let panels = self.effects.panels.read(cx);
+        let can_undo = session.slot_tried().is_some()
+            || panels.is_coming(cx)
+            || panels.has_hand(cx)
+            || session.transport().recording
             || !session.recording().is_empty()
             || editor.undo_label(UndoScope::Edits).is_some();
         let can_redo =
@@ -247,16 +258,30 @@ impl ProjectWindow {
         let root = root
             .when(can_undo, |root| {
                 root.on_action(in_shell::<Undo>(cx, |this, cx| {
+                    // What a hand still pulls in a window of a device is the newest change.
+                    if (this.effects.panels).update(cx, |p, cx| p.give_up_hand(cx)) {
+                        return;
+                    }
                     this.timeline.update(cx, Timeline::cancel_before_history);
-                    this.document.update(cx, |document, cx| document.undo(cx));
-                    this.timeline.update(cx, Timeline::follow_history);
+                    // A chosen preset that is not heard yet is given up before the song changes.
+                    let was_coming = (this.effects.panels).update(cx, |p, cx| p.cancel_coming(cx));
+                    let is_tried = this.document.read(cx).session().slot_tried().is_some();
+                    if !was_coming || is_tried {
+                        let before = this.document.read(cx).session().editor().history_len();
+                        this.document.update(cx, |document, cx| document.undo(cx));
+                        this.timeline
+                            .update(cx, |t, cx| t.follow_history(before, cx));
+                    }
                 }))
             })
             .when(can_redo, |root| {
                 root.on_action(in_shell::<Redo>(cx, |this, cx| {
+                    (this.effects.panels).update(cx, |p, cx| p.give_up_hand(cx));
                     this.timeline.update(cx, Timeline::cancel_before_history);
+                    let before = this.document.read(cx).session().editor().history_len();
                     this.document.update(cx, |document, cx| document.redo(cx));
-                    this.timeline.update(cx, Timeline::follow_history);
+                    this.timeline
+                        .update(cx, |t, cx| t.follow_history(before, cx));
                 }))
             });
         // Menus dispatch actions directly, without checking key contexts.

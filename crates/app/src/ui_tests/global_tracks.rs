@@ -125,6 +125,27 @@ fn markers_are_made_at_the_playhead_and_by_hand(cx: &mut TestAppContext) {
     assert_eq!(label(&mut rig), "Rename Marker");
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_marker_without_changing_other_markers(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        e.add_marker(0, "Intro").unwrap();
+        e.add_marker(2 * BAR, "Verse").unwrap();
+    });
+    let [a, b] = r.project(|p| [p.markers()[0].id, p.markers()[1].id]);
+    let [first, second] = [BEAT, 2 * BAR + BEAT].map(|tick| r.global(Marker, tick));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Markers([a, b].into()));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Markers([a].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
 #[gpui::test]
 fn markers_move_and_are_copied_with_the_mouse(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -173,6 +194,123 @@ fn markers_move_and_are_copied_with_the_mouse(cx: &mut TestAppContext) {
     assert_eq!(rig.cycle(), (4 * BAR, end, true));
     rig.keys("alt-backspace");
     assert_eq!(ticks(&mut rig), [0]);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_section_without_changing_other_sections(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        e.add_song_section("Intro", BAR).unwrap();
+        e.add_song_section("Verse", BAR).unwrap();
+    });
+    let [a, b] = r.project(|p| [p.song_sections()[0].id, p.song_sections()[1].id]);
+    let [first, second] = [BEAT, BAR + BEAT].map(|tick| r.global(Arrangement, tick));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Sections([a, b].into()));
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Sections([a].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_tempo_point_without_changing_other_tempo_points(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        e.add_points(Automated::Tempo, &[(BAR, 90.), (2 * BAR, 105.)])
+            .unwrap();
+    });
+    let [a, b] = r.project(|p| {
+        let points = p.points(Automated::Tempo);
+        [points[0].id, points[1].id]
+    });
+    let first = r.on_tempo(BAR, 90.);
+    let second = r.on_tempo(2 * BAR, 105.);
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(
+        r.what_is_selected(),
+        Selected::Tempo([Some(a), Some(b)].into())
+    );
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Tempo([Some(a)].into()));
+    // Twice in quick succession is no double-click.
+    r.cx.simulate_click(second, Modifiers::control());
+    r.second_click_with(second, Modifiers::control());
+    assert_eq!(r.project(|p| p.points(Automated::Tempo).len()), 2);
+    assert_eq!(r.what_is_selected(), Selected::Tempo([Some(a)].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
+pub(super) fn check_small_time_drags(
+    rig: &mut Rig,
+    from: Point<Pixels>,
+    position: impl Fn(&mut Rig) -> Ticks,
+) {
+    let steps = |rig: &Rig| {
+        rig.cx
+            .read(|cx| rig.document.read(cx).session().editor().history().len())
+    };
+    let none = Modifiers::default();
+    rig.timeline.update(rig.cx, |t, _| t.grid.snap = Snap::Bar);
+    let (start, before) = (position(rig), steps(rig));
+    for (x, y) in [(2., 0.), (2., 3.), (3., 0.)] {
+        rig.drag(from, from + point(px(x), px(y)));
+        assert_eq!(position(rig), start, "a slip of {x} by {y} pixels");
+        assert_eq!(steps(rig), before);
+    }
+
+    let far = from + point(px(8.), px(0.));
+    let near = from + point(px(2.), px(0.));
+    rig.drag_moves(from, far, none);
+    rig.cx.simulate_mouse_move(near, MouseButton::Left, none);
+    rig.cx.simulate_mouse_up(near, MouseButton::Left, none);
+    assert_eq!(position(rig), start);
+    assert_eq!(steps(rig), before);
+
+    rig.drag(from, from + point(px(4.), px(0.)));
+    let snapped = start / BAR * BAR;
+    assert_eq!(position(rig), snapped);
+    let view = rig.view();
+    let moved = view.x_of(snapped as f64) - view.x_of(start as f64);
+    let from = from + point(px(moved), px(0.));
+    let near = from + point(px(2.), px(0.));
+    let far = from + point(px(8.), px(0.));
+    let before = steps(rig);
+    rig.press("cmd-g", false);
+    rig.drag(from, near);
+    assert_eq!(position(rig), snapped);
+    assert_eq!(steps(rig), before);
+    rig.drag_moves(from, far, none);
+    rig.cx.simulate_mouse_move(from, MouseButton::Left, none);
+    rig.cx.simulate_mouse_up(from, MouseButton::Left, none);
+    assert_eq!(position(rig), snapped);
+    assert_eq!(steps(rig), before);
+
+    rig.drag_moves(from, far, none);
+    rig.cx.simulate_mouse_move(near, MouseButton::Left, none);
+    rig.cx.simulate_mouse_up(near, MouseButton::Left, none);
+    let expected = snapped as f64 + rig.tick_at(near) - rig.tick_at(from);
+    assert!((position(rig) as f64 - expected).abs() <= T as f64);
+}
+
+#[gpui::test]
+fn a_slip_on_a_marker_off_the_grid_makes_no_edit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let start = BAR + 100 * T;
+    rig.edit(|e| {
+        e.add_marker(start, "Verse").unwrap();
+    });
+    let from = rig.global(Marker, start + BEAT);
+    check_small_time_drags(&mut rig, from, |r| r.named_markers()[0].0);
+    assert!(matches!(rig.what_is_selected(), Selected::Markers(ids) if ids.len() == 1));
 }
 
 #[gpui::test]
@@ -249,6 +387,58 @@ fn sections_move_with_their_music(cx: &mut TestAppContext) {
     assert_eq!(names(&mut rig), ["Chorus"]);
     rig.keys("cmd-z cmd-z");
     assert!(has_music(&mut rig));
+}
+
+/// Quarter triplets have no lines in 6/8.
+#[gpui::test]
+fn sections_and_tempo_points_keep_a_beat_if_the_division_does_not_fit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.edit(|e| {
+        e.set_signature(0, TimeSignature::new(6, 8)).unwrap();
+        e.add_points(Automated::Tempo, &[(BAR, 90.)]).unwrap();
+    });
+    (rig.timeline).update(rig.cx, |t, _| {
+        t.grid.division = 6;
+        t.grid.snap = Snap::Division;
+    });
+    rig.press("g", false);
+    let plus = rig.plus(Arrangement);
+    rig.click(plus);
+    rig.click(plus);
+    let border = rig.sections()[1].0;
+    let (border, start) = (rig.global(Arrangement, border), rig.global(Arrangement, 0));
+    rig.drag(border, start);
+    assert_eq!(rig.sections()[0].1, BEAT / 2);
+    // The other one keeps what is a division where it ends.
+    rig.edit(|e| {
+        let second = e.project().song_sections()[1].id;
+        e.resize_song_section(second, 3 * BAR - BEAT / 2).unwrap();
+        e.set_signature(2 * BAR, TimeSignature::new(4, 4)).unwrap();
+    });
+    let border = rig.global(Arrangement, BEAT / 2);
+    let end = rig.global(Arrangement, 3 * BAR);
+    rig.drag(border, end);
+    assert_eq!(rig.sections()[1].1, BAR / 6);
+
+    let (from, start) = (rig.on_tempo(BAR, 90.), rig.on_tempo(0, 90.));
+    rig.drag(from, start);
+    assert_eq!(rig.tempo()[1].0, BEAT / 2);
+}
+
+#[gpui::test]
+fn a_slip_on_a_section_border_off_the_grid_makes_no_edit(cx: &mut TestAppContext) {
+    let mut rig = Rig::new(cx);
+    rig.keys("g");
+    let border = BAR + 100 * T;
+    rig.edit(|e| {
+        e.add_song_section("Intro", border).unwrap();
+        e.add_song_section("Verse", BAR).unwrap();
+    });
+    let from = rig.global(Arrangement, border);
+    check_small_time_drags(&mut rig, from, |r| r.sections()[0].1);
+    let sections = rig.sections();
+    assert_eq!(sections[0].1, sections[1].0);
+    assert_eq!(sections[1].0 + sections[1].1, border + BAR);
 }
 
 #[gpui::test]
@@ -554,12 +744,7 @@ fn hold_the_keys_for_markers(says_it_repeats: bool, cx: &mut TestAppContext) {
         }
         let has_keys = rig.cx.update(|window, _| roll.is_focused(window));
         assert_eq!(has_keys, in_the_roll);
-        for key in [
-            "alt-'",
-            "ctrl-alt-'",
-            #[cfg(not(windows))]
-            "alt-shift-'",
-        ] {
+        for key in ["alt-'", "ctrl-alt-'", "alt-shift-'"] {
             // The next press counts.
             for _ in 0..2 {
                 let markers = rig.named_markers().len();
@@ -612,8 +797,7 @@ fn the_commands_for_markers_find_the_one_at_the_playhead(cx: &mut TestAppContext
 }
 
 /// What a keyboard sends for Shift+' has no Shift. With Option, the key of a Mac types Æ, but GPUI
-/// still names the sign.
-#[cfg(not(windows))]
+/// still names the sign. On a PC, a key with Alt types nothing.
 #[gpui::test]
 fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -659,8 +843,12 @@ fn a_marker_is_renamed_and_made_with_shift(cx: &mut TestAppContext) {
     rig.cx.simulate_event(quote(none, "\""));
     rig.cx.simulate_event(quote(ALT, with_alt));
     rig.enter_text("Intro");
-    let named = [(start, format!("\"{with_alt}Intro"))];
-    assert_eq!(rig.named_markers(), named);
+    let named = if cfg!(target_os = "macos") {
+        "\"ÆIntro"
+    } else {
+        "\"Intro"
+    };
+    assert_eq!(rig.named_markers(), [(start, named.to_owned())]);
 }
 
 #[gpui::test]
@@ -1015,6 +1203,29 @@ fn only_confirming_a_proposal_extends_the_last_chord(cx: &mut TestAppContext) {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn ctrl_click_toggles_a_chord_without_changing_other_chords(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.keys("g");
+    r.edit(|e| {
+        for (tick, name) in [(0, "Am"), (BAR, "D")] {
+            e.add_chord(tick, None, Chord::parse(name).unwrap())
+                .unwrap();
+        }
+    });
+    let [a, b] = r.project(|p| [p.chords()[0].id, p.chords()[1].id]);
+    let [first, second] = [BEAT, BAR + BEAT].map(|tick| r.global(Chords, tick));
+    r.click(first);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Chords([a, b].into()));
+    assert_eq!(r.shell(|s| s.open_popup), None);
+    r.cx.simulate_click(second, Modifiers::control());
+    assert_eq!(r.what_is_selected(), Selected::Chords([a].into()));
+    r.right_click(second);
+    assert!(r.shell(|s| s.open_popup).is_some());
+}
+
 #[gpui::test]
 fn move_copy_and_resize_chords_only_on_release(cx: &mut TestAppContext) {
     let mut rig = Rig::new(cx);
@@ -1056,6 +1267,25 @@ fn move_copy_and_resize_chords_only_on_release(cx: &mut TestAppContext) {
     let to = rig.global(Chords, 5 * BAR);
     rig.drag(end, to);
     assert_eq!(rig.chords()[3], (3 * BAR, 2 * BAR, "D".into()));
+}
+
+#[gpui::test]
+fn a_slip_on_a_chord_off_the_grid_makes_no_edit(cx: &mut TestAppContext) {
+    for part in [0, BEAT, BAR] {
+        let mut cx = cx.clone();
+        let mut rig = Rig::new(&mut cx);
+        rig.keys("g");
+        let start = BAR + 100 * T;
+        rig.edit(|e| {
+            e.add_chord(start, Some(BAR), Chord::parse("Am").unwrap())
+                .unwrap();
+        });
+        let from = rig.global(Chords, start + part);
+        check_small_time_drags(&mut rig, from, |r| {
+            let (start, length, _) = r.chords()[0];
+            if part == BAR { start + length } else { start }
+        });
+    }
 }
 
 #[gpui::test]

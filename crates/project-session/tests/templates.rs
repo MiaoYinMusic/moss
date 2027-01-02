@@ -146,7 +146,7 @@ fn save(rig: &mut Rig, name: &str) -> Template {
     let template = template(rig, name);
     let copy = rig.copy_for(&template).unwrap();
     assert_eq!(copy.missing(), 0);
-    copy.write(true).unwrap()
+    copy.write(true).unwrap().unwrap()
 }
 
 fn begin(rig: &Rig, template: &Template, name: &str) -> Editor {
@@ -445,7 +445,7 @@ fn a_template_says_what_has_not_arrived() {
     let copy = rig.copy_for(&rock).unwrap();
     assert_eq!(copy.missing(), 1);
     // Whoever does not want to wait gets a song in which it is silent.
-    copy.write(false).unwrap();
+    copy.write(false).unwrap().unwrap();
     let song = begin(&rig, &rock, "New");
     assert_eq!(song.project().clips().len(), 1);
     // Of a deleted region, nothing is missing. But a copy that has it waits on.
@@ -518,7 +518,7 @@ fn a_template_does_not_wait_for_what_nobody_sends() {
     let rock = template(&rig, "Rock");
     let copy = rig.copy_for(&rock).unwrap();
     assert_eq!(copy.missing(), 0);
-    copy.write(false).unwrap();
+    copy.write(false).unwrap().unwrap();
 }
 
 #[test]
@@ -534,9 +534,9 @@ fn an_older_copy_never_takes_the_place_of_a_newer_one() {
     track.unwrap();
     let newer = rig.copy_for(&rock).unwrap();
     assert!(!older.is_outdated(), "nobody has chosen the newer one yet");
-    newer.write(false).unwrap();
+    assert_eq!(newer.write(false).unwrap(), Some(rock.clone()));
     assert!(older.is_outdated() && !other.is_outdated());
-    older.write(true).unwrap();
+    assert_eq!(older.write(true).unwrap(), None);
     assert_eq!(begin(&rig, &rock, "New").project().track_count(), 1);
 
     // On Linux, these are two templates.
@@ -547,6 +547,53 @@ fn an_older_copy_never_takes_the_place_of_a_newer_one() {
         copy
     });
     assert_eq!(lower.is_outdated(), !cfg!(target_os = "linux"));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_copy_that_has_its_turn_can_finish_after_a_newer_copy_is_chosen() {
+    let mut rig = Rig::new("Anna");
+    let rock = save(&mut rig, "Rock");
+    rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+        .unwrap();
+    let older = rig.copy_for(&rock).unwrap();
+    rig.edit(|e| e.add_track(TrackKind::Audio, "Guitar", None))
+        .unwrap();
+    let mut newer = rig.copy_for(&rock).unwrap();
+    SavingTemplate::on_publish(move |begun| {
+        if !begun {
+            newer.choose();
+        }
+    });
+    let job = SavingTemplate::start(older, true);
+    let saved = attempts().find_map(|()| job.poll()).unwrap().unwrap();
+    assert_eq!(saved.as_ref(), Some(&rock));
+    assert_eq!(begin(&rig, &rock, "New").project().track_count(), 1);
+}
+
+#[test]
+fn a_prepared_template_keeps_its_source_locked_until_it_is_used_or_dropped() {
+    let mut rig = Rig::new("Anna");
+    let rock = save(&mut rig, "Rock");
+    let me = rig.profile.me().clone();
+    let prepared = rock.prepare_begin(me.clone(), None).unwrap();
+    let error = rock.keep_closed().map(drop).unwrap_err().to_string();
+    assert!(error.contains("open as a project"), "{error}");
+    drop(prepared);
+
+    assert!(rock.keep_closed().is_ok());
+
+    let (mut open, _) = Session::prepare_open(&rock.path, me.clone()).unwrap();
+    let lock = open.folder().unwrap().open_lock();
+    let prepared = rock.prepare_begin(me, Some(lock)).unwrap();
+    open.add_track(TrackKind::Audio, "Voice", None).unwrap();
+    drop(open);
+    assert!(rock.keep_closed().is_err());
+
+    let editor = prepared.begin(&rig.folder().join("New.moss")).unwrap();
+    assert_eq!(editor.project().name(), "New");
+    assert_eq!(editor.project().tracks_in_order()[0].name, "Voice");
+    assert!(rock.keep_closed().is_ok());
 }
 
 #[test]
@@ -594,7 +641,7 @@ fn templates_are_replaced_and_renamed_by_their_names() {
     let copy = rig.copy_for(&jazz).unwrap();
     let job = SavingTemplate::start(copy, true);
     let done = attempts().find_map(|()| job.poll());
-    assert_eq!(done.unwrap().unwrap(), jazz);
+    assert_eq!(done.unwrap().unwrap(), Some(jazz.clone()));
     assert_eq!(tracks(&rig, "After"), 1);
 
     let error = jazz.rename("ROCK/").unwrap_err().to_string();
@@ -680,7 +727,8 @@ fn a_song_can_begin_while_its_template_is_replaced() {
         .unwrap();
     }
     let rock = template(&rigs[0], "Rock");
-    rigs[0].copy_for(&rock).unwrap().write(false).unwrap();
+    let initial = rigs[0].copy_for(&rock).unwrap();
+    initial.write(false).unwrap().unwrap();
     for round in 0..20 {
         let rig = &mut rigs[round % 2];
         let job = SavingTemplate::start(rig.copy_for(&rock).unwrap(), true);
@@ -689,7 +737,7 @@ fn a_song_can_begin_while_its_template_is_replaced() {
         let files = fs::read_dir(song.folder().unwrap().files()).unwrap();
         assert_eq!(files.count(), 40, "in round {round}");
         let saved = attempts().find_map(|()| job.poll());
-        saved.unwrap().unwrap();
+        saved.unwrap().unwrap().unwrap();
     }
 }
 
@@ -703,9 +751,18 @@ fn a_damaged_template_leaves_no_song() {
     let whole = fs::read(&log).unwrap();
     let is_refused = || {
         let begun = rock.begin(&song, me.clone()).map(drop);
-        for error in [rock.check(), begun].map(Result::unwrap_err) {
+        let checked = rock.prepare_begin(me.clone(), None).map(drop);
+        for error in [checked, begun].map(Result::unwrap_err) {
             let error = error.to_string();
-            assert!(error.contains("“Rock” is damaged"), "{error}");
+            let bin = if cfg!(windows) {
+                "Recycle Bin"
+            } else {
+                "Trash"
+            };
+            assert!(
+                error.contains(&format!("“Rock” is damaged. Move it to the {bin}")),
+                "{error}"
+            );
         }
         assert!(!song.exists());
     };
@@ -714,7 +771,7 @@ fn a_damaged_template_leaves_no_song() {
         is_refused();
     }
     fs::write(&log, &whole).unwrap();
-    rock.check().unwrap();
+    drop(rock.prepare_begin(me.clone(), None).unwrap());
     // The name is taken, by a file of somebody.
     fs::write(&song, "mine").unwrap();
     assert!(rock.begin(&song, me.clone()).is_err());

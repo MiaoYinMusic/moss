@@ -7,11 +7,10 @@ mod effects;
 mod envelope;
 mod filter;
 mod lfo;
-mod library;
 mod light;
 mod macros;
 mod matrix;
-mod menus;
+pub(super) mod menus;
 mod modulation;
 mod oscillator;
 mod presets;
@@ -22,7 +21,12 @@ mod stage;
 mod tests;
 mod voices;
 
+use super::drawing::{Kept, Shape, below, curve, dot, sketch, straight, surface_and_line};
 use super::instrument::named;
+use super::parts::{
+    self, Frame, between, card, field, heading, large_ring, lit_softly, placed, row,
+};
+use super::pull::Pull;
 use super::*;
 use crate::presenters::wave_synth::{group_name, knob_title};
 use crate::widgets::icons::{Icon, icon};
@@ -30,21 +34,20 @@ use crate::widgets::words::{self, Text};
 #[cfg(all(feature = "offscreen", feature = "capture"))]
 pub(crate) use bench::measure;
 pub(super) use effects::Moved;
+#[cfg(test)]
+pub(super) use envelope::envelope_for_test;
 use gpui::{FontWeight, Stateful};
-pub(super) use library::watch as watch_presets;
-pub use library::{install as install_presets, refresh as refresh_presets};
 use light::Light;
 pub(super) use matrix::Matrix;
 pub(super) use menus::{TABLES, WaveMenu};
 pub(super) use modulation::{amounts, amounts_of};
-use moss_effects::{Kind, Unit};
-use moss_project_session::instrument_presets::Sound;
-use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View};
-pub(super) use presets::Browser;
+use moss_effects::Kind;
+use moss_project_session::wave_synth::{Modulation, SOURCES, TARGETS, View, unpair};
+pub(super) use presets::{PLACES, preset_sketch};
 pub(super) use rings::Rings;
 pub(super) use stage::Live;
 use widgets::Opening;
-use widgets::parameters::{Movement, button, name_of, value_of};
+use widgets::parameters::{button, name_of, value_of};
 
 /// How wide and high the window is.
 pub(super) const SIZE: (f32, f32) = (1064., 672.);
@@ -58,18 +61,7 @@ const LEVEL: f32 = 820.;
 /// Of the project, beside the values of the knobs.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct WaveView {
-    pub sound: Sound,
     pub modulations: Vec<Modulation>,
-}
-
-/// Where something is in the window: x, y, width and height.
-type Frame = (f32, f32, f32, f32);
-
-/// On the way from one to the other.
-fn between(from: Frame, to: Frame, way: f32) -> Frame {
-    let on = |from: f32, to: f32| from + (to - from) * way;
-    let (x, y) = (on(from.0, to.0), on(from.1, to.1));
-    (x, y, on(from.2, to.2), on(from.3, to.3))
 }
 
 const STAGE: Frame = (12., 44., 1040., 296.);
@@ -100,19 +92,8 @@ fn tile(n: usize) -> Frame {
     (12. + 209.4 * n as f32, 504., 202.4, 82.)
 }
 
-fn placed((x, y, w, h): Frame) -> Div {
-    area(x, y, w, h)
-}
-
-/// What is inside of the frame, at the places that it has in the window.
 fn within(frame: Option<Frame>, content: Div) -> Div {
-    let Some((x, y, w, h)) = frame else {
-        return content;
-    };
-    let whole = area(-x, -y, SIZE.0, SIZE.1).child(content);
-    area(x, y, w.max(0.), h.max(0.))
-        .overflow_hidden()
-        .child(whole)
+    parts::within(frame, content, SIZE)
 }
 
 /// What a Stage at this place leaves of the small macros beside it.
@@ -191,8 +172,6 @@ pub(super) struct Open {
     cover: Option<usize>,
     /// The effect that is open on the page Effects.
     effect: usize,
-    /// What the list of the presets has. The arrows go through it.
-    shelf: presets::Shelf,
     /// What was pressed for the page: it opens from there.
     door: Frame,
 }
@@ -204,13 +183,16 @@ impl Default for Open {
             filter: 1,
             cover: None,
             effect: 0,
-            shelf: presets::Shelf::default(),
             door: STAGE,
         }
     }
 }
 
 impl Open {
+    pub(super) fn takes_keys(self) -> bool {
+        matches!(self.page, Page::Effects | Page::Matrix | Page::Presets)
+    }
+
     fn at(self, page: Page) -> Self {
         Self {
             page,
@@ -289,7 +271,7 @@ impl Open {
                 let tiles = (0..7).map(effects::tile);
                 return tiles.chain([SMALL_MACROS, effects::CARD]).collect();
             }
-            Page::Presets => return vec![SMALL_MACROS, presets::CARD],
+            Page::Presets => return vec![SMALL_MACROS, PLACES.whole],
             Page::Matrix => return Vec::new(),
         };
         let around = self.is_part().then_some([SMALL_MACROS, LAST]);
@@ -415,6 +397,24 @@ fn oscillator_id(osc: usize) -> u16 {
     4100 + 30 * osc as u16
 }
 
+/// Where one sees this number, or the amount of a pair. The macros count as the first page, and are
+/// on most of them.
+fn page_of(id: u16) -> Page {
+    match id {
+        ..4100 => match id {
+            4010..4014 => Page::Sound,
+            _ => Page::Voices,
+        },
+        4100..4160 => Page::Osc(usize::from(id - 4100) / 30),
+        4160..4200 => Page::Sub,
+        4200..4300 => Page::Filter,
+        4300..4400 => Page::Source(usize::from(id - 4300) / 20),
+        4400..4800 => Page::Source(sources::ENVELOPES + usize::from(id - 4400) / 100),
+        _ if unpair(id).is_some() => Page::Matrix,
+        _ => Page::Effects,
+    }
+}
+
 /// The group of a knob in the language of the window, such as “Osc A”.
 fn group_of(id: u16) -> &'static str {
     group_name(parameter(id).group)
@@ -430,78 +430,12 @@ fn source_color(source: usize) -> Hsla {
     }
 }
 
-/// Holds controls that belong together. A screen reader says its name.
-fn card(frame: Frame, name: &'static str) -> Stateful<Div> {
-    placed(frame)
-        .id(gpui::SharedString::from(format!("card-{name}")))
-        .role(gpui::Role::Group)
-        .aria_label(name)
-}
-
-fn heading(text: impl Into<gpui::SharedString>) -> Div {
-    div()
-        .flex_none()
-        .text_size(px(13.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .child(text.into())
-}
-
-/// Under the pointer, on a card.
-fn lit_softly(style: StyleRefinement) -> StyleRefinement {
-    style.bg(theme::control_hover().opacity(0.3))
-}
-
-/// The switch of a part.
 fn power(params: &Parameters, id: u16) -> Stateful<Div> {
-    let on = params.value(id) != 0.;
-    let (color, behind) = match on {
-        true => (theme::accent(), theme::accent_soft()),
-        false => (theme::text_dim(), theme::control()),
-    };
-    let face = centered().relative().flex_none().size(px(22.));
-    let face = face.rounded_full().cursor_pointer().bg(behind);
-    let name = format!("{} {}", group_of(id), name_of(parameter(id)));
-    let switch = params.knob(face.child(icon(Icon::Power, 15., color)), id);
-    switch.aria_label(name)
+    parts::power(params, id, group_of(id))
 }
 
-/// The first line of a card: its switch, if it has one, and its name.
 fn first_line(params: &Parameters, switch: u16) -> Div {
-    let line = area(12., 10., 200., 24.).flex().items_center().gap(px(8.));
-    (line.child(power(params, switch))).child(heading(group_of(switch)))
-}
-
-/// A number or a choice in a field of its own, below its name.
-fn field(params: &Parameters, id: u16) -> Div {
-    let name = div().text_size(px(11.)).text_color(theme::text_dim());
-    let value = div().w(px(88.)).max_w_full().h(px(26.));
-    centered()
-        .size_full()
-        .flex_col()
-        .gap(px(9.))
-        .child(name.child(name_of(parameter(id))))
-        .child(value.child(params.control(id, true)))
-}
-
-/// Knobs and fields beside each other.
-fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
-    frame.flex().children(ids.iter().map(|&id| {
-        let cell = div().flex_1().min_w_0().h_full();
-        cell.child(match parameter(id).kind {
-            // Few steps, which one reads and not sees.
-            Kind::Range {
-                unit: Unit::Factor | Unit::Count | Unit::Semitones | Unit::WholeSemitones,
-                ..
-            }
-            | Kind::Choice(_)
-            | Kind::List { .. } => field(params, id),
-            Kind::Switch => {
-                let switch = div().w(px(88.)).h(px(26.)).child(params.control(id, true));
-                centered().size_full().child(switch)
-            }
-            Kind::Range { .. } => params.control(id, false),
-        })
-    }))
+    parts::first_line(params, switch, group_of(switch))
 }
 
 impl Panel {
@@ -509,19 +443,26 @@ impl Panel {
         self.data.effect == Face::Instrument(Instrument::WaveSynth)
     }
 
-    /// Opens a page. What somebody was turning on the last one is done, and what the hand holds
-    /// has nothing below it any more.
-    fn go(&mut self, open: Open, cx: &mut Context<Self>) {
+    /// Finish the edit before loading a sound or hiding the knobs.
+    pub(super) fn finish_preset_gesture(&mut self, cx: &mut Context<Self>) {
         let ids = |all: &[Parameter]| all.iter().map(|p| p.id).collect::<Vec<_>>();
         let knobs = ids(self.data.effect.parameters());
         let edit = (self.parameters).update(cx, |p, cx| p.finish_hidden(&knobs, cx));
         if let Some(edit) = edit {
             cx.emit(self.event(edit, cx));
         }
+        if let Some(event) = self.finish_numbers(cx) {
+            cx.emit(event);
+        }
         if let Some(pairs) = self.amounts.clone() {
             let edit = pairs.update(cx, |p, cx| p.finish_hidden(&ids(amounts()), cx));
             edit.into_iter().for_each(|edit| self.turned(&edit, cx));
         }
+        self.let_go(true, cx);
+    }
+
+    fn go(&mut self, open: Open, cx: &mut Context<Self>) {
+        self.finish_preset_gesture(cx);
         let door = match self.wave.page {
             Page::Sound => open.door(),
             _ => self.wave.door,
@@ -531,7 +472,7 @@ impl Panel {
             self.motion.opening.forget();
         }
         self.wave = Open { door, ..open };
-        self.browser = Browser::default();
+        self.reset_browser(cx);
         self.menu = None;
         self.refused = None;
         self.reveal.want(None);
@@ -548,9 +489,6 @@ impl Panel {
     /// What Escape does: first it uncovers the picture of an oscillator, then it goes back to the
     /// page Sound. Returns false if that one is open.
     pub(super) fn close_part(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.wave.page == Page::Presets && self.cancel_presets(cx) {
-            return true;
-        }
         let next = match self.wave {
             Open {
                 page: Page::Sound, ..
@@ -569,33 +507,26 @@ impl Panel {
         true
     }
 
-    /// Whether the plain keys are for this page.
-    pub(super) fn takes_keys(&self) -> bool {
-        matches!(self.wave.page, Page::Effects | Page::Matrix | Page::Presets)
-    }
-
-    /// What the keys do while the last press was in this window. Returns false if the key is for
-    /// somebody else.
-    pub(super) fn page_key(
+    /// The keys that belong to the pages of the Wave Synth.
+    pub(super) fn wave_key(
         &mut self,
         event: &KeyDownEvent,
-        is_typing: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let key = &event.keystroke;
-        if is_typing {
-            // These do nothing in a text.
-            let is_free = matches!(key.key.as_str(), "up" | "down") && !key.modifiers.modified();
-            return is_free && self.browser.has_focus(w, cx) && self.preset_key(event, w, cx);
-        }
-        // As the tabs in other windows of the Mac.
-        if key.key == "tab" && key.modifiers.control && self.is_wave() {
+        if key.key == "tab"
+            && key.modifiers.control
+            && (cfg!(target_os = "macos") || !key.modifiers.alt && !key.modifiers.platform)
+        {
             let pages = [Page::Sound, Page::Effects, Page::Matrix];
             let now = pages.iter().position(|page| *page == self.wave.page);
             let on = if key.modifiers.shift { 2 } else { 1 };
             self.go(self.wave.at(pages[(now.unwrap_or(0) + on) % 3]), cx);
             return true;
+        }
+        if self.is_browsing() {
+            return self.preset_key(event, w, cx);
         }
         match self.wave.page {
             Page::Effects => self.effect_key(event, cx),
@@ -645,6 +576,13 @@ impl Panel {
     ) -> Stateful<Div> {
         // The driver takes an ID without spaces only.
         let id = format!("wave-{}", name.replace(" + ", "-").replace(' ', "-"));
+        let dot = div()
+            .absolute()
+            .top(px(3.))
+            .right(px(3.))
+            .child(look::hand_dot());
+        let has_hand = self.has_hand_behind(open);
+        let dot = has_hand.then_some(dot);
         let marks = self
             .rings
             .as_ref()
@@ -655,10 +593,30 @@ impl Panel {
             };
             canvas(|_, _, _| (), note).absolute().inset_0()
         });
-        named(element.children(door), id, text).on_mouse_down(
+        let button = named(element.children(door).children(dot), id, text);
+        look::say_hand(button, has_hand).on_mouse_down(
             MouseButton::Left,
             cx.listener(move |p, _, _, cx| p.go(open, cx)),
         )
+    }
+
+    /// Whether somebody else is at a number that one sees only where this goes.
+    fn has_hand_behind(&self, open: Open) -> bool {
+        let now = self.wave;
+        let is_far = matches!(now.page, Page::Matrix | Page::Presets);
+        // Level is in the title of all pages.
+        let mut ids = self.hands_of_others().filter(|id| *id != 4000);
+        ids.any(|id| match page_of(id) {
+            // The first page has a door to each part.
+            Page::Sound => open.page == Page::Sound && is_far,
+            page @ (Page::Effects | Page::Matrix) => open.page == page && now.page != page,
+            _ if !now.has_modulators() => open.page == Page::Sound,
+            Page::Source(source) => {
+                let is_tile = open.page == now.page || open.page == Page::Source(source);
+                is_tile && open.source() == Some(source) && now.source() != Some(source)
+            }
+            page => open.page == page && now.page != page,
+        })
     }
 
     pub(super) fn wave_header(&self, cx: &Context<Self>) -> Option<[Div; 2]> {
@@ -695,42 +653,7 @@ impl Panel {
     }
 
     fn level(&self, cx: &Context<Self>) -> Div {
-        let params = self.parameters.read(cx);
-        let id = 4000;
-        let unit = parameter(id).to_unit(params.value(id)) as f32;
-        let slider = area(42., 6., 104., 22.).cursor_pointer().child(
-            area(5., 9., 94., 4.).rounded_full().bg(theme::lcd()).child(
-                area(0., 0., 94. * unit, 4.)
-                    .rounded_full()
-                    .bg(theme::accent()),
-            ),
-        );
-        let thumb = area(94. * unit - 1., 5., 12., 12.);
-        let slider = slider.child(area(5., 9., 94., 6.).children(params.place(id)));
-        let pull = Pull::new(format!("knob-{id}"), Some((id, 94.)), None);
-        let slider = params.handle(slider.child(thumb.rounded_full().bg(theme::text())), pull);
-        let value = match params.editor(id) {
-            Some(editor) => editor,
-            None => div()
-                .text_right()
-                .whitespace_nowrap()
-                .child(said(params, id)),
-        };
-        area(LEVEL, 0., 208., TITLE)
-            .child(
-                area(0., 9., 40., 16.)
-                    .text_color(theme::text_dim())
-                    .child(name_of(parameter(id))),
-            )
-            .child(slider)
-            .children(params.mark(id))
-            .child(
-                area(148., 4., 52., 26.)
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child(value),
-            )
+        area(LEVEL, 5., 208., 24.).child(self.title_level(4000, n!("Level"), 208., (47., 94.), cx))
     }
 
     pub(super) fn wave_page(&self, cx: &Context<Self>) -> Div {
@@ -739,7 +662,7 @@ impl Panel {
             Page::Sound => return self.sound(body, cx),
             Page::Matrix => return self.matrix(body, cx),
             Page::Effects => self.effects(div(), cx),
-            Page::Presets => self.preset_page(div(), cx),
+            Page::Presets => self.preset_page(div(), PLACES, SIZE, cx),
             page => {
                 let body = self.part(div(), cx);
                 let params = self.parameters.read(cx);
@@ -889,66 +812,12 @@ impl Panel {
                     let open = self.wave.at(page);
                     let [first, second] = lines;
                     let line = |y, line| area(10., y, 92., 16.).truncate().child(line);
-                    let face = div()
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .child(area(10., 8., 160., 16.).child(heading(text)))
-                        .child(area(178., 8., 16., 16.).child(icon(
-                            Icon::ChevronRight,
-                            16.,
-                            theme::text_dim(),
-                        )))
+                    let face = parts::tile(text)
                         .child(line(34., first))
                         .child(line(53., second).text_color(theme::text_dim()));
                     let tile = self.opens(face, id, text, open, cx);
                     placed(self::tile(i)).child(tile.hover(lit_softly))
                 }),
         )
-    }
-}
-
-/// Something in a picture that a hand pulls. Each of the two ways can turn a knob, over its whole
-/// range within so many points.
-struct Pull {
-    key: String,
-    ids: Vec<u16>,
-    ways: [Option<(u16, f32)>; 2],
-}
-
-impl Pull {
-    /// To the right and up, the value grows.
-    fn new(key: String, across: Option<(u16, f32)>, up: Option<(u16, f32)>) -> Self {
-        let ways = [across, up.map(|(id, travel)| (id, -travel))];
-        let ids = ways.iter().flatten().map(|way| way.0).collect();
-        Self { key, ids, ways }
-    }
-}
-
-impl widgets::parameters::Handle for Pull {
-    fn key(&self) -> String {
-        self.key.clone()
-    }
-    fn ids(&self) -> &[u16] {
-        &self.ids
-    }
-    fn drag(&self) -> Box<Movement> {
-        let ways = self.ways;
-        let mut units = [None; 2];
-        Box::new(move |params, delta, _, held| {
-            let mut turns = held.to_vec();
-            for ((way, unit), delta) in ways.iter().zip(&mut units).zip([delta.x, delta.y]) {
-                let Some((id, travel)) = *way else { continue };
-                if delta == px(0.) && unit.is_none() {
-                    continue;
-                }
-                let knob = parameter(id);
-                let from = unit.unwrap_or_else(|| knob.to_unit(params.value(id)));
-                let to = (from + f64::from(delta / px(travel))).clamp(0., 1.);
-                *unit = Some(to);
-                turns.retain(|turn| turn.0 != id);
-                turns.push((id, knob.from_unit(to)));
-            }
-            turns
-        })
     }
 }

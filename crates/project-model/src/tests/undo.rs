@@ -155,10 +155,83 @@ fn the_step_that_is_blocked_can_be_skipped() {
     band.sync_all();
     band.editors[1].rename_clips(&[clip], "Chorus").unwrap();
     assert_blocked(&mut band);
-    band.editors[0].skip_undo(UndoScope::Edits);
+    band.editors[0].skip_undo(UndoScope::Edits).unwrap();
     assert_eq!(undo(&mut band.editors[0]).unwrap(), "Move Region");
     let shown = band.editors[0].project().clip(clip).unwrap();
     assert_eq!((shown.start, shown.name.as_str()), (0, "Chorus"));
+}
+
+#[test]
+fn undo_offers_the_same_step_after_reopening() {
+    let scratch = Scratch::new("skip-undo");
+    let mut band = super::alternatives::band(&scratch, 2);
+    let scope = UndoScope::Edits;
+    let anna = &mut band.editors[0];
+    let track = anna.add_track(TrackKind::Instrument, "Lead", None).unwrap();
+    let clip = anna.chords(track, 0, BAR);
+    anna.move_clips(&[to(clip, track, BAR)]).unwrap();
+    let moved = anna.next_undo(scope).unwrap();
+    anna.rename_clips(&[clip], "Verse").unwrap();
+    anna.set_volume(track, -6.0).unwrap();
+    let mixer = anna.next_undo(UndoScope::Everything).unwrap();
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Chorus").unwrap();
+    assert_blocked(&mut band);
+
+    let anna = &mut band.editors[0];
+    let path = anna.folder().unwrap().path().to_owned();
+    let history = anna.history();
+    anna.skip_undo(scope).unwrap();
+    assert_eq!(anna.next_undo(scope), Some(moved));
+    assert_eq!(anna.history(), history);
+    assert!(anna.outgoing().is_empty() && anna.unsent().next().is_none());
+
+    // Ben's undo makes Anna's rename undoable again, but she already left it alone.
+    undo(&mut band.editors[1]).unwrap();
+    band.sync_all();
+    drop(band);
+    let (mut anna, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!(repaired, None);
+    assert_eq!(anna.next_undo(scope), Some(moved));
+    assert_eq!(anna.next_undo(UndoScope::Everything), Some(mixer));
+    assert_eq!(undo(&mut anna).unwrap(), "Move Region");
+    let shown = anna.project().clip(clip).unwrap();
+    assert_eq!((shown.start, shown.name.as_str()), (0, "Verse"));
+}
+
+#[test]
+fn a_skip_the_disk_refuses_leaves_undo_where_it_was() {
+    let scratch = Scratch::new("skip-undo-full");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+
+    e.folder_mut().unwrap().break_log();
+    assert!(matches!(e.skip_undo(scope), Err(EditError::Disk(_))));
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.folder_mut().unwrap().mend_log();
+    e.skip_undo(scope).unwrap();
+    assert_eq!(e.next_undo(scope), Some(added));
+}
+
+#[test]
+fn a_preview_cannot_skip_an_undo_step() {
+    let scratch = Scratch::new("skip-undo-preview");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    e.audio_track();
+    let next = e.next_undo(scope).unwrap();
+    let preview = e.preview(|e| e.skip_undo(scope));
+    assert!(matches!(preview, Err(EditError::Impossible(_))));
+    assert_eq!(e.next_undo(scope), Some(next));
+    drop(e);
+    let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!(repaired, None);
+    assert_eq!(e.next_undo(scope), Some(next));
 }
 
 #[test]
@@ -180,7 +253,7 @@ fn what_others_have_built_on_stays() {
     // Notes that Ben shows elsewhere with an alias, and then notes of his own.
     let (mut band, track, clip) = pair();
     let anna = &mut band.editors[0];
-    anna.skip_undo(UndoScope::Edits); // The notes, so that the region is next.
+    anna.skip_undo(UndoScope::Edits).unwrap(); // The notes, so that the region is next.
     let alias = band.editors[1]
         .copy_clips(&[to(clip, track, 8 * BAR)], true)
         .unwrap()[0];
@@ -299,6 +372,323 @@ fn undoing_a_single_step_takes_along_what_i_did_on_top() {
     // Nothing is left of the second name, and undo does not bring back the first.
     assert_eq!(undo(&mut e).unwrap(), "New Audio Track");
     assert!(e.project().tracks_in_order().is_empty());
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_cannot_cross_a_collaborators_gain() {
+    for redone in [false, true] {
+        let (mut band, _, clip) = pair();
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        let bens_gain = band.editors[1].history().last().unwrap().id;
+        band.sync_all();
+        if redone {
+            undo(&mut band.editors[1]).unwrap();
+            band.sync_all();
+            redo(&mut band.editors[1]).unwrap();
+            band.sync_all();
+        }
+        band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+        band.sync_all();
+
+        let before = band.editors[0].document().clone();
+        let history: Vec<_> = band.editors.iter().map(Editor::history).collect();
+        let result = band.editors[0].undo_changes(&[first]);
+        assert!(
+            matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+                if who == "Ben" && *id == bens_gain),
+            "{result:?}"
+        );
+        assert_eq!(band.editors[0].unsent().count(), 0);
+        band.sync_all();
+        for (editor, rows) in band.editors.iter().zip(history) {
+            assert_eq!(*editor.document(), before);
+            assert_eq!(editor.history(), rows);
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, -9.0);
+        }
+    }
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_takes_along_my_later_gain() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    band.sync_all();
+
+    band.editors[0].undo_changes(&[first]).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, 0.0);
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_can_cross_an_undone_gain() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    band.sync_all();
+    undo(&mut band.editors[1]).unwrap();
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    band.sync_all();
+
+    band.editors[0].undo_changes(&[first]).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, 0.0);
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_leaves_other_collaborator_writes_alone() {
+    let (mut band, track, clip) = pair();
+    let other = band.editors[0].chords(track, 4 * BAR, BAR);
+    band.sync_all();
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Verse").unwrap();
+    band.sync_all();
+    band.editors[1].set_clip_gain(&[other], -12.0).unwrap();
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    band.sync_all();
+
+    band.editors[0].undo_changes(&[first]).unwrap();
+    band.sync_all();
+    let project = band.editors[1].project();
+    let edited = project.clip(clip).unwrap();
+    assert_eq!((edited.gain_db, edited.name.as_str()), (-6.0, "Verse"));
+    assert_eq!(project.clip(other).unwrap().gain_db, -12.0);
+}
+
+#[test]
+fn undoing_a_redone_gain_from_history_can_restore_a_gain_that_arrived_late() {
+    for redone in [false, true] {
+        let mut band = Band::new(2);
+        let track = band.editors[0].audio_track();
+        let clip = band.editors[0]
+            .add_recording(track, two_bars(1), 0, 0, "Take")
+            .unwrap();
+        band.sync_all();
+        if redone {
+            let ben = &mut band.editors[1];
+            ben.set_clip_gain(&[clip], -12.0).unwrap();
+            ben.set_clip_gain(&[clip], -6.0).unwrap();
+            undo(ben).unwrap();
+            undo(ben).unwrap();
+            band.sync_all();
+        }
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        undo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+
+        let ben = &mut band.editors[1];
+        if redone {
+            redo(ben).unwrap();
+            redo(ben).unwrap();
+        } else {
+            ben.set_clip_gain(&[clip], -6.0).unwrap();
+        }
+        let bens_gain = ben.history().last().unwrap().id;
+        band.editors[0].set_clock_correction(1000);
+        redo(&mut band.editors[0]).unwrap();
+        let annas_redo = band.editors[0].history().last().unwrap().id;
+        assert!(first < bens_gain && bens_gain < annas_redo);
+        band.sync_all();
+        assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, -3.0);
+        band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+        band.sync_all();
+
+        band.editors[0].undo_changes(&[first]).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, -6.0);
+    }
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_cannot_cross_a_gain_hidden_by_redo() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    let later = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+    undo(&mut band.editors[0]).unwrap();
+    band.sync_all();
+
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    let bens_gain = band.editors[1].history().last().unwrap().id;
+    band.editors[0].set_clock_correction(1000);
+    redo(&mut band.editors[0]).unwrap();
+    let redone = band.editors[0].history().last().unwrap().id;
+    assert!(later < bens_gain && bens_gain < redone);
+    band.sync_all();
+
+    let result = band.editors[0].undo_changes(&[first]);
+    assert!(
+        matches!(&result, Err(EditError::UndoBlocked { blocking: Some(id), .. }) if *id == bens_gain),
+        "{result:?}"
+    );
+    band.sync_all();
+    assert_eq!(band.editors[1].project().clip(clip).unwrap().gain_db, -9.0);
+}
+
+#[test]
+fn undoing_a_gain_from_history_checks_when_a_collaborator_redid_an_older_gain() {
+    for undone_again in [false, true] {
+        let (mut band, _, clip) = pair();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        let bens_gain = band.editors[1].history().last().unwrap().id;
+        band.sync_all();
+        undo(&mut band.editors[1]).unwrap();
+        band.sync_all();
+
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.editors[1].set_clock_correction(1000);
+        redo(&mut band.editors[1]).unwrap();
+        let redone = band.editors[1].history().last().unwrap().id;
+        assert!(bens_gain < first && first < redone);
+        band.sync_all();
+        assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -6.0);
+        if undone_again {
+            undo(&mut band.editors[1]).unwrap();
+            band.sync_all();
+            assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+        }
+
+        band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+        band.sync_all();
+        let result = band.editors[0].undo_changes(&[first]);
+        if undone_again {
+            result.unwrap();
+        } else {
+            assert!(
+                matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+                    if who == "Ben" && *id == bens_gain),
+                "{result:?}"
+            );
+            assert_eq!(band.editors[0].unsent().count(), 0);
+        }
+        band.sync_all();
+        let expected = if undone_again { 0.0 } else { -9.0 };
+        for editor in &band.editors {
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, expected);
+        }
+    }
+}
+
+#[test]
+fn undoing_a_gain_from_history_cannot_cross_a_gain_hidden_by_undo() {
+    let (mut band, _, clip) = pair();
+    band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+    let first = band.editors[0].history().last().unwrap().id;
+    band.sync_all();
+
+    band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+    let bens_gain = band.editors[1].history().last().unwrap().id;
+    band.editors[0].set_clock_correction(1000);
+    band.editors[0].set_clip_gain(&[clip], -9.0).unwrap();
+    let later = band.editors[0].history().last().unwrap().id;
+    assert!(first < bens_gain && bens_gain < later);
+    undo(&mut band.editors[0]).unwrap();
+    band.sync_all();
+    assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+
+    let result = band.editors[0].undo_changes(&[first]);
+    assert!(
+        matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+            if who == "Ben" && *id == bens_gain),
+        "{result:?}"
+    );
+    assert_eq!(band.editors[0].unsent().count(), 0);
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(editor.project().clip(clip).unwrap().gain_db, -3.0);
+    }
+}
+
+/// Go Back has taken that gain away, as an undo would have.
+#[test]
+fn undoing_an_older_gain_from_history_can_cross_a_gain_that_go_back_took_away() {
+    for is_changed_again in [false, true] {
+        let (mut band, _, clip) = pair();
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        band.sync_all();
+        let anna = &mut band.editors[0];
+        anna.go_back_to(first).unwrap();
+        assert_eq!(anna.project().clip(clip).unwrap().gain_db, -3.0);
+        if is_changed_again {
+            anna.set_clip_gain(&[clip], -9.0).unwrap();
+        }
+
+        anna.undo_changes(&[first]).unwrap();
+        band.sync_all();
+        for editor in &band.editors {
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, 0.0);
+        }
+    }
+}
+
+#[test]
+fn undoing_an_older_gain_from_history_cannot_cross_a_gain_that_go_back_left() {
+    // Go Back to Ben's gain, an undone Go Back to the one before, and one that did not know it.
+    for case in ["kept", "undone", "unknown"] {
+        let (mut band, _, clip) = pair();
+        band.editors[0].set_clip_gain(&[clip], -3.0).unwrap();
+        let first = band.editors[0].history().last().unwrap().id;
+        band.sync_all();
+        band.editors[1].set_clip_gain(&[clip], -6.0).unwrap();
+        let bens_gain = band.editors[1].history().last().unwrap().id;
+        if case == "unknown" {
+            band.editors[0].set_clock_correction(1000);
+        } else {
+            band.sync_all();
+        }
+        let anna = &mut band.editors[0];
+        anna.set_clip_gain(&[clip], -9.0).unwrap();
+        anna.go_back_to(if case == "kept" { bens_gain } else { first })
+            .unwrap();
+        if case == "undone" {
+            undo(anna).unwrap();
+        }
+        // The gain of Ben gets its number first.
+        band.sync(1);
+        band.sync_all();
+        let expected = match case {
+            "kept" => -6.0,
+            "undone" => -9.0,
+            _ => -3.0,
+        };
+        assert_eq!(
+            band.editors[0].project().clip(clip).unwrap().gain_db,
+            expected
+        );
+
+        let result = band.editors[0].undo_changes(&[first]);
+        assert!(
+            matches!(&result, Err(EditError::UndoBlocked { who, blocking: Some(id), .. })
+                if who == "Ben" && *id == bens_gain),
+            "{case}: {result:?}"
+        );
+        band.sync_all();
+        for editor in &band.editors {
+            assert_eq!(editor.project().clip(clip).unwrap().gain_db, expected);
+        }
+    }
 }
 
 #[test]
@@ -607,7 +997,8 @@ fn what_moss_writes_by_itself_does_not_stop_an_agent() {
 /// Ben had deleted it as well. But he was the first, and Anna has brought it back since.
 #[test]
 fn undoing_a_deletion_never_deletes() {
-    let mut band = Band::new(2);
+    let scratch = Scratch::new("undo-empty-deletion");
+    let mut band = super::alternatives::band(&scratch, 2);
     let e = &mut band.editors[0];
     let track = e.synth_track("Serum");
     let clip = e.chords(track, 0, BAR);
@@ -619,6 +1010,7 @@ fn undoing_a_deletion_never_deletes() {
     ben.delete_clips(&[clip]).unwrap();
     anna.set_clock_correction(60_000);
     anna.delete_clips(&[clip]).unwrap();
+    let deleted = anna.next_undo(UndoScope::Edits).unwrap();
     anna.go_back_to(before).unwrap();
     band.sync_all();
     assert!(band.editors[0].project().clip(clip).is_some());
@@ -629,12 +1021,21 @@ fn undoing_a_deletion_never_deletes() {
     let anna = &mut band.editors[0];
     let undone = anna.undo(UndoScope::Edits);
     assert!(matches!(undone, Err(EditError::UndoBlocked { .. })));
-    anna.skip_undo(UndoScope::Edits);
+    anna.skip_undo(UndoScope::Edits).unwrap();
+    assert_eq!(anna.next_undo(UndoScope::Edits), Some(deleted));
     // There is nothing left to undo of the deletion, so this is what was before it.
     assert_eq!(anna.undo(UndoScope::Edits).unwrap(), "Add 4 Notes");
     band.sync_all();
     assert!(band.editors[0].project().clip(clip).is_some());
     assert_eq!(band.editors[0].project().clip(clip).unwrap().gain_db, -3.0);
+    let anna = &band.editors[0];
+    let next = anna.next_undo(UndoScope::Edits);
+    let path = anna.folder().unwrap().path().to_owned();
+    drop(band);
+    let (anna, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert_eq!(repaired, None);
+    assert!(!anna.history.undo_and_redo()[0].contains(&deleted));
+    assert_eq!(anna.next_undo(UndoScope::Edits), next);
 }
 
 /// Does something as the agent, and returns the changes and what it answers.
@@ -753,6 +1154,129 @@ fn a_chord_stays_if_the_one_before_it_cannot_come_back() {
     );
     assert_eq!(*anna.project(), before);
     assert_eq!(anna.project().chord_at(0).unwrap().id, new);
+}
+
+#[test]
+fn undoing_a_deletion_brings_back_a_chord_after_redoing_a_partial_undo() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let chord = crate::Chord::parse("C").unwrap();
+    let (ids, (id, marker)) = as_agent(anna, |e| {
+        e.group("Arrange", |e| {
+            e.begin_action("add_chord");
+            let id = e.add_chord(0, Some(BAR), chord)?;
+            e.begin_action("delete_chord");
+            e.delete_chords(&[id])?;
+            e.begin_action("add_marker");
+            let marker = e.add_marker(BAR, "Verse")?;
+            e.begin_action("add_marker");
+            e.add_marker(2 * BAR, "End")?;
+            Ok((id, marker))
+        })
+        .unwrap()
+    });
+    let ok = |_: &_| Ok(());
+    anna.undo_agent_actions(&ids, agent(2), &[1], &[4], ok)
+        .unwrap();
+    band.sync_all();
+    band.editors[1].rename_marker(marker, "Bridge").unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let left = anna.undo_agent_partly(&ids, agent(3), 1, ok).unwrap();
+    assert!(left.iter().any(|(_, why)| why.contains("Ben")), "{left:?}");
+    let receipt = anna.history().last().unwrap().id;
+    anna.undo_agent_changes(&[receipt], agent(4), 3).unwrap();
+    assert!(anna.project().chords().is_empty());
+    let undone: Vec<_> = anna
+        .actions_of(ids[0])
+        .iter()
+        .map(|a| a.is_undone)
+        .collect();
+    assert_eq!(undone, [false, false, false, true]);
+    anna.undo_agent_actions(&ids, agent(5), &[1], &[2], ok)
+        .unwrap();
+    assert_eq!(anna.project().chord_at(0).unwrap().id, id);
+    band.sync_all();
+    assert_eq!(band.editors[1].project().chord_at(0).unwrap().id, id);
+}
+
+#[test]
+fn a_combined_undo_names_the_action_that_deleted_the_destination_track() {
+    let mut band = Band::new(2);
+    let anna = &mut band.editors[0];
+    let [from, to_track] =
+        ["Keys", "Bass"].map(|name| anna.add_track(TrackKind::Instrument, name, None).unwrap());
+    let clip = anna.add_midi_clip(from, 0, BAR, "Verse").unwrap();
+    band.sync_all();
+
+    let (ids, ()) = as_agent(&mut band.editors[0], |e| {
+        e.group("Delete", |e| {
+            e.begin_action("delete_track");
+            e.delete_tracks(&[to_track])?;
+            e.begin_action("delete_regions");
+            e.delete_clips(&[clip])
+        })
+        .unwrap();
+    });
+    band.editors[1]
+        .move_clips(&[to(clip, to_track, 0)])
+        .unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let before = (anna.document().clone(), anna.history_len());
+    let why = anna
+        .undo_agent_actions(&ids, agent(2), &[1], &[1, 2], |_| Ok(()))
+        .unwrap_err();
+    assert!(
+        matches!(&why, EditError::UndoBlocked { who, what, blocking: Some(id), .. }
+            if *id == ids[0] && who == "Step 1 (action 1)"
+                && what.contains("has deleted the track of the region “Verse”")),
+        "{why}"
+    );
+    assert_eq!((anna.document(), anna.history_len()), (&before.0, before.1));
+}
+
+#[test]
+fn undo_advice_names_the_collaborator_who_blocks_the_combination() {
+    let mut band = Band::new(2);
+    let (ids, clip) = as_agent(&mut band.editors[0], |e| {
+        e.group("Arrange", |e| {
+            e.begin_action("add_track");
+            let track = e.add_track(TrackKind::Instrument, "Keys", None)?;
+            e.begin_action("add_region");
+            e.add_midi_clip(track, 0, BAR, "Verse")
+        })
+        .unwrap()
+    });
+    band.sync_all();
+    band.editors[1].rename_clips(&[clip], "Bridge").unwrap();
+    let edit = band.editors[1].history().last().unwrap().id;
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    let before = (anna.document().clone(), anna.history_len());
+    let mut why = anna
+        .undo_agent_actions(&ids, agent(2), &[1], &[1], |_| Ok(()))
+        .unwrap_err();
+    if let EditError::UndoBlocked { what, .. } = &why
+        && what.contains("Use actions:[1, 2]")
+    {
+        assert!(
+            what.contains("Other edits may also block the undo."),
+            "{why}"
+        );
+        why = anna
+            .undo_agent_actions(&ids, agent(3), &[1], &[1, 2], |_| Ok(()))
+            .unwrap_err();
+    }
+    assert!(
+        matches!(&why, EditError::UndoBlocked { who, what, blocking: Some(id), .. }
+            if *id == edit && who == "Ben" && what.contains("the region “Bridge”")),
+        "{why}"
+    );
+    assert_eq!((anna.document(), anna.history_len()), (&before.0, before.1));
 }
 
 /// The old region would play together with the one that has replaced it, also if the agent
@@ -2601,4 +3125,65 @@ fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
         assert!(error.contains(": Ben has "), "{case}: {error}");
         assert_eq!(*band.editors[0].project(), song, "{case}");
     }
+}
+
+#[test]
+fn undo_and_redo_never_cut_a_chord_that_somebody_added_since() {
+    for redoing in [false, true] {
+        for end in [BAR, 2 * BAR] {
+            let mut band = Band::new(2);
+            let chord = |symbol| crate::Chord::parse(symbol).unwrap();
+            let old = band.editors[0]
+                .add_chord(BAR, Some(BAR), chord("C"))
+                .unwrap();
+            band.sync_all();
+            match redoing {
+                true => drop(undo(&mut band.editors[0]).unwrap()),
+                false => band.editors[0].delete_chords(&[old]).unwrap(),
+            }
+            band.sync_all();
+            band.editors[1]
+                .add_chord(0, Some(end), chord("Am"))
+                .unwrap();
+            band.sync_all();
+            let played = band.editors[0].project().chords().to_vec();
+            assert_eq!((played[0].start, played[0].end()), (0, end));
+
+            let anna = &mut band.editors[0];
+            let result = if redoing { redo(anna) } else { undo(anna) };
+            band.sync_all();
+            for e in &band.editors {
+                assert_eq!(e.project().chord_at(0), Some(&played[0]));
+                let comes_back = e.project().chords().iter().any(|it| it.id == old);
+                assert_eq!(comes_back, end == BAR);
+            }
+            match result {
+                Err(EditError::UndoBlocked { who, .. }) => {
+                    assert_eq!((&*who, end), ("Ben", 2 * BAR))
+                }
+                result => assert_eq!((result.is_ok(), end), (true, BAR), "{result:?}"),
+            }
+        }
+    }
+}
+
+#[test]
+fn undo_gives_a_later_chord_its_own_shorter_edge_back() {
+    let mut band = Band::new(2);
+    let chord = |symbol| crate::Chord::parse(symbol).unwrap();
+    let anna = &mut band.editors[0];
+    let old = anna.add_chord(4 * BAR, Some(BAR), chord("C")).unwrap();
+    anna.delete_chords(&[old]).unwrap();
+    let deletion = anna.history().last().unwrap().id;
+    band.sync_all();
+    let new = band.editors[1]
+        .add_chord(0, Some(BAR), chord("Am"))
+        .unwrap();
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    anna.resize_chord(new, 0, 2 * BAR).unwrap();
+    let longer = anna.history().last().unwrap().id;
+    anna.undo_changes(&[deletion, longer]).unwrap();
+    let ends: Vec<_> = anna.project().chords().iter().map(|it| it.end()).collect();
+    assert_eq!(ends, [BAR, 5 * BAR]);
 }

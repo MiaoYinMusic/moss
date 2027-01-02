@@ -43,6 +43,7 @@ use std::time::Duration;
 pub use client::{Health, PluginError, PluginProcess, RetiredPlugin, wait_for};
 pub use keys::KeyPress;
 pub(crate) use keys::KeyQueue;
+pub use protocol::MAX_STATE;
 pub use realtime::make_realtime;
 pub(crate) use remote::MissedNotes;
 pub use remote::Timing;

@@ -1,7 +1,7 @@
 //! Match Loudness: a Compressor listens to the song and finds the Makeup Gain with which its track
 //! is as loud as without it.
 
-use moss_effects::{Effect, Piece, matching_makeup};
+use moss_effects::{Effect, Parameter, Piece, matching_makeup};
 use moss_project_model::{Automated, ChangeId, Curve, EditError, SlotId, TrackId};
 
 use crate::effects::effect_of;
@@ -15,9 +15,6 @@ const MIX: u16 = 8;
 /// These change only what is played of it.
 const LISTEN: u16 = 23;
 const DELTA: u16 = 28;
-
-/// Seconds of the song that it listens to.
-const LISTENS: f64 = 5.0;
 
 /// Listens while the song plays, then sets Makeup Gain and turns Auto Gain off, in one step. Call
 /// [`Self::poll`] after each tick.
@@ -34,37 +31,48 @@ pub struct MatchLoudness {
     by: Option<AgentEdit>,
 }
 
-/// What decides how far it turns down and which sound it hears.
+/// What decides how far an effect moves the sound and which sound it hears.
 #[derive(PartialEq)]
-struct Grip {
+pub(crate) struct Grip {
     knobs: Vec<(f64, Option<Curve>)>,
     side_chain: Option<TrackId>,
     track: TrackId,
     bypassed: bool,
 }
 
-fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
-    let project = session.project();
-    let there = project.slot(slot)?;
-    let knobs = Effect::Compressor
-        .parameters()
-        .iter()
-        .filter(|knob| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&knob.id))
-        .map(|knob| {
-            let value = there.knobs.get(&knob.id).copied().unwrap_or(knob.default);
+impl Grip {
+    pub(crate) fn of<'a>(
+        session: &Session,
+        slot: SlotId,
+        knobs: impl Iterator<Item = &'a Parameter>,
+    ) -> Option<Self> {
+        let project = session.project();
+        let there = project.slot(slot)?;
+        let knobs = knobs.map(|knob| {
+            // Also a knob in a hand and a preset that somebody tries.
+            let value = session.setting(slot, knob.id).unwrap_or(knob.default);
             let curve = project.heard_curve(Automated::Knob(slot, knob.id));
             (value, curve.cloned())
+        });
+        Some(Self {
+            knobs: knobs.collect(),
+            side_chain: there.side_chain,
+            track: there.track,
+            bypassed: there.bypassed,
         })
-        .collect();
-    Some(Grip {
-        knobs,
-        side_chain: there.side_chain,
-        track: there.track,
-        bypassed: there.bypassed,
-    })
+    }
+}
+
+fn grip(session: &Session, slot: SlotId) -> Option<Grip> {
+    let knobs = Effect::Compressor.parameters().iter();
+    let knobs = knobs.filter(|k| ![MAKEUP, AUTO_GAIN, MIX, LISTEN, DELTA].contains(&k.id));
+    Grip::of(session, slot, knobs)
 }
 
 impl MatchLoudness {
+    /// Of the song, that it listens to.
+    pub const SECONDS: u8 = 5;
+
     pub fn start(
         session: &Session,
         slot: SlotId,
@@ -99,7 +107,7 @@ impl MatchLoudness {
 
     /// From 0 to 1.
     pub fn progress(&self) -> f32 {
-        (self.played / (LISTENS * SAMPLE_RATE)).min(1.0) as f32
+        (self.played / (f64::from(Self::SECONDS) * SAMPLE_RATE)).min(1.0) as f32
     }
 
     /// The new Makeup Gain in dB, as soon as it has heard enough or the song stands still.
@@ -127,6 +135,12 @@ impl MatchLoudness {
         }
         self.listen(session);
         if self.progress() < 1.0 && session.transport().playing {
+            return None;
+        }
+        // What a hand holds is not in the song yet.
+        let knobs = Effect::Compressor.parameters().iter();
+        let mut knobs = knobs.map(|knob| Automated::Knob(self.slot, knob.id));
+        if knobs.any(|knob| session.is_held(knob)) {
             return None;
         }
         Some(self.finish(session))
@@ -168,7 +182,19 @@ fn check(session: &Session, slot: SlotId) -> Result<f64, SessionError> {
     if there.device.built_in().and_then(effect_of) != Some(Effect::Compressor) {
         return Err(SessionError::say("Choose a Compressor."));
     }
-    let moved = |id| project.heard_curve(Automated::Knob(slot, id)).is_some();
+    // It would hear nothing.
+    if there.bypassed {
+        return Err(SessionError::say("Turn the Compressor on first."));
+    }
+    // The number would be for that one, and go into the song without it.
+    if session.slot_tried() == Some(slot) {
+        return Err(SessionError::say("Finish choosing the preset first."));
+    }
+    let moved = |id| {
+        let knob = Automated::Knob(slot, id);
+        // A hand can have let go already, and its curve still grows until the song stops.
+        project.heard_curve(knob).is_some() || session.is_writing(knob)
+    };
     if [MAKEUP, AUTO_GAIN, MIX].into_iter().any(moved) {
         return Err(SessionError::say(
             "A curve moves Makeup Gain, Auto Gain or Mix, so no single number can match the loudness.",

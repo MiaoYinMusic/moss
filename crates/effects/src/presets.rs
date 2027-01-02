@@ -2,10 +2,22 @@
 
 use crate::Effect;
 
+/// The sounds that presets are for, as a list has them one below the other.
+pub const CATEGORIES: [&str; 6] = ["Vocals", "Drums", "Bass", "Guitar", "Keys", "Mix"];
+
+pub(crate) const VOCALS: Option<&str> = Some(CATEGORIES[0]);
+pub(crate) const DRUMS: Option<&str> = Some(CATEGORIES[1]);
+pub(crate) const BASS: Option<&str> = Some(CATEGORIES[2]);
+pub(crate) const GUITAR: Option<&str> = Some(CATEGORIES[3]);
+pub(crate) const KEYS: Option<&str> = Some(CATEGORIES[4]);
+pub(crate) const WHOLE_MIX: Option<&str> = Some(CATEGORIES[5]);
+
 pub struct Preset {
     pub name: &'static str,
     /// What it is good for, in a few words.
     pub good_for: &'static str,
+    /// One of [`CATEGORIES`]. Those of a Gain are for any sound and have none.
+    pub category: Option<&'static str>,
     /// What differs from the defaults: the ids and their numbers.
     pub knobs: &'static [(u16, f64)],
 }

@@ -8,7 +8,7 @@ use crate::change_table::Record;
 use crate::project::value::Birth;
 use crate::{
     Automated, Bend, ChangeId, Clip, ClipId, Curve, Document, Field, MIN_VOLUME_DB, Motion,
-    ObjectId, PointId, Project, SendId, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
+    ObjectId, PointId, Project, SendId, Slot, SlotId, Tap, Ticks, Track, TrackId, TrackKind, Value,
 };
 
 impl ObjectId {
@@ -254,7 +254,7 @@ impl Project {
 
     /// Everything needed to run a strip, even when its output isn't heard.
     pub fn upstream(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
-        self.inputs(roots, |_| true)
+        self.inputs(roots, |slot| self.heard_side_chain(slot))
     }
 
     /// The same, but nobody steers those that play a file.
@@ -263,18 +263,22 @@ impl Project {
         roots: impl IntoIterator<Item = TrackId>,
         plays_file: impl Fn(TrackId) -> bool,
     ) -> BTreeSet<TrackId> {
-        self.inputs(roots, |id| !plays_file(id))
+        self.inputs(roots, |slot| {
+            self.heard_side_chain(slot)
+                .filter(|_| !plays_file(slot.track))
+        })
     }
 
     /// Strips whose audio goes into the mix, excluding side-chain-only sources.
     pub fn audio_inputs(&self, roots: impl IntoIterator<Item = TrackId>) -> BTreeSet<TrackId> {
-        self.inputs(roots, |_| false)
+        self.inputs(roots, |_| None)
     }
 
-    fn inputs(
+    /// `side_chain` gives those that count.
+    pub(crate) fn inputs(
         &self,
         roots: impl IntoIterator<Item = TrackId>,
-        detectors: impl Fn(TrackId) -> bool,
+        side_chain: impl Fn(&Slot) -> Option<TrackId>,
     ) -> BTreeSet<TrackId> {
         let mut needed = BTreeSet::new();
         let mut pending: Vec<_> = roots.into_iter().collect();
@@ -282,14 +286,8 @@ impl Project {
             if !needed.insert(id) {
                 continue;
             }
-            if detectors(id) {
-                pending.extend(
-                    self.slots(id)
-                        .iter()
-                        .filter(|s| !s.bypassed)
-                        .filter_map(|s| s.side_chain),
-                );
-            }
+            let slots = self.slots(id).iter().filter(|s| !s.bypassed);
+            pending.extend(slots.filter_map(&side_chain));
             pending.extend(self.track(id).and_then(|t| t.input).map(|(id, _)| id));
             if self.track(id).is_some_and(|t| !t.kind.has_clips()) {
                 pending.extend(
@@ -602,7 +600,7 @@ impl Project {
             return;
         }
         let clips = || {
-            self.clips_on(track)
+            self.played_on(track)
                 .filter(|c| !c.muted && c.sound_from == track)
         };
         // The lanes of a pinned region go on: they also move effects behind its file,
@@ -610,7 +608,9 @@ impl Project {
         // get to the instrument.
         let controllers = self.persistent_controllers(clips().filter(|c| c.pinned.is_none()));
         let mut visible = BTreeMap::<_, Vec<_>>::new();
-        for clip in clips() {
+        // Only its own points can be edited there.
+        let own = || clips().filter(|c| c.above.is_none());
+        for clip in own() {
             for c in self.controls(clip.source).iter() {
                 if c.kind.is_parameter() && (clip.source_start..clip.source_end).contains(&c.tick) {
                     visible.entry(c.kind).or_default().push(Point {
@@ -623,7 +623,7 @@ impl Project {
             }
         }
         let mut lanes = BTreeMap::new();
-        for (kind, curve) in self.parameters_of(clips()) {
+        for (kind, curve) in self.parameters_of(own()) {
             let Some((slot, parameter)) = self.resolve_parameter(track, kind) else {
                 continue;
             };
@@ -749,39 +749,41 @@ impl From<Automated> for ObjectId {
     }
 }
 
-/// Whether a control stays down during all of this time.
-fn stays(p: &Project, of: Automated, fixed: bool, time: (Ticks, Ticks), down: f64) -> bool {
-    let is_down = |v: f64| match of {
-        Automated::Mute(_) => v >= down,
-        _ => v <= down,
-    };
+impl Automated {
+    /// Whether nothing passes a mute, a fader or a send that stands there.
+    pub fn is_shut_at(self, value: f64) -> bool {
+        match self {
+            Automated::Mute(_) => value >= 0.5,
+            _ => value <= MIN_VOLUME_DB,
+        }
+    }
+}
+
+/// Whether a mute, a fader or a send is shut during all of this time.
+fn stays_shut(p: &Project, of: Automated, (from, to): (Ticks, Ticks)) -> bool {
+    let is_shut = |value| of.is_shut_at(value);
     let Some(curve) = p.heard_curve(of) else {
-        return fixed;
+        return p.fixed_value(of).is_some_and(is_shut);
     };
-    let (from, to) = time;
-    is_down(curve.at(from as f64))
-        && is_down(curve.at((to - 1) as f64))
+    is_shut(curve.at(from as f64))
+        && is_shut(curve.at((to - 1) as f64))
         && (curve.points().iter())
             .filter(|p| (from + 1..to).contains(&p.0))
-            .all(|p| is_down(p.1))
+            .all(|p| is_shut(p.1))
+}
+
+fn why_muted(p: &Project, id: TrackId) -> &'static str {
+    match p.heard_curve(Automated::Mute(id)) {
+        Some(_) => "muted by automation",
+        None => "muted",
+    }
 }
 
 impl Project {
     /// Why nothing leaves a strip, not even to a pre-fader send.
     pub fn muted_during(&self, id: TrackId, time: (Ticks, Ticks)) -> Option<&'static str> {
-        let p = self;
-        let of = Automated::Mute(id);
-        let muted = p.track(id).is_some_and(|t| t.muted);
-        stays(p, of, muted, time, 0.5).then(|| match p.heard_curve(of) {
-            Some(_) => "muted by automation",
-            None => "muted",
-        })
+        stays_shut(self, Automated::Mute(id), time).then(|| why_muted(self, id))
     }
-}
-
-fn is_down(p: &Project, id: TrackId, time: (Ticks, Ticks)) -> bool {
-    let down = p.track(id).is_some_and(|t| t.volume_db <= MIN_VOLUME_DB);
-    stays(p, Automated::Volume(id), down, time, MIN_VOLUME_DB)
 }
 
 type Why = (TrackId, &'static str);
@@ -790,20 +792,39 @@ impl Project {
     /// Why nothing of a region reaches Stereo Out, and at which strip.
     pub fn silent_path(&self, track: TrackId, time: (Ticks, Ticks)) -> Option<Why> {
         let mut why = None;
-        let heard = arrives(self, track, time, false, &mut BTreeSet::new(), &mut why);
+        let is_shut = |of| stays_shut(self, of, time);
+        let heard = arrives(self, track, &is_shut, false, &mut BTreeSet::new(), &mut why);
         (!heard).then_some(why).flatten()
+    }
+
+    /// The muted stack around a track that keeps it from being heard. A Folder Stack shuts all
+    /// strips in it. What is in a Summing Stack can also go somewhere else, and is heard there.
+    /// `is_shut` says it of mutes and sends as they are now. Faders do not count.
+    pub fn silencing_stack(
+        &self,
+        track: TrackId,
+        is_shut: impl Fn(Automated) -> bool,
+    ) -> Option<TrackId> {
+        let is_muted = |id: &TrackId| is_shut(Automated::Mute(*id));
+        let stack = self.ancestors(track).find(is_muted)?;
+        let is_shut = |of| !matches!(of, Automated::Volume(_)) && is_shut(of);
+        let is_heard = |id| arrives(self, id, &is_shut, false, &mut BTreeSet::new(), &mut None);
+        let is_silent = self.remote_faders(track).any(|id| is_muted(&id))
+            || !self.controlled_strips(track).into_iter().any(is_heard);
+        is_silent.then_some(stack)
     }
 
     /// An export also needs the sound that drives an effect in the mix.
     pub fn needed_in_mix(&self, track: TrackId, time: (Ticks, Ticks)) -> bool {
-        arrives(self, track, time, true, &mut BTreeSet::new(), &mut None)
+        let is_shut = |of| stays_shut(self, of, time);
+        arrives(self, track, &is_shut, true, &mut BTreeSet::new(), &mut None)
     }
 }
 
 fn arrives(
     p: &Project,
     id: TrackId,
-    time: (Ticks, Ticks),
+    is_shut: &dyn Fn(Automated) -> bool,
     detectors: bool,
     seen: &mut BTreeSet<TrackId>,
     why: &mut Option<Why>,
@@ -817,13 +838,13 @@ fn arrives(
     }
     // These take their part of the instrument in front of this strip.
     for (_, bus) in p.output_buses(id) {
-        if arrives(p, bus, time, detectors, seen, why) {
+        if arrives(p, bus, is_shut, detectors, seen, why) {
             return true;
         }
     }
     let strips = || std::iter::once(id).chain(p.remote_faders(id));
-    if let Some(found) = strips().find_map(|f| Some((f, p.muted_during(f, time)?))) {
-        why.get_or_insert(found);
+    if let Some(f) = strips().find(|&f| is_shut(Automated::Mute(f))) {
+        why.get_or_insert((f, why_muted(p, f)));
         return false;
     }
     // The detector hears the mute, but taps the signal before the fader.
@@ -831,24 +852,24 @@ fn arrives(
         && p.slots.values().any(|slot| {
             !slot.bypassed
                 && slot.side_chain == Some(id)
-                && arrives(p, slot.track, time, detectors, seen, why)
+                && p.heard_side_chain(slot).is_some()
+                && arrives(p, slot.track, is_shut, detectors, seen, why)
         })
     {
         return true;
     }
-    let down = strips().find(|&f| is_down(p, f, time));
+    let down = strips().find(|&f| is_shut(Automated::Volume(f)));
     if let Some(f) = down {
         why.get_or_insert((f, "fader at −∞"));
     }
     let output = p.track(id).and_then(|t| t.output);
     let sends = p.sends(id).iter().filter(|send| {
-        let silent = send.level_db <= MIN_VOLUME_DB;
         !send.bypassed
             && (down.is_none() || send.tap == Tap::PreFader)
-            && !stays(p, Automated::Level(send.id), silent, time, MIN_VOLUME_DB)
+            && !is_shut(Automated::Level(send.id))
     });
     for to in (output.filter(|_| down.is_none()).into_iter()).chain(sends.map(|s| s.to)) {
-        if arrives(p, to, time, detectors, seen, why) {
+        if arrives(p, to, is_shut, detectors, seen, why) {
             return true;
         }
     }

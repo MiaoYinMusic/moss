@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    App, AsyncApp, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    PathPromptOptions, PromptButton, PromptHandle, PromptLevel, PromptResponse,
+    AnyWindowHandle, App, AsyncApp, Context, Div, EventEmitter, FocusHandle, Focusable, Global,
+    KeyDownEvent, PathPromptOptions, PromptButton, PromptHandle, PromptLevel, PromptResponse,
     RenderablePromptHandle, SharedString, Stateful, Task, Window, div, prelude::*,
 };
 use moss_ui_kit::words::Text;
@@ -19,6 +19,8 @@ pub enum Wanted {
     Folder,
     /// One or more files.
     Audio,
+    /// One file that comes in the place of another one.
+    Sample,
     Midi,
 }
 
@@ -28,16 +30,16 @@ pub fn open(wanted: Wanted, cx: &App) -> Task<Result<Vec<PathBuf>, String>> {
     if let Some(answer) = crate::drive::panel_answer(cx) {
         return cx.spawn(async move |_| Ok(vec![answer.await.into()]));
     }
-    let media = matches!(wanted, Wanted::Audio | Wanted::Midi);
+    let media = matches!(wanted, Wanted::Audio | Wanted::Sample | Wanted::Midi);
     let paths = cx.prompt_for_paths(PathPromptOptions {
         files: media,
         directories: !media,
-        multiple: media,
+        multiple: media && wanted != Wanted::Sample,
         prompt: Some(
             match wanted {
                 Wanted::Project => t!("Open"),
                 Wanted::Folder => t!("Choose"),
-                Wanted::Audio => t!("Import"),
+                Wanted::Audio | Wanted::Sample => t!("Import"),
                 Wanted::Midi => t!("Import MIDI"),
             }
             .into(),
@@ -74,7 +76,7 @@ async fn answer<T, E>(
             #[cfg(target_os = "linux")]
             cx.update(|cx| {
                 let key = if chosen.is_some() { "enter" } else { "escape" };
-                crate::app_menu_linux::key_is_down(key, cx);
+                crate::app_menu::key_is_down(key, cx);
             });
             Ok(chosen)
         }
@@ -83,9 +85,51 @@ async fn answer<T, E>(
     }
 }
 
+#[derive(Default)]
+struct Questions(Vec<AnyWindowHandle>);
+
+impl Global for Questions {}
+
+/// Whether a question waits in this window. macOS leaves the menus in reach above it, and what has
+/// the keys keeps them, so the song behind it has to refuse its commands itself.
+pub fn is_asking(window: &Window, cx: &App) -> bool {
+    let questions = cx.try_global::<Questions>();
+    questions.is_some_and(|questions| questions.0.contains(&window.window_handle()))
+}
+
 /// Returns the index of the button, or `None` if nobody can answer any more. A script answers
 /// with the English of a button.
 pub fn ask(
+    message: &str,
+    detail: Option<&str>,
+    buttons: &'static [Text],
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Option<usize>> {
+    let owner = window.window_handle();
+    cx.default_global::<Questions>().0.push(owner);
+    window.refresh();
+    // It also ends if nobody waits for the answer any more.
+    let pending = cx.new(|cx| {
+        cx.on_release(|owner: &mut AnyWindowHandle, cx| {
+            let questions = &mut cx.global_mut::<Questions>().0;
+            if let Some(index) = questions.iter().position(|window| window == owner) {
+                questions.swap_remove(index);
+            }
+            let _ = owner.update(cx, |_, window, _| window.refresh());
+        })
+        .detach();
+        owner
+    });
+    let answer = prompt(message, detail, buttons, window, cx);
+    cx.spawn(async move |cx| {
+        let answer = answer.await;
+        cx.update(|_| drop(pending));
+        answer
+    })
+}
+
+fn prompt(
     message: &str,
     detail: Option<&str>,
     buttons: &'static [Text],
@@ -111,17 +155,17 @@ pub fn ask(
     cx.spawn(async move |_| answer.await.ok())
 }
 
-#[cfg(not(target_os = "linux"))]
 fn panel_failed(error: impl std::fmt::Display) -> String {
-    t!("macOS could not open its file panel. {error}", error)
-}
-
-#[cfg(target_os = "linux")]
-fn panel_failed(error: impl std::fmt::Display) -> String {
-    t!(
-        "The desktop could not open its file chooser. {error}",
-        error
-    )
+    if cfg!(target_os = "macos") {
+        t!("macOS could not open its file panel. {error}", error)
+    } else if cfg!(windows) {
+        t!("Windows could not open its file dialog. {error}", error)
+    } else {
+        t!(
+            "The desktop could not open its file chooser. {error}",
+            error
+        )
+    }
 }
 
 /// GPUI gives Escape only to a button that says “Cancel”, if nobody tells it which one it is.
@@ -152,7 +196,7 @@ pub(crate) fn question(
 ) -> RenderablePromptHandle {
     // The key that is down may have opened this, and X11 does not say that it repeats.
     #[cfg(target_os = "linux")]
-    crate::app_menu_linux::use_up_key(cx);
+    crate::app_menu::use_up_key(cx);
     // The song does not always hear then that the key of a note comes up, whichever window asks.
     let windows = cx.windows().into_iter();
     for window in windows.filter_map(|window| window.downcast::<ProjectWindow>()) {
@@ -180,7 +224,7 @@ struct Question {
 impl Question {
     /// As on a Mac, Return is for the first button and Escape for Cancel.
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        cx.stop_propagation();
+        widgets::keep_key(&event.keystroke, cx);
         let answer = match event.keystroke.key.as_str() {
             "enter" if !widgets::is_held(event, cx) => Some(0),
             "escape" if !widgets::is_held(event, cx) => {
@@ -190,7 +234,7 @@ impl Question {
         };
         if let Some(answer) = answer {
             #[cfg(target_os = "linux")]
-            crate::app_menu_linux::use_up_key(cx);
+            crate::app_menu::use_up_key(cx);
             cx.emit(PromptResponse(answer));
         }
     }
@@ -243,5 +287,17 @@ mod tests {
         for english in ["OK", "Cancel", "Discard"] {
             assert_eq!(button(english, english), english.into());
         }
+    }
+
+    #[test]
+    fn the_file_dialog_error_names_the_platform() {
+        let expected = if cfg!(target_os = "macos") {
+            "macOS could not open its file panel. No display."
+        } else if cfg!(windows) {
+            "Windows could not open its file dialog. No display."
+        } else {
+            "The desktop could not open its file chooser. No display."
+        };
+        assert_eq!(panel_failed("No display."), expected);
     }
 }

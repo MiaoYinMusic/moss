@@ -1,0 +1,82 @@
+# scripts/ui-tests/run-one-window.sh target/delay scripts/ui-tests/delay.txt --demo --clips 8
+# Also with MOSS_DRIVE_LANGUAGE=zh-Hans, for the pictures.
+window main
+size 1440,928
+wait-idle
+
+# The notes on the first track get a synth, and that gets a Delay.
+click #instrument-slot
+type Synth
+key enter
+wait-for #effect-close
+click #effect-close
+wait-gone #effect-close
+key x
+wait-for #effect-slot
+click #effect-slot
+type Delay
+key enter
+wait-for #preset-name
+wait-for #feedback
+shot new.png
+
+# With Sync, Time goes from note to note.
+drag #time #time+60,0
+wait-state "Note"
+shot time.png
+drag #feedback #feedback+0,-20
+wait-state "Feedback"
+shot feedback.png
+
+# A pull that is given up changes nothing.
+down #wet
+move #wet+0,-20
+move #wet+0,-20
+wait-idle
+shot pull.png
+key escape
+up #wet
+wait-idle
+wait-state 0 "Wet"
+
+# The lanes come and go.
+motion on
+click #knob-4
+shot ping-1.png
+wait 0.05
+shot ping-2.png
+wait 0.05
+shot ping-3.png
+wait 0.4
+shot ping-4.png
+click #knob-4
+shot one-1.png
+wait 0.05
+shot one-2.png
+wait 0.05
+shot one-3.png
+wait 0.4
+shot one-4.png
+
+# The walls light up, and Freeze holds what sounds.
+key space
+wait 1.2
+shot playing-1.png
+wait 0.1
+shot playing-2.png
+# A loop that is held has no Feedback to pull.
+click #knob-22
+wait-gone #feedback
+wait 0.3
+shot held.png
+click #knob-22
+wait-for #feedback
+key space
+wait 0.5
+motion off
+size 1120,620
+wait-idle
+shot low.png
+click #effect-close
+wait-gone #preset-name
+quit

@@ -11,13 +11,13 @@ use moss_audio_engine::host_time_from_nanos;
 use moss_midi_input::Message;
 use moss_project_model::{
     AllSongs, Automated, Bpm, ChangeId, ChangeKind, ClipId, OverlappingMidi, PersonId, Project,
-    TICKS_PER_QUARTER as BEAT, Ticks, TrackKind,
+    ProjectFolder, TICKS_PER_QUARTER as BEAT, Ticks, TimeSignature, TrackKind,
 };
 
 use super::capture_tests::send;
 use super::*;
 use crate::state::media_hash;
-use crate::support::{Rig, TICK, TempFolder, hold, wait_for_message};
+use crate::support::{Rig, TICK, TempFolder, hold, peak, wait_for_message};
 use crate::test_server::TestServer;
 use crate::{AutomationMode, FileState, ParameterEdit, Session, SharingStatus};
 
@@ -219,7 +219,7 @@ impl Player {
             How::Cycle => rig.set_cycle(Some((0, BAR)), true),
             How::Punch => rig.set_punch(Some((BEAT, 7 * BEAT)), true).unwrap(),
         }
-        rig.tick();
+        wait_for_first_settings(&mut rig);
         rig.save().unwrap();
         Self {
             before: music(rig.project()),
@@ -313,6 +313,17 @@ impl Player {
     }
 }
 
+/// Moss writes into the song how a plug-in sounds at first, as soon as a thread has put that on the
+/// disk. Later, it would be an edit that the test does not know of.
+fn wait_for_first_settings(rig: &mut Rig) {
+    wait_for_message([rig], "the song has the first settings", |[rig]| {
+        let project = rig.project();
+        let tracks = project.tracks_in_order().into_iter();
+        let mut slots = tracks.flat_map(|track| project.slots(track.id));
+        slots.all(|slot| slot.state.is_some())
+    });
+}
+
 /// All that was played, without the numbers of the objects. A recovered region of audio lasts
 /// as long as its file, so its end can be a little later.
 fn music(project: &Project) -> Vec<String> {
@@ -384,6 +395,8 @@ fn length_in(song: &Path) -> u64 {
 
 const REFUSED: &str =
     "The disk did not confirm the last recording. Moss tries again. Check the disk.";
+const EDITS_REFUSED: &str =
+    "The disk did not confirm the latest edits. Check the disk, then save the project again.";
 const LOST: &str = "Use Save As to keep it";
 
 /// What Moss has told the person. Where it cannot read audio files yet, it says that of each of
@@ -580,6 +593,23 @@ fn a_cut_while_the_song_closes_leaves_the_take() {
     }
 }
 
+#[test]
+fn closing_tells_of_a_take_that_is_only_offered_at_the_next_start() {
+    let mut player = Player::new(What::Voice, How::Straight);
+    player.disk.let_go();
+    player.record();
+    player.rig.recording.disk_is_full = true;
+    let told = player.rig.try_to_close().unwrap_err().to_string();
+    assert!(told.contains("could not be put into the project"), "{told}");
+    assert!(told.contains(KEPT), "{told}");
+    player.rig.open();
+    assert_eq!(music(player.rig.project()), player.before);
+    assert_eq!(player.rig.interrupted_recordings().len(), 1);
+
+    // Whoever has read it already does not have to read it again.
+    player.rig.close();
+}
+
 /// A slow disk can take many seconds for the file of a voice, and nobody can stop the music
 /// meanwhile.
 #[test]
@@ -624,6 +654,62 @@ fn a_cut_right_after_save_as_leaves_the_take_in_the_old_song() {
     }
 }
 
+/// The new disk can have room for the song and not for this file, too.
+#[test]
+fn what_save_as_cannot_copy_can_be_recovered_and_stays_in_the_old_song() {
+    for discards in [false, true] {
+        let mut player = Player::new(What::Notes, How::Straight);
+        player.record();
+        player.stop();
+        let mut rig = after_a_cut(&player.rig, player.on_disk);
+        let old = rig.song();
+        let path = rig.interrupted_recordings()[0].path.clone();
+        // Moss copies no file that has two names.
+        let name = rig.folder().join("second.notes");
+        fs::hard_link(&path, &name).unwrap();
+        let copy = rig.folder().join("Copy.moss");
+        rig.save_as(&copy).unwrap();
+        fs::remove_file(name).unwrap();
+
+        if discards {
+            rig.discard_recording(&path).unwrap();
+        } else {
+            rig.recover_recording(&path).unwrap();
+            assert_ne!(music(rig.project()), player.before);
+        }
+        rig.tick();
+        assert!(rig.interrupted_recordings().is_empty());
+        let (old, _) = Session::open(&old, rig.setup()).unwrap();
+        assert_eq!(old.interrupted_recordings().len(), 1, "{discards}");
+    }
+}
+
+#[test]
+fn save_as_that_cannot_open_the_media_folder_keeps_the_original() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    let mut next = after_a_cut(&player.rig, player.on_disk);
+    let original = next.song();
+    let [take] = next.interrupted_recordings() else {
+        panic!("expected one interrupted MIDI take");
+    };
+    let diary = take.path.clone();
+    let bytes = fs::read(&diary).unwrap();
+    let copy = next.folder().join("Copy.moss");
+    crate::session::REPLACE_DIR_BEFORE_OPEN_STORE.set(Some(copy.join("files")));
+
+    let error = next.save_as(&copy).unwrap_err();
+    assert!(matches!(error, SessionError::Media(_)), "{error}");
+    assert_eq!(next.core.place(), Some(original.as_path()));
+    assert_eq!(next.interrupted_recordings()[0].path, diary);
+    assert_eq!(fs::read(&diary).unwrap(), bytes);
+    assert!(!copy.exists());
+
+    next.save_as(&copy).unwrap();
+    assert_eq!(next.core.place(), Some(copy.as_path()));
+}
+
 #[test]
 fn save_as_waits_for_the_disk_and_leaves_no_copies_behind() {
     let mut player = Player::new(What::Band, How::Straight);
@@ -633,6 +719,31 @@ fn save_as_waits_for_the_disk_and_leaves_no_copies_behind() {
     let copy = player.rig.folder().join("Copy.moss");
     player.rig.save_as(&copy).unwrap();
     assert!(copies(&player.rig).is_empty());
+}
+
+#[test]
+fn save_as_keeps_the_original_while_a_disk_retry_is_pending() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    player.record();
+    player.stop();
+    player.disk.answer(false);
+    player.disk.answer(false);
+    let original = player.rig.song();
+    let path = player.rig.folder().join("Copy.moss");
+    let write = player.rig.prepare_save_as(&path, &BTreeSet::new()).unwrap();
+    let mut copy = write().unwrap();
+
+    let session = &mut *player.rig;
+    session.recording.copies.disk_is_well(&mut session.core);
+    session.recording.look_at_copies(&mut session.core, false);
+    assert!(session.recording.copies.is_flushing());
+    let result = session.finish_save_as(&mut copy);
+    player.disk.let_go();
+
+    assert!(!result.unwrap(), "the original waits for its disk");
+    drop(copy);
+    assert_eq!(player.rig.path(), Some(original));
+    assert!(!path.exists());
 }
 
 #[test]
@@ -829,6 +940,91 @@ fn a_copy_that_outlives_the_flush_goes_without_a_word() {
     }
 }
 
+/// The power has gone just after a voice has landed. The song has only the first half of its
+/// audio file, and the safety copy is whole. Returns both files.
+fn left_with_half_a_voice() -> (Rig, FileHash, PathBuf, PathBuf) {
+    let mut player = Player::new(What::Voice, How::Straight);
+    player.record();
+    player.stop();
+    let project = player.rig.project();
+    let clip = project.clips().next().unwrap();
+    let file = project.recording(clip.source).unwrap().file;
+    let audio = player.rig.core.store.path(&media_hash(file)).unwrap();
+    let next = left_by_a_cut(&player.rig, log_length(&player.rig));
+    // That has asked the disk already and removed the copy.
+    let unfinished = Path::new("Song.moss/unfinished");
+    let copies_of_player = player.rig.folder().join(unfinished);
+    copy_folder(&copies_of_player, &next.folder().join(unfinished));
+    let audio = next.song().join("files").join(audio.file_name().unwrap());
+    let half = File::options().write(true).open(&audio).unwrap();
+    half.set_len(half.metadata().unwrap().len() / 2).unwrap();
+    let mut copies = copies(&next).into_iter();
+    let copy = copies.find(|it| it.extension().is_some_and(|it| it == "caf"));
+    (next, file, audio, copy.unwrap())
+}
+
+#[test]
+fn half_an_audio_file_in_the_song_is_replaced_before_its_copy_goes() {
+    let (mut next, file, ..) = left_with_half_a_voice();
+    next.open();
+    let disk = Held::by(&mut next);
+    wait_for_message([&mut next], "the disk is asked", |_| {
+        disk.waits_for_an_answer()
+    });
+    assert!(!next.core.store.verify(&media_hash(file)).unwrap());
+    disk.answer(true);
+    wait_for_message([&mut next], "Moss knows", |[rig]| {
+        !rig.recording.copies.is_flushing()
+    });
+    assert!(next.core.store.verify(&media_hash(file)).unwrap());
+    assert!(copies(&next).is_empty());
+    assert_eq!(next.project().clips().count(), 1);
+    assert!(next.interrupted_recordings().is_empty());
+}
+
+#[test]
+fn a_take_with_half_its_audio_file_plays_again() {
+    let (mut next, file, ..) = left_with_half_a_voice();
+    next.open();
+    let disk = Held::by(&mut next);
+    wait_for_message([&mut next], "Moss cannot read half a file", |[rig]| {
+        rig.file_state(file) == FileState::Damaged && disk.waits_for_an_answer()
+    });
+    disk.answer(true);
+    wait_for_message([&mut next], "the whole file is there", |[rig]| {
+        rig.file_state(file) == FileState::Ready
+    });
+    next.play_from(BAR + BEAT + BEAT / 2);
+    assert!(peak(&next.play_for(Duration::from_millis(250))) > 0.01);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_copy_stays_if_half_an_audio_file_cannot_be_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut next, file, audio, copy) = left_with_half_a_voice();
+    let whole = fs::read(&copy).unwrap();
+    let files = audio.parent().unwrap();
+    let allow = |mode| fs::set_permissions(files, fs::Permissions::from_mode(mode)).unwrap();
+    next.open();
+    let disk = Held::by(&mut next);
+    allow(0o555);
+    disk.answer(true);
+    wait_for_message([&mut next], "the disk refuses", |[rig]| {
+        told(rig) == [REFUSED]
+    });
+    allow(0o755);
+    assert_eq!(fs::read(&copy).unwrap(), whole);
+
+    next.advance(Duration::from_secs(11));
+    disk.answer(true);
+    wait_for_message([&mut next], "Moss has tried again", |[rig]| {
+        copies(rig).is_empty()
+    });
+    assert!(next.core.store.verify(&media_hash(file)).unwrap());
+}
+
 /// Before Save As, Moss waits for the disk, and that can bring back an audio file whose name a
 /// power cut has taken. If the song stays here after all, it must hear of it.
 #[test]
@@ -1002,6 +1198,27 @@ fn a_cut_costs_a_recording_only_its_end() {
             }
         }
     }
+}
+
+/// The system can also keep in memory for long that another alternative was opened.
+#[test]
+fn an_interrupted_recording_comes_back_in_the_alternative_where_it_was_played() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let main = player.rig.editor().alternative();
+    let slow = player.rig.new_alternative("Slow").unwrap();
+    player.rig.open_alternative(main).unwrap();
+    player.rig.save().unwrap();
+    player.rig.open_alternative(slow).unwrap();
+    player.record();
+    player.until("the disk has it", |s| !s.recording.copies.is_syncing());
+
+    let mut next = after_a_cut(&player.rig, confirmed(&player.rig));
+    assert_eq!(next.editor().alternative(), slow);
+    let path = next.interrupted_recordings()[0].path.clone();
+    next.recover_recording(&path).unwrap();
+    assert_ne!(music(next.project()), player.before);
+    next.open_alternative(main).unwrap();
+    assert_eq!(music(next.project()), player.before);
 }
 
 /// Nobody finds a file whose name is gone, whatever is in it.
@@ -1256,6 +1473,39 @@ fn edit(player: &mut Player, bar: Ticks) -> Vec<String> {
     music(player.rig.project())
 }
 
+/// It counts once, and so does each render that Moss has made meanwhile: a region gets one when
+/// nobody has changed it for a second.
+#[track_caller]
+fn one_edit_is_unsent(rig: &Rig) {
+    let unsent: Vec<_> = rig.editor().unsent().map(|it| it.label.as_str()).collect();
+    let edits = unsent.iter().filter(|label| !label.starts_with("Render "));
+    assert_eq!(edits.count(), 1, "{unsent:?}");
+    assert_eq!(rig.sharing().unsent, unsent.len(), "{unsent:?}");
+}
+
+/// A render that is ready during a flush is for the next one. That comes after a pause, so the
+/// clock has to go on here.
+fn until_all_is_sent(player: &mut Player, partner: &mut Rig) {
+    let both = [&mut player.rig, partner];
+    crate::support::until(both, "both have all", |[rig, partner]| {
+        rig.sharing().unsent == 0 && rig.editor().document() == partner.editor().document()
+    });
+}
+
+/// The built-in instrument makes no background edits for plug-in settings or renders.
+fn share_with_synth() -> (Player, Rc<TestServer>, Rig) {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let track = player.rig.project().tracks_in_order()[0].id;
+    let slot = player.rig.project().instrument(track).unwrap().id;
+    player.rig.edit(|e| e.remove_slot(slot)).unwrap();
+    player
+        .rig
+        .insert_instrument(track, crate::Instrument::Synth)
+        .unwrap();
+    let (server, partner) = share(&mut player);
+    (player, server, partner)
+}
+
 #[test]
 fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     let mut player = Player::new(What::Notes, How::Straight);
@@ -1280,6 +1530,55 @@ fn the_others_get_an_edit_from_a_slow_disk_after_two_seconds() {
     player.rig.tick();
     player.answer(true);
     assert_eq!(player.disk.asked(), 2);
+}
+
+#[test]
+fn a_disk_that_keeps_refusing_shared_edits_is_reported_once() {
+    let (mut player, _server, _partner) = share_with_synth();
+    edit(&mut player, 9);
+    player.answer(false);
+    assert!(told(&player.rig).is_empty());
+
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    assert!(player.rig.save().is_err());
+    player.rig.core.editor.folder_mut().unwrap().mend_log();
+
+    for (bar, pause) in [(10, 11), (11, 21)] {
+        edit(&mut player, bar);
+        player.rig.advance(Duration::from_secs(pause));
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+    }
+}
+
+#[test]
+fn shared_edits_can_warn_again_after_the_disk_has_recovered() {
+    for saves in [true, false] {
+        let (mut player, _server, _partner) = share_with_synth();
+        edit(&mut player, 9);
+        player.answer(false);
+        player.rig.advance(Duration::from_secs(11));
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+
+        if saves {
+            player.rig.save().unwrap();
+        } else {
+            player.rig.advance(Duration::from_secs(21));
+            player.answer(true);
+        }
+        player.rig.advance(Duration::from_millis(300));
+        player.rig.tick();
+        assert!(!player.rig.recording.copies.is_flushing());
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+
+        edit(&mut player, 10);
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED]);
+        player.rig.advance(Duration::from_secs(11));
+        player.answer(false);
+        assert_eq!(told(&player.rig), [EDITS_REFUSED, EDITS_REFUSED]);
+    }
 }
 
 /// While its log is damaged, the server says no to everybody. When its owner has put it back,
@@ -1322,7 +1621,7 @@ fn an_edit_that_waits_for_the_disk_outlasts_a_server_that_says_no() {
             Disk::SaysYesAfterwards => {}
         }
         player.rig.tick();
-        assert_eq!(player.rig.sharing().unsent, 1, "{disk:?}");
+        one_edit_is_unsent(&player.rig);
 
         server.meanwhile(|project| fs::write(project.join("changes"), whole).unwrap());
         for rig in [&mut player.rig, &mut partner] {
@@ -1338,9 +1637,7 @@ fn an_edit_that_waits_for_the_disk_outlasts_a_server_that_says_no() {
             player.answer(true);
         }
         send_to(&mut player, &mut partner, &song);
-        player.until("the server has it", |s| s.sharing().unsent == 0);
-        let [here, there] = [&player.rig, &partner].map(|rig| rig.editor().document());
-        assert_eq!(here, there, "{disk:?}");
+        until_all_is_sent(&mut player, &mut partner);
     }
 }
 
@@ -1392,6 +1689,58 @@ fn a_refusal_from_before_command_s_is_no_reason_to_wait() {
     let song = edit(&mut player, 10);
     player.rig.advance(Duration::from_millis(300));
     // No time passes, so nothing goes out without its word.
+    send_to(&mut player, &mut partner, &song);
+}
+
+#[test]
+fn command_s_releases_edits_while_an_older_flush_is_pending() {
+    for confirms in [false, true] {
+        let (mut player, _server, mut partner) = share_with_synth();
+        let first = edit(&mut player, 9);
+        player.answer(false);
+        player.rig.advance(Duration::from_secs(11));
+        let song = edit(&mut player, 10);
+        let disk = player.disk.0.clone();
+        player.until("the disk is asked", |_| disk.waits_for_an_answer());
+        send_to(&mut player, &mut partner, &first);
+        assert!(player.rig.recording.held_back(&player.rig.core).is_some());
+
+        player.rig.save().unwrap();
+        send_to(&mut player, &mut partner, &song);
+        assert!(disk.waits_for_an_answer());
+
+        player.answer(confirms);
+        player.rig.advance(Duration::from_millis(300));
+        player.rig.tick();
+        assert!(!player.rig.recording.copies.is_flushing());
+        assert!(told(&player.rig).is_empty());
+
+        let song = edit(&mut player, 11);
+        player.answer(true);
+        send_to(&mut player, &mut partner, &song);
+    }
+}
+
+#[test]
+fn command_s_leaves_a_take_waiting_for_its_own_flush() {
+    let (mut player, _server, mut partner) = share_with_synth();
+    let before = player.before.clone();
+    player.rig.record().unwrap();
+    player.perform(2);
+    player.stop();
+    let song = music(player.rig.project());
+    let disk = player.disk.0.clone();
+    player.until("the disk is asked", |_| disk.waits_for_an_answer());
+
+    player.rig.save().unwrap();
+    player.rig.tick();
+    assert!(player.rig.recording.held_back(&player.rig.core).is_some());
+    assert_eq!(copies(&player.rig).len(), 1);
+    stays(&mut player, &mut partner, &before);
+    player.answer(true);
+    player.rig.advance(Duration::from_millis(300));
+    player.rig.tick();
+    assert!(!player.rig.recording.copies.is_flushing());
     send_to(&mut player, &mut partner, &song);
 }
 
@@ -1496,6 +1845,100 @@ fn a_flush_does_not_confirm_what_a_full_disk_has_refused() {
     send_to(&mut player, &mut carla, &song);
 }
 
+#[test]
+fn crossed_edits_go_out_when_the_disk_has_room_again() {
+    for is_flushing in [false, true] {
+        let (mut player, _server, mut carla) = share_with_synth();
+        cross(&mut player, &mut carla);
+        let before = music(carla.project());
+        if is_flushing {
+            edit(&mut player, 9);
+            // Start the earlier flush without ticking and settling the crossing yet.
+            let session = &mut *player.rig;
+            session.recording.look_at_copies(&mut session.core, true);
+            assert!(session.recording.copies.is_flushing());
+        }
+        player.rig.core.editor.folder_mut().unwrap().break_log();
+        player.rig.tick();
+        assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+        let song = music(player.rig.project());
+        assert_ne!(song, before);
+
+        player.rig.core.editor.folder_mut().unwrap().mend_log();
+        let elapsed = if is_flushing { 39 } else { 11 };
+        player.rig.advance(Duration::from_secs(elapsed));
+        if is_flushing {
+            player.rig.tick();
+            assert!(!player.rig.editor().is_written());
+        }
+        player.disk.let_go();
+        send_to(&mut player, &mut carla, &song);
+        assert!(player.rig.editor().is_written());
+        assert!(is_settled(&carla));
+        assert!(
+            told(&player.rig)
+                .iter()
+                .any(|it| it.contains("Moss will try again."))
+        );
+    }
+}
+
+#[test]
+fn a_full_log_is_retried_after_ten_then_twenty_then_forty_seconds() {
+    let pauses = [10, 20, 40, 40];
+    for last in 0..pauses.len() {
+        let (mut player, _server, mut carla) = share_with_synth();
+        cross(&mut player, &mut carla);
+        player.rig.core.editor.folder_mut().unwrap().break_log();
+        player.rig.tick();
+        assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+        player.disk.let_go();
+
+        for (nth, pause) in pauses[..=last].iter().copied().enumerate() {
+            player.rig.advance(Duration::from_secs(pause - 1));
+            player.rig.core.editor.folder_mut().unwrap().mend_log();
+            player.rig.tick();
+            assert!(
+                !player.rig.editor().is_written(),
+                "before retry {}",
+                nth + 1
+            );
+            if nth < last {
+                player.rig.core.editor.folder_mut().unwrap().break_log();
+            }
+            player.rig.advance(Duration::from_secs(1));
+            player.rig.tick();
+            assert_eq!(
+                player.rig.editor().is_written(),
+                nth == last,
+                "retry {}",
+                nth + 1
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_idle_retry_leaves_crossed_edits_waiting_if_the_log_was_replaced() {
+    let (mut player, _server, mut carla) = share_with_synth();
+    cross(&mut player, &mut carla);
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    player.rig.tick();
+    assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+
+    player.rig.core.editor.folder_mut().unwrap().mend_log();
+    let log = player.rig.song().join("changes.log");
+    let replacement = player.rig.folder().join("replacement.log");
+    fs::copy(&log, &replacement).unwrap();
+    fs::rename(replacement, log).unwrap();
+    player.disk.let_go();
+    player.rig.advance(Duration::from_secs(11));
+    player.rig.tick();
+    assert!(!player.rig.editor().is_written());
+    assert!(told(&player.rig).iter().any(|it| it.contains(LOST)));
+}
+
 /// There is room again, and Save As is the first to write what Moss has settled.
 #[test]
 fn save_as_asks_the_disk_for_what_a_full_one_has_refused() {
@@ -1517,6 +1960,57 @@ fn save_as_asks_the_disk_for_what_a_full_one_has_refused() {
     wait_for_message([&mut carla], "she has it", |[carla]| {
         music(carla.project()) == song
     });
+}
+
+#[test]
+fn save_as_keeps_what_the_original_disk_refuses_in_the_copy() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    cross(&mut player, &mut carla);
+    let before = music(carla.project());
+    let ben = player.rig.editor().me();
+    let log = player.rig.song().join("changes.log");
+    let original = fs::read(&log).unwrap();
+    let copy = player.rig.folder().join("Copy.moss");
+    player.rig.core.editor.folder_mut().unwrap().break_log();
+    player.rig.tick();
+    assert!(is_settled(&player.rig) && !player.rig.editor().is_written());
+    let refused: Vec<_> = player
+        .rig
+        .editor()
+        .outgoing()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    assert!(!refused.is_empty());
+    let settled = music(player.rig.project());
+    assert_ne!(settled, before);
+    player.disk.let_go();
+    player.rig.save_as_confirmed(&copy, true).unwrap();
+
+    let saved = ProjectFolder::glance(&copy).unwrap();
+    assert!(!saved.is_damaged);
+    assert_eq!(music(&saved.project), settled);
+    assert_eq!(fs::read(log).unwrap(), original);
+
+    wait_for_message([&mut carla], "Ben has left the original", |[carla]| {
+        carla
+            .people()
+            .iter()
+            .any(|person| person.id == ben && !person.is_online)
+    });
+    // The server can announce that Ben left before Carla has read all his edits.
+    carla.edit(|e| e.rename_project("Carla's Song")).unwrap();
+    wait_for_message([&mut carla], "the rename has come back", |[carla]| {
+        carla.editor().unsent().next().is_none()
+    });
+    let leaked = carla
+        .editor()
+        .history()
+        .into_iter()
+        .find(|entry| refused.contains(&entry.id));
+    assert_eq!(leaked, None, "Carla got a change the original disk refused");
+    assert_eq!(music(carla.project()), before);
 }
 
 /// Both join regions in “Slow”, one of them in both joins, and go back to Main. The server has
@@ -1598,7 +2092,7 @@ fn what_is_settled_in_a_closed_alternative_waits_for_the_disk() {
     let song = music(carla.project());
     stays(&mut player, &mut carla, &song);
     assert!(!is_settled_in(&carla.song(), slow));
-    assert_eq!(player.rig.sharing().unsent, 1);
+    one_edit_is_unsent(&player.rig);
     assert!(confirmed(&player.rig) < length);
     player.answer(true);
     let both = [&mut player.rig, &mut carla];
@@ -1672,15 +2166,12 @@ fn closing_says_all_that_a_full_disk_has_refused() {
 fn an_edit_that_waits_for_the_disk_is_not_sent() {
     let mut player = Player::new(What::Notes, How::Straight);
     let (_server, mut partner) = share(&mut player);
-    player.rig.tick();
-    // Moss can have written something by itself, such as the settings of a plug-in at rest.
-    let by_itself = player.rig.sharing().unsent;
     let song = edit(&mut player, 9);
     player.rig.tick();
-    assert!(player.rig.sharing().unsent > by_itself);
+    one_edit_is_unsent(&player.rig);
     player.disk.let_go();
     send_to(&mut player, &mut partner, &song);
-    player.until("the server has it", |s| s.sharing().unsent == 0);
+    until_all_is_sent(&mut player, &mut partner);
 }
 
 /// Everybody counts the beats with the tempo of the song. If the room had the new one before
@@ -1690,12 +2181,7 @@ fn an_edit_that_waits_for_the_disk_is_not_sent() {
 fn a_new_tempo_waits_for_the_disk_without_a_jump() {
     let mut player = Player::new(What::Notes, How::Straight);
     let (_server, mut carla) = share(&mut player);
-    player.rig.follow(true);
-    carla.follow(true);
-    let both = [&mut player.rig, &mut carla];
-    crate::support::until(both, "both are there", |rigs| {
-        rigs.iter().all(|rig| rig.follow_state().is_following)
-    });
+    follow_each_other(&mut player.rig, &mut carla);
     player.rig.play_from(0);
     let both = [&mut player.rig, &mut carla];
     crate::support::until(both, "both play", |rigs| {
@@ -1721,29 +2207,333 @@ fn a_new_tempo_waits_for_the_disk_without_a_jump() {
 }
 
 fn follow_each_other(ben: &mut Rig, carla: &mut Rig) {
+    // If a tick takes long, the clock of the server waits as the sound cards do.
+    crate::support::GOES_ON.set(moss_sharing::test_relay::pass);
     ben.follow(true);
     carla.follow(true);
-    crate::support::until([ben, carla], "both are there", |rigs| {
-        rigs.iter().all(|rig| rig.follow_state().is_following)
+    wait_for_message([ben, carla], "both know who is in the room", |rigs| {
+        rigs.iter().all(|rig| {
+            rig.follow_state().is_following
+                && rig
+                    .people()
+                    .iter()
+                    .any(|it| !it.is_me && it.is_online && it.is_following)
+        })
     });
 }
 
-/// From here on, nobody goes back, and `leader` keeps the lead.
-fn go_on_together(ben: &mut Rig, carla: &mut Rig, bpm: Bpm, leader: PersonId, case: &str) {
-    let mut last = [ben.playhead(), carla.playhead()];
+#[test]
+fn a_listener_knows_when_a_full_disk_holds_back_the_tempo() {
+    const WAITING: &str = "Play Together is waiting to share the tempo change. Check that the \
+         disk is connected and has free space.";
+
+    for tempo_was_saved in [false, true] {
+        let (mut player, _server, mut carla) = share_with_synth();
+        follow_each_other(&mut player.rig, &mut carla);
+        for rig in [&mut player.rig, &mut carla] {
+            wait_for_message([rig], "the clock has answered", |_| {
+                moss_sharing::test_relay::clock_error().is_some()
+            });
+        }
+        let old = carla.project().bpm();
+        let bpm = Bpm::new(200.).unwrap();
+        if tempo_was_saved {
+            // The tempo is written, but the failed settlement holds back the whole queue.
+            cross(&mut player, &mut carla);
+            player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
+        }
+        let ben = &mut player.rig;
+        ben.core.editor.folder_mut().unwrap().break_log();
+        if !tempo_was_saved {
+            assert!(matches!(
+                ben.edit(|e| e.set_bpm(bpm)),
+                Err(EditError::Disk(_))
+            ));
+        }
+        ben.tick();
+        assert_eq!(ben.project().bpm(), if tempo_was_saved { bpm } else { old });
+        assert_eq!(ben.editor().is_written(), !tempo_was_saved);
+
+        let disk_notices = |rig: &Rig| {
+            rig.notices()
+                .iter()
+                .filter(|it| it.as_str() == WAITING)
+                .count()
+        };
+        let leader = carla.editor().me();
+        let mut clock = moss_sharing::test_relay::Clock::start();
+        for attempt in 1..=if tempo_was_saved { 2 } else { 1 } {
+            let stopped_at = ben.playhead();
+            carla.play_from(0);
+            wait_for_message([&mut carla], "Carla has the Play command", |[carla]| {
+                carla.transport().playing && carla.follow_state().leader == Some(leader)
+            });
+            // Ben first hears Play after its start time, even on a busy machine.
+            clock.advance(Duration::from_secs(3));
+            wait_for_message(
+                [&mut *ben, &mut carla],
+                "both have heard Play",
+                |[ben, carla]| ben.transport().playing && carla.playhead() > BEAT as f64,
+            );
+            assert_eq!(carla.project().bpm(), old);
+            if tempo_was_saved {
+                assert_eq!(ben.playhead(), stopped_at);
+                assert_eq!(disk_notices(ben), attempt);
+                if attempt == 1 {
+                    carla.stop();
+                    wait_for_message([&mut *ben, &mut carla], "both have heard Stop", |rigs| {
+                        rigs.iter().all(|rig| !rig.transport().playing)
+                    });
+                }
+            } else {
+                assert!(ben.playhead() > BEAT as f64);
+                assert_eq!(disk_notices(ben), 0);
+            }
+        }
+        if tempo_was_saved {
+            let stopped_at = ben.playhead();
+            ben.core.editor.folder_mut().unwrap().mend_log();
+            player.disk.let_go();
+            ben.advance(Duration::from_secs(11));
+            let mut last = Instant::now();
+            crate::support::until(
+                [&mut *ben, &mut carla],
+                "both play at the new tempo",
+                |[ben, carla]| {
+                    let now = Instant::now();
+                    clock.advance(now - last);
+                    last = now;
+                    carla.project().bpm() == bpm && ben.playhead() != stopped_at
+                },
+            );
+        }
+    }
+}
+
+fn play_with_edits_still_waiting(ben: &mut Rig, carla: &mut Rig, waiting: &[ChangeId]) {
+    let leader = ben.editor().me();
+    ben.play_from(0);
+    assert!(ben.sharing.has_asked_to_play());
+    wait_for_message([ben, carla], "Ben plays", |[ben, _]| {
+        let outgoing = ben.editor().outgoing();
+        assert!(
+            waiting
+                .iter()
+                .all(|id| outgoing.iter().any(|it| it.id == *id))
+        );
+        ben.transport().playing && ben.follow_state().leader == Some(leader)
+    });
+}
+
+#[test]
+fn a_new_signature_and_play_together_wait_for_the_disk() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    follow_each_other(&mut player.rig, &mut carla);
+    let song = edit(&mut player, 9);
+    let waiting = player.rig.editor().outgoing().last().unwrap().id;
+    let before = carla.project().bars().signature_at(0);
+    let signature = TimeSignature::new(3, 4);
+    player.rig.edit(|e| e.set_signature(0, signature)).unwrap();
+    let meter = player.rig.editor().outgoing().last().unwrap().id;
+    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting, meter]);
+    assert_eq!(carla.project().bars().signature_at(0), before);
+    player.disk.let_go();
+    player.rig.advance(Duration::from_secs(1));
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Carla has both edits",
+        |[_, carla]| {
+            music(carla.project()) == song && carla.project().bars().signature_at(0) == signature
+        },
+    );
+}
+
+#[test]
+fn a_new_tempo_and_play_wait_for_the_disk_when_the_others_are_alone() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    follow_each_other(&mut player.rig, &mut carla);
+    carla.follow(false);
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Ben knows Carla is Alone",
+        |[ben, carla]| {
+            ben.people()
+                .iter()
+                .any(|it| it.id == carla.editor().me() && it.is_online && !it.is_following)
+        },
+    );
+    let song = edit(&mut player, 9);
+    let waiting = player.rig.editor().outgoing().last().unwrap().id;
+    let before = carla.project().bpm();
+    let bpm = Bpm::new(200.).unwrap();
+    player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
+    let tempo = player.rig.editor().outgoing().last().unwrap().id;
+    player.rig.tick();
+    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting, tempo]);
+    assert_eq!(carla.project().bpm(), before);
+    assert!(!carla.transport().playing);
+    player.disk.let_go();
+    player.rig.advance(Duration::from_secs(1));
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Carla has both edits",
+        |[_, carla]| music(carla.project()) == song && carla.project().bpm() == bpm,
+    );
+}
+
+#[test]
+fn a_tempo_that_came_from_somebody_else_leaves_our_edits_waiting() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    follow_each_other(&mut player.rig, &mut carla);
+    let song = edit(&mut player, 9);
+    let waiting = player.rig.editor().outgoing().last().unwrap().id;
+    let bpm = Bpm::new(200.).unwrap();
+    carla.edit(|e| e.set_bpm(bpm)).unwrap();
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Ben has Carla's tempo",
+        |[ben, _]| ben.project().bpm() == bpm,
+    );
+    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting]);
+    player.disk.let_go();
+    player.rig.advance(Duration::from_secs(1));
+    send_to(&mut player, &mut carla, &song);
+}
+
+#[test]
+fn play_sends_the_held_tempo_and_leaves_a_later_edit_in_the_same_batch_waiting() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    follow_each_other(&mut player.rig, &mut carla);
+    let bpm = Bpm::new(200.).unwrap();
+    player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
+    let song = edit(&mut player, 9);
+    let waiting = player.rig.editor().outgoing().last().unwrap().id;
+    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting]);
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Carla has the tempo while the later edit waits",
+        |[ben, carla]| {
+            assert!(ben.editor().outgoing().iter().any(|it| it.id == waiting));
+            carla.project().bpm() == bpm
+        },
+    );
+    assert_eq!(music(carla.project()), player.before);
+    player.disk.let_go();
+    send_to(&mut player, &mut carla, &song);
+}
+
+#[test]
+fn a_late_play_still_sends_a_held_tempo_point() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    follow_each_other(&mut player.rig, &mut carla);
+    wait_for_message([&mut player.rig], "Ben knows the clock", |_| {
+        moss_sharing::test_relay::clock_error().is_some()
+    });
+    let bpm = Bpm::new(200.).unwrap();
+    player
+        .rig
+        .edit(|e| e.add_tempo_point(BAR, Some(bpm)))
+        .unwrap();
+    let disk = player.disk.0.clone();
+    player.until("the disk still waits to answer", |_| {
+        disk.waits_for_an_answer()
+    });
+    assert_ne!(player.rig.project().tempo(), carla.project().tempo());
+
+    let mut clock = moss_sharing::test_relay::Clock::start();
+    let leader = carla.editor().me();
+    carla.play_from(0);
+    wait_for_message([&mut carla], "Carla has the Play command", |[carla]| {
+        carla.transport().playing && carla.follow_state().leader == Some(leader)
+    });
+    clock.advance(Duration::from_secs(3));
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Carla has the tempo point before the disk answers",
+        |[ben, carla]| carla.project().tempo() == ben.project().tempo(),
+    );
+    assert!(player.disk.waits_for_an_answer());
+}
+
+#[test]
+fn play_leaves_later_edits_waiting_if_the_tempo_can_already_go_out() {
+    let mut player = Player::new(What::Notes, How::Straight);
+    let (_server, mut carla) = share(&mut player);
+    follow_each_other(&mut player.rig, &mut carla);
+    let bpm = Bpm::new(200.).unwrap();
+    player.rig.edit(|e| e.set_bpm(bpm)).unwrap();
+    player.rig.tick();
+    player.rig.advance(Duration::from_secs(1));
+    let song = edit(&mut player, 9);
+    let waiting = player.rig.editor().outgoing().last().unwrap().id;
+    player.rig.tick();
+    player.rig.advance(Duration::from_millis(1100));
+    play_with_edits_still_waiting(&mut player.rig, &mut carla, &[waiting]);
+    wait_for_message(
+        [&mut player.rig, &mut carla],
+        "Carla gets the tempo after its two seconds",
+        |[_, carla]| carla.project().bpm() == bpm,
+    );
+    assert_eq!(music(carla.project()), player.before);
+    player.disk.let_go();
+    send_to(&mut player, &mut carla, &song);
+}
+
+/// Nobody goes back. With `carla_before_rejoining` she plays on without a jump, and only Ben may
+/// go back to her.
+fn go_on_together(
+    ben: &mut Rig,
+    carla: &mut Rig,
+    bpm: Bpm,
+    (mut current, leader): (PersonId, PersonId),
+    carla_before_rejoining: Option<f64>,
+    case: &str,
+) {
+    let mut last = [
+        ben.playhead(),
+        carla_before_rejoining.unwrap_or_else(|| carla.playhead()),
+    ];
+    let mut last_together = last;
     let mut steps_together = 0;
+    // The sound of a busy computer can be some milliseconds beside the room. At the next bar line
+    // it gets back into step, whatever the others do.
+    let in_step = BEAT as f64 / 8.;
+    let mut looked = Instant::now();
     crate::support::until([ben, carla], case, |rigs| {
         let now = [rigs[0].playhead(), rigs[1].playhead()];
-        // Where the clock hands over, a place can be rounded in another way.
-        let goes_on = |nth: usize| now[nth] >= last[nth] - 1.;
-        assert!(goes_on(0) && goes_on(1), "{case}: {last:?}, {now:?}");
+        // In the faster tempo.
+        let passed = looked.elapsed().as_secs_f64() * bpm.get() / 60. * BEAT as f64;
+        looked = Instant::now();
+        assert!(now[1] >= last[1] - in_step, "{case}: {last:?}, {now:?}");
+        if carla_before_rejoining.is_some() {
+            let most = last[1] + passed + in_step;
+            assert!(now[1] <= most, "Carla jumped in {case}: {last:?}, {now:?}");
+        } else {
+            assert!(now[0] >= last[0] - in_step, "{case}: {last:?}, {now:?}");
+        }
         last = now;
-        assert_eq!(rigs[1].follow_state().leader, Some(leader), "{case}");
+        let heard = rigs[1].follow_state().leader;
+        if heard == Some(leader) {
+            current = leader;
+        }
+        assert_eq!(heard, Some(current), "{case}");
         let is_near = now[0] > 0. && (now[0] - now[1]).abs() < BEAT as f64 / 4.0;
-        steps_together = match is_near && rigs.iter().all(|rig| rig.project().bpm() == bpm) {
-            true => steps_together + 1,
-            false => 0,
-        };
+        let agrees = current == leader
+            && rigs
+                .iter()
+                .all(|rig| rig.transport().playing && rig.project().bpm() == bpm);
+        if !is_near || !agrees {
+            steps_together = 0;
+            last_together = now;
+        } else if now[0] > last_together[0] && now[1] > last_together[1] {
+            steps_together += 1;
+            last_together = now;
+        }
         steps_together > 100
     });
 }
@@ -1792,16 +2582,25 @@ fn everybody_gets_a_new_tempo_as_soon_as_somebody_begins_to_play() {
                 Then::Jumps => ben.seek(20 * BAR),
                 Then::CarlaPlays => carla.play_from(0),
             }
-            crate::support::until([&mut *ben, &mut carla], "she has heard of it", |rigs| {
-                rigs[1].follow_state().leader == Some(leader)
-            });
+            wait_for_message(
+                [&mut *ben, &mut carla],
+                "Carla has the command and the tempo while the disk waits",
+                |[_, carla]| {
+                    carla.follow_state().leader == Some(leader) && carla.project().bpm() == bpm
+                },
+            );
             go_on_together(
                 ben,
                 &mut carla,
                 bpm,
-                leader,
+                (leader, leader),
+                None,
                 &format!("{then:?}, {at_once}"),
             );
+            let disk = player.disk.0.clone();
+            player.until("the disk still waits to answer", |_| {
+                disk.waits_for_an_answer()
+            });
             assert_eq!(player.disk.asked(), 1, "the disk has not answered");
         }
     }
@@ -1811,25 +2610,39 @@ fn everybody_gets_a_new_tempo_as_soon_as_somebody_begins_to_play() {
 #[test]
 fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
     for is_slow in [false, true] {
-        for (stands, changes_mind) in [(false, false), (false, true), (true, false)] {
+        for (stands, seeks, changes_mind) in [
+            (false, false, false),
+            (false, true, false),
+            (false, true, true),
+            (true, false, false),
+        ] {
             let mut player = Player::new(What::Notes, How::Straight);
             let (_server, mut carla) = share(&mut player);
             if !is_slow {
                 player.disk.let_go();
             }
             let ben = &mut player.rig;
+            let (ben_id, carla_id) = (ben.editor().me(), carla.editor().me());
             follow_each_other(ben, &mut carla);
-            ben.play_from(0);
+            let start = if seeks { 8 * BAR } else { 0 };
+            ben.play_from(start);
             crate::support::until([&mut *ben, &mut carla], "both play", |rigs| {
-                rigs.iter().all(|rig| rig.playhead() > 2. * BEAT as f64)
+                rigs.iter()
+                    .all(|rig| rig.playhead() > (start + 2 * BEAT) as f64)
+                    && rigs[0].people().iter().any(|person| {
+                        person.id == carla_id && person.is_playing && person.is_following
+                    })
             });
             let bpm = Bpm::new(200.).unwrap();
             ben.follow(false);
             if stands {
                 ben.stop();
+            } else if seeks {
+                ben.seek(0);
             }
             ben.edit(|e| e.set_bpm(bpm)).unwrap();
             ben.tick();
+            let carla_before_rejoining = Some(carla.playhead());
             ben.follow(true);
             ben.tick();
             if changes_mind {
@@ -1838,9 +2651,16 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
                 assert!(ben.playhead() >= here, "{here}, {}", ben.playhead());
                 ben.follow(true);
             }
-            let case = format!("slow {is_slow}, stands {stands}, changes {changes_mind}");
-            let leader = ben.editor().me();
-            go_on_together(ben, &mut carla, bpm, leader, &case);
+            let case =
+                format!("slow {is_slow}, stands {stands}, seeks {seeks}, changes {changes_mind}");
+            go_on_together(
+                ben,
+                &mut carla,
+                bpm,
+                (ben_id, carla_id),
+                carla_before_rejoining,
+                &case,
+            );
         }
     }
 }
@@ -1848,16 +2668,23 @@ fn who_comes_back_with_a_new_tempo_takes_nobody_back() {
 /// A message about an edit must not hide the one about a take.
 #[test]
 fn a_disk_that_has_refused_an_edit_still_says_so_of_a_take() {
-    let mut player = Player::new(What::Notes, How::Straight);
-    let (_server, _partner) = share(&mut player);
-    edit(&mut player, 9);
-    player.rig.tick();
-    player.answer(false);
-    assert_eq!(told(&player.rig), Vec::<String>::new());
-    player.record();
-    player.stop();
-    player.answer(false);
-    assert_eq!(told(&player.rig), [REFUSED]);
+    for refusals in [1, 2] {
+        let (mut player, _server, _partner) = share_with_synth();
+        edit(&mut player, 9);
+        player.answer(false);
+        let mut notices = Vec::new();
+        if refusals == 2 {
+            player.rig.advance(Duration::from_secs(11));
+            player.answer(false);
+            notices.push(EDITS_REFUSED);
+        }
+        assert_eq!(told(&player.rig), notices);
+        player.record();
+        player.stop();
+        player.answer(false);
+        notices.push(REFUSED);
+        assert_eq!(told(&player.rig), notices);
+    }
 }
 
 /// A knob or an agent makes many edits, and while the disk is asked, the next one waits.
@@ -2040,7 +2867,7 @@ fn a_new_song_keeps_its_temporary_files_until_the_disk_has_it() {
         let mut rig = Rig::untitled("Anna");
         rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
             .unwrap();
-        let temporary = rig.core.temporary.clone().unwrap();
+        let temporary = rig.core.temporary.as_ref().unwrap().path.clone();
         let disk = Held::by(&mut rig);
         disk.answer(is_done);
         let song = rig.song();
@@ -2076,7 +2903,7 @@ fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
     }
     for next in [Next::Save, Next::SaveAs, Next::Close] {
         let mut rig = Rig::untitled("Anna");
-        let temporary = rig.core.temporary.clone().unwrap();
+        let temporary = rig.core.temporary.as_ref().unwrap().path.clone();
         let files = [&b"a voice"[..], b"a guitar", b"a drum"];
         let files = files.map(|file| rig.core.store.put_bytes(file, "caf").unwrap());
         let refused = rig.core.store.path(&files[1]).unwrap();
@@ -2114,6 +2941,22 @@ fn a_file_that_the_first_save_has_missed_comes_with_the_next_one() {
 fn refuse(player: &mut Player) {
     player.answer(false);
     player.rig.editor().folder().unwrap().doubt_the_disk();
+}
+
+#[test]
+fn a_shared_edit_that_the_disk_has_lost_calls_for_save_as() {
+    let (mut player, _server, _partner) = share_with_synth();
+    edit(&mut player, 9);
+    refuse(&mut player);
+    let log = player.rig.song().join("changes.log");
+    let file = File::options().write(true).open(&log).unwrap();
+    file.set_len(player.on_disk).unwrap();
+
+    player.rig.advance(Duration::from_secs(11));
+    player.answer(true);
+    let notices = told(&player.rig);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(LOST), "{notices:?}");
 }
 
 /// The system can throw away what the disk has refused. Then nothing can write the end of the
@@ -2159,6 +3002,27 @@ fn a_song_that_the_disk_has_damaged_can_be_kept_with_save_as() {
     assert!(repaired.is_some());
     assert_eq!(music(old.project()), player.before);
     assert_eq!(old.interrupted_recordings().len(), 3);
+}
+
+/// As a cloud drive or a backup does it. Whoever only closes the song would lose all since then.
+#[cfg(unix)]
+#[test]
+fn a_song_whose_log_was_replaced_says_so_with_the_next_edit() {
+    let mut rig = Rig::new("Ben");
+    let (track, _) = rig.add_instrument("Keys");
+    wait_for_first_settings(&mut rig);
+    let log = rig.song().join("changes.log");
+    let older = rig.folder().join("older.log");
+    fs::copy(&log, &older).unwrap();
+    fs::rename(older, log).unwrap();
+    rig.tick();
+    assert!(told(&rig).is_empty());
+    for name in ["Lead", "Pad"] {
+        rig.edit(|e| e.rename_track(track, name)).unwrap();
+        rig.tick();
+        let told = told(&rig);
+        assert!(told.len() == 1 && told[0].contains(LOST), "{told:?}");
+    }
 }
 
 /// It asks the disk once more, and then the window can go.

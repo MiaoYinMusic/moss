@@ -1005,6 +1005,23 @@ fn the_key_for_closing_a_window_closes_the_notes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn only_a_new_press_answers_or_closes_the_notes(cx: &mut TestAppContext) {
+    for key in ["enter", "escape"] {
+        cx.update(whats_new);
+        cx.run_until_parked();
+        let mut visual = gpui::VisualTestContext::from_window(*notes_window(cx).unwrap(), cx);
+        for is_held in [true, false] {
+            visual.simulate_event(gpui::KeyDownEvent {
+                keystroke: crate::commands::pressed_keystroke(key),
+                is_held,
+                prefer_character_input: false,
+            });
+            assert_eq!(notes_window(cx).is_some(), is_held, "{key}");
+        }
+    }
+}
+
+#[gpui::test]
 fn the_first_start_shows_the_installed_notes_once_and_the_menu_reopens_them(
     cx: &mut TestAppContext,
 ) {

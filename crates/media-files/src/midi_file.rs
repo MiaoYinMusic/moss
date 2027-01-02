@@ -9,7 +9,7 @@ use std::path::Path;
 #[cfg(target_os = "macos")]
 use objc2_core_foundation::{CFString, CFStringEncodings};
 
-use crate::{MediaError, Pending};
+use crate::{MediaError, Pending, file_sync};
 
 type Result<T> = std::result::Result<T, MediaError>;
 const DAMAGED: MediaError = MediaError::Invalid(
@@ -385,13 +385,24 @@ fn parse_track(
 }
 
 /// Format 1, with a conductor track and one MIDI channel per musical track
-/// (reused after fifteen). Publish only once the entire file is on disk.
+/// (reused after fifteen). Sync the entire file before publishing it.
 pub fn write(path: &Path, song: &Song) -> Result<()> {
+    prepare_write(path, song)?.publish(path)?;
+    Ok(())
+}
+
+/// Write to a new name. A file already there must be chosen explicitly to replace it.
+pub fn write_new(path: &Path, song: &Song) -> Result<()> {
+    Pending::check_absent(path)?;
+    prepare_write(path, song)?.publish_new(path)?;
+    Ok(())
+}
+
+fn prepare_write(path: &Path, song: &Song) -> Result<Pending> {
     let mut pending = Pending::new(path.parent().unwrap_or(Path::new(".")))?;
     encode(&mut pending.file, song)?;
-    pending.file.sync_all()?;
-    pending.publish(path)?;
-    Ok(())
+    file_sync::sync(&pending.file)?;
+    Ok(pending)
 }
 
 fn encode(mut out: impl Write, song: &Song) -> Result<()> {

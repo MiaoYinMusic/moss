@@ -128,6 +128,15 @@ impl Snapshot {
         &self.files
     }
 
+    /// Checks the files that would be copied. A missing file is left out, as in `write`.
+    pub fn check_files(&self, files: &Path) -> Result<(), FolderError> {
+        let error = |error| FolderError::Io(files.to_owned(), error);
+        for name in project_file::named_files(files, &self.files).map_err(error)? {
+            project_file::open(&files.join(name)).map_err(error)?;
+        }
+        Ok(())
+    }
+
     /// Writes a new project. Nothing is at `path` before all of it is there. `files` is the
     /// folder that has its files, and `label` what the history says about it. If `replace` is
     /// set, what is there already goes away, unless somebody has it open. What comes there
@@ -135,12 +144,26 @@ impl Snapshot {
     ///
     /// It leaves out files that are missing.
     pub fn write(
+        self,
+        path: &Path,
+        name: &str,
+        label: &str,
+        files: &Path,
+        replace: bool,
+    ) -> Result<(), FolderError> {
+        self.write_if(path, name, label, files, replace, || true)
+    }
+
+    /// Like [`Self::write`], but asks `publish` before moving a staged folder into place.
+    /// If it refuses, the staged folder is discarded.
+    pub fn write_if(
         mut self,
         path: &Path,
         name: &str,
         label: &str,
         files: &Path,
         replace: bool,
+        publish: impl FnOnce() -> bool,
     ) -> Result<(), FolderError> {
         let folder = path.parent().unwrap_or(Path::new(""));
         bring_back(folder);
@@ -176,12 +199,17 @@ impl Snapshot {
             // somebody opens now, too.
             #[cfg(windows)]
             drop((_new, _closed));
-            match id() {
+            let now = id();
+            if now.is_some() && now != old {
+                return Err(taken());
+            }
+            if !publish() {
+                return Err(FolderError::Cancelled);
+            }
+            match now {
                 // Never onto a folder with something in it.
                 None => project_file::rename_folder(&unfinished, path).map_err(error),
-                // The old one is gone with the next line.
-                now if now == old => project_file::exchange(&unfinished, path).map_err(error),
-                Some(_) => Err(taken()),
+                Some(_) => project_file::exchange(&unfinished, path).map_err(error),
             }
         });
         remove_folder(&unfinished);
@@ -277,8 +305,8 @@ fn changes(writes: Vec<Write>, person: PersonId, label: &str) -> Vec<Change> {
     let mut clock = Clock::system();
     let mut document = Document::default();
     let count = parts.len();
-    let parts = parts.into_iter().enumerate();
-    let changes = parts.map(|(index, writes)| {
+    let mut changes = Vec::with_capacity(count);
+    for (index, writes) in parts.into_iter().enumerate() {
         let id = ChangeId {
             time: clock.next(),
             session,
@@ -292,10 +320,13 @@ fn changes(writes: Vec<Write>, person: PersonId, label: &str) -> Vec<Change> {
         let mut change = Change::new(id, author, ChangeKind::Automatic, label);
         change.writes = writes;
         document.merge(&change);
+        changes.push(change);
+    }
+    // A region can come before the track that it lies on.
+    for change in &mut changes {
         change.finish(0, &document);
-        change
-    });
-    changes.collect()
+    }
+    changes
 }
 
 fn in_parts(writes: Vec<Write>) -> Vec<Vec<Write>> {
@@ -355,6 +386,16 @@ impl Gathering<'_> {
         for clip in project.clips.values() {
             self.keep(clip.id);
             self.region(clip);
+        }
+        for clip in project.all_played() {
+            for source in project.sources_of(clip) {
+                if project.recording(source).is_none() {
+                    self.versions(&Clip {
+                        source,
+                        ..clip.clone()
+                    });
+                }
+            }
         }
         self.prints();
     }
@@ -431,7 +472,7 @@ impl Gathering<'_> {
         }
     }
 
-    /// What a region plays, and what else it could play.
+    /// The music that a region holds, even with nobody to play it.
     fn region(&mut self, clip: &Clip) {
         let project = self.project;
         if let Some(folder) = project.takes_of(clip) {
@@ -439,12 +480,6 @@ impl Gathering<'_> {
         }
         for source in project.sources_of(clip) {
             self.source(source);
-            if project.recording(source).is_none() {
-                self.versions(&Clip {
-                    source,
-                    ..clip.clone()
-                });
-            }
         }
     }
 
@@ -487,6 +522,13 @@ impl Gathering<'_> {
             ];
             for (version, _) in versions.into_iter().flatten() {
                 self.keep(version.id);
+                // A replaced instrument can still stand in for this player.
+                if clip.above.is_some()
+                    && let Some(slot) = version.slots.first()
+                    && project.removed.0.get(slot) == Some(&clip.track)
+                {
+                    self.mark(*slot, &[Field::STRIP]);
+                }
                 // Nothing leads to an older render without the sources that lie between.
                 let mut source = clip.source;
                 while source != version.source
@@ -513,8 +555,9 @@ impl Gathering<'_> {
                 for segment in &segments {
                     if let Some(print) = project.exact_print(&passage, segment) {
                         self.keep(print.id);
-                        continue;
                     }
+                    // Also behind an exact one: the recipe of what this strip steers names the
+                    // newest that differs only behind the end.
                     let older = project.older_print(&passage, segment, |_| false, |_| true);
                     for printed in older.into_iter().flatten() {
                         self.keep(printed.print);

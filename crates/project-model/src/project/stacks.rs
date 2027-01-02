@@ -78,8 +78,13 @@ impl Project {
                 dirty.insert(id);
             }
         }
+    }
+
+    /// A bus that has left its stack keeps its row as long as regions lie on it.
+    pub(crate) fn refresh_rows(&mut self, doc: &Document, dirty: &mut BTreeSet<TrackId>) {
         for t in self.tracks.values_mut() {
             let shown = t.kind != TrackKind::Bus
+                || self.placed.contains_key(&t.id)
                 || t.stack.is_some()
                 || self.children.contains_key(&Some(t.id))
                 || doc.record(t.id.0).is_some_and(|r| r.flag(Field::SHOWN));

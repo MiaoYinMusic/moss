@@ -449,7 +449,7 @@ impl Act for Remove {
     }
 }
 
-/// Map each sample to one consecutive key in read zones order, beginning at first. Round robins go with their zone.
+/// Map samples to consecutive keys in the order of their keys, beginning at first. Round robins go with their zone.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Map {
@@ -470,8 +470,8 @@ impl Act for Map {
     }
 }
 
-/// Listen to all samples of a Sampler. Each with a steady pitch gets its root and cents, and plays as far as the middle to the next root.
-/// The others keep their keys. A round robin gets the cents that bring its pitch on the root of its zone. Send alone and poll job.
+/// Listen to the readable samples of a Sampler. Each with a steady pitch gets its root and cents, and plays as far as the middle to the next root.
+/// The others keep their keys, and left_out in the job names those whose files cannot be read. A round robin gets the cents that bring its pitch on the root of its zone. Send alone and poll job.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct ByPitch {

@@ -46,7 +46,7 @@ impl Session {
                  be copied: {error}."
             ));
         }
-        self.sounds.go_on_frozen(&mut self.core);
+        self.sounds.fork_song(&mut self.core);
         self.forget_song();
         // The song is the same, and so is all that was made of it.
         self.core.changed.project.other = true;
@@ -136,7 +136,7 @@ impl Session {
     /// what [`leave_song`](Self::leave_song) writes would be lost.
     fn fetch_settings(&mut self) -> Result<(), SessionError> {
         self.core.editor.check_disk()?;
-        self.finish_settings(false);
+        self.finish_open_plugin_settings(false);
         let Some((plugin, track)) = self.sounds.unsaved_plugins().next() else {
             return Ok(());
         };
@@ -148,7 +148,9 @@ impl Session {
 
     /// Ends what somebody does in this song, and writes it there.
     fn leave_song(&mut self) -> Result<(), SessionError> {
+        self.keep_tried()?;
         self.end_audition();
+        self.let_go_of_zones();
         self.core.end_preview();
         self.recording.audition(&mut self.core, None);
         self.sounds.end_parameter_rides(&mut self.core);
@@ -223,9 +225,11 @@ fn same_place(before: &Bars, after: &Bars, tick: Ticks) -> Ticks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::job_edit;
+    use crate::session::{CrossingNotices, job_edit};
     use crate::support::Rig;
-    use moss_project_model::{EditConflict, Outcome, TICKS_PER_WHOLE, TimeSignature, TrackKind};
+    use moss_project_model::{
+        Author, EditConflict, Outcome, PersonId, TICKS_PER_WHOLE, TimeSignature, TrackKind,
+    };
 
     /// Not even the last number of an agent, or its next step would be one of an old one.
     #[test]
@@ -285,7 +289,9 @@ mod tests {
         let mut crossings = vec![crossing(0, None)];
         crossings.extend((1..=5).map(|number| crossing(number, Some(agent.clone()))));
 
-        rig.tell(Some(slow), crossings.clone());
+        let mut notices = CrossingNotices::default();
+        rig.tell(Some(slow), crossings.clone(), &mut notices);
+        notices.show(&mut rig.core);
         rig.tick();
         let all = [
             "In the alternative “Slow”: Edit 0.",
@@ -302,11 +308,124 @@ mod tests {
         for crossing in &mut crossings {
             crossing.text.push_str(" It has another name here.");
         }
-        rig.tell(Some(ChangeId::MAIN), crossings.clone());
-        rig.tell(None, crossings);
+        let mut notices = CrossingNotices::default();
+        rig.tell(Some(ChangeId::MAIN), crossings.clone(), &mut notices);
+        rig.tell(None, crossings, &mut notices);
+        notices.show(&mut rig.core);
         rig.tick();
         assert_eq!(rig.notices(), all);
         assert_eq!(rig.take_crossings(9, |_| true).0.len(), 5);
+    }
+
+    fn crossed_edit(person: PersonId, change: u8, text: &str) -> EditConflict {
+        EditConflict {
+            changes: vec![ChangeId::from_bytes([change; 16])],
+            theirs: ChangeId::MAIN,
+            author: Author {
+                person,
+                agent: None,
+            },
+            outcome: Outcome::TakenBack,
+            text: text.to_owned(),
+            lost: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_open_and_closed_alternatives_share_one_limit() {
+        let mut rig = Rig::new("Ben");
+        let slow = rig.new_alternative("Slow").unwrap();
+        rig.open_alternative(ChangeId::MAIN).unwrap();
+        let person = rig.editor().me();
+        let main = vec![
+            crossed_edit(person, 1, "First."),
+            crossed_edit(person, 2, "Second."),
+        ];
+        let mut slow_edit = crossed_edit(person, 1, "First.");
+        slow_edit.theirs = ChangeId::from_bytes([4; 16]);
+        slow_edit.changes.push(ChangeId::from_bytes([3; 16]));
+        let mut already_told = main[0].clone();
+        already_told.text = "Another name for the same edit.".to_owned();
+
+        let mut notices = CrossingNotices::default();
+        rig.tell(None, main, &mut notices);
+        rig.tell(
+            Some(slow),
+            vec![
+                already_told,
+                slow_edit,
+                crossed_edit(person, 4, "Fourth."),
+                crossed_edit(person, 5, "First."),
+            ],
+            &mut notices,
+        );
+        notices.show(&mut rig.core);
+        rig.tick();
+        assert_eq!(
+            rig.notices(),
+            [
+                "First.",
+                "Second.",
+                "In the alternative “Slow”: First. Repeated 2 times.",
+                "This has happened to 5 of your edits in all. Look at Undo History.",
+            ]
+        );
+    }
+
+    #[test]
+    fn identical_notices_keep_their_first_place_and_say_how_often() {
+        let mut rig = Rig::new("Ben");
+        let person = rig.editor().me();
+        let crossing = |change, text| crossed_edit(person, change, text);
+        let mut notices = CrossingNotices::default();
+        rig.tell(
+            None,
+            vec![
+                crossing(1, "Move Region."),
+                crossing(2, "Trim Region."),
+                crossing(3, "Move Region."),
+            ],
+            &mut notices,
+        );
+        notices.show(&mut rig.core);
+        rig.tick();
+        assert_eq!(
+            rig.notices(),
+            ["Move Region. Repeated 2 times.", "Trim Region."]
+        );
+
+        let mut notices = CrossingNotices::default();
+        rig.tell(
+            None,
+            vec![
+                crossing(4, "Move Region."),
+                crossing(5, "Trim Region."),
+                crossing(6, "Split Region."),
+            ],
+            &mut notices,
+        );
+        notices.show(&mut rig.core);
+        rig.tick();
+        assert_eq!(
+            rig.notices()[2..],
+            ["Move Region.", "Trim Region.", "Split Region."]
+        );
+
+        let mut notices = CrossingNotices::default();
+        let repeated = (7..=10).map(|change| crossing(change, "Move Region."));
+        rig.tell(None, repeated.collect(), &mut notices);
+        let later = "Moss could not read the other alternative.";
+        rig.core.notice(later);
+        notices.show(&mut rig.core);
+        rig.tick();
+        assert_eq!(
+            rig.notices()[5..],
+            [
+                "Move Region. Repeated 4 times.",
+                "This has happened to 4 of your edits in all. Look at Undo History.",
+                later,
+            ]
+        );
     }
 
     #[test]

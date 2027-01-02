@@ -5,16 +5,20 @@
 //! at the microphone, and the [`Playhead`] knows what was heard at that time, the
 //! recording can be put exactly where the musician played.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{BufferSize, ErrorKind, InputCallbackInfo, Stream};
+use cpal::traits::DeviceTrait;
+#[cfg(not(target_os = "macos"))]
+use cpal::{BufferSize, InputCallbackInfo, Stream as InputStream, traits::StreamTrait};
+use cpal::{Device, ErrorKind, StreamConfig};
 use moss_project_model::InputChannels;
 use rtrb::chunks::ChunkError;
 use rtrb::{Consumer, Producer, RingBuffer};
 
+#[cfg(target_os = "macos")]
+use crate::devices::device_stream::DeviceStream as InputStream;
 use crate::devices::host_clock::{nanos_from_host, now_nanos};
 use crate::devices::latency::{self, Direction};
 use crate::devices::{EngineError, allowed_buffer, find, id_of, name_of};
@@ -34,7 +38,7 @@ const PLACES: usize = MAX_TAKES + MAX_VOICES;
 const MAX_SEGMENTS: usize = 1024;
 /// Jumps of the transport within one callback that are told apart.
 const MAX_RUNS: usize = 16;
-/// The device has left something out if a buffer comes later than this.
+/// The device has left something out if a buffer comes later than this. A clock can shake by less.
 const GAP: u64 = 5_000_000;
 /// Silence that is written at once to make up for a gap.
 const MOST_SILENCE: usize = 1 << 14;
@@ -49,7 +53,7 @@ pub struct InputInfo {
     pub id: String,
     /// The rate of the recorded samples: that of the device.
     pub sample_rate: f64,
-    /// All that the device has.
+    /// As many as could be opened: all that the device has, or those of its first stream.
     pub channels: u16,
     /// From the microphone to the computer, as the device reports it. It is taken
     /// into account.
@@ -60,7 +64,7 @@ pub struct InputInfo {
 pub struct AudioInput {
     pub(crate) reader: Option<Box<crate::devices::monitor::Reader>>,
     pub(crate) monitor: Arc<crate::devices::monitor::Status>,
-    stream: Option<Stream>,
+    stream: Option<InputStream>,
     to_callback: Producer<Recording>,
     finished: Consumer<Recording>,
     /// Includes takes still waiting for their first callback.
@@ -77,6 +81,9 @@ struct Shared {
     playhead: Arc<Playhead>,
     /// The bits of the highest level of each channel. See `PeakMeter`.
     levels: Box<[AtomicU32]>,
+    buffers: AtomicU64,
+    /// The device has left something out before the next buffer.
+    overloaded: AtomicBool,
     failed: AtomicBool,
     closed: AtomicBool,
     /// Until when the test has played sound into an input without a device.
@@ -127,6 +134,11 @@ impl AudioInput {
     /// again.
     pub fn is_connected(&self) -> bool {
         !self.shared.failed.load(Relaxed)
+    }
+
+    /// How many buffers have arrived since the input was opened, silence too.
+    pub fn buffers(&self) -> u64 {
+        self.shared.buffers.load(Relaxed)
     }
 
     /// The highest level of each channel since the last call.
@@ -531,13 +543,14 @@ impl Recording {
         &mut self,
         buffer: &Buffer,
         at: u64,
+        gap: u64,
         rate: f64,
         playhead: &Playhead,
         pass_stop: u64,
     ) -> bool {
         match self.due_at {
             None => self.started_at = at,
-            Some(due) if at > due + GAP => {
+            Some(due) if at > due + gap => {
                 self.lose(((at - due) as f64 * 1e-9 * rate).round() as u64);
             }
             Some(_) => {}
@@ -700,6 +713,7 @@ impl Capture {
     /// The audio callback. `captured_at` is when the first frame came out of the
     /// hardware.
     fn receive(&mut self, buffer: &Buffer, captured_at: u64) {
+        self.shared.buffers.fetch_add(1, Relaxed);
         // The sender reserves a place for each take until we return it.
         while let Ok(recording) = self.inbox.pop() {
             self.recordings.push(recording);
@@ -715,6 +729,11 @@ impl Capture {
             captured_at,
             self.sample_rate,
         );
+        let gap = match self.shared.overloaded.swap(false, Relaxed) {
+            // A buffer or more is missing then, so less than half of one is only the clock.
+            true => GAP.min((buffer.frames() as f64 / self.sample_rate * 0.5e9) as u64),
+            false => GAP,
+        };
         let at = captured_at.saturating_sub(self.latency);
         // Keep each pass together and read its stop request only once per buffer.
         let mut previous = None;
@@ -727,7 +746,8 @@ impl Capture {
                 stop = pass.load(Relaxed);
             }
             let at = at.saturating_add_signed(-recording.correction);
-            !recording.record(buffer, at, self.sample_rate, &self.shared.playhead, stop)
+            let playhead = &self.shared.playhead;
+            !recording.record(buffer, at, gap, self.sample_rate, playhead, stop)
         });
         for recording in done {
             Self::finish(&mut self.finished, recording);
@@ -750,6 +770,8 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
     let shared = Arc::new(Shared {
         playhead,
         levels: (0..info.channels).map(|_| AtomicU32::new(0)).collect(),
+        buffers: AtomicU64::new(0),
+        overloaded: AtomicBool::new(false),
         failed: AtomicBool::new(false),
         closed: AtomicBool::new(false),
         offline_until: is_offline.then(AtomicU64::default),
@@ -782,6 +804,17 @@ fn connect(info: InputInfo, playhead: Arc<Playhead>, is_offline: bool) -> (Audio
     (input, capture)
 }
 
+static ONLY_INPUTS: OnceLock<&str> = OnceLock::new();
+
+/// From now on, no input can be opened whose ID does not begin like this.
+pub fn open_only_inputs(prefix: &'static str) {
+    let _ = ONLY_INPUTS.set(prefix);
+}
+
+fn may_open(id: &str, only: Option<&&str>) -> bool {
+    only.is_none_or(|prefix| id.starts_with(prefix))
+}
+
 /// `buffer_frames` should be that of the output. If both are the same device, it has
 /// only one buffer size in this process, and the last one to ask for it wins. It has
 /// no influence on where a recording is put.
@@ -792,42 +825,104 @@ pub(crate) fn open(
     realtime_denied: Arc<AtomicBool>,
 ) -> Result<AudioInput, EngineError> {
     let device = find(id, Direction::Input)?;
+    let id_found = id_of(&device).unwrap_or_default();
+    if !may_open(&id_found, ONLY_INPUTS.get()) {
+        return Err(EngineError::NotConnected);
+    }
     // The device's own rate, as for the output.
     let supported = device.default_input_config()?;
-    let mut config = supported.config();
-    config.buffer_size = BufferSize::Fixed(allowed_buffer(buffer_frames, *supported.buffer_size()));
-    let channels = usize::from(config.channels);
+    let config = supported.config();
+    let frames = allowed_buffer(buffer_frames, *supported.buffer_size());
     let sample_rate = f64::from(config.sample_rate);
 
+    let latency = latency::of_device(Some(&id_found), Direction::Input)
+        .map_or(Duration::ZERO, |device| device.beyond_timestamp);
     let info = InputInfo {
         device: name_of(&device).unwrap_or_else(|| "Unknown input".to_owned()),
-        id: id_of(&device).unwrap_or_default(),
+        id: id_found,
         sample_rate,
         channels: config.channels,
-        latency: latency::of_device(id, Direction::Input)
-            .map_or(Duration::ZERO, |device| device.beyond_timestamp),
+        latency,
     };
-    let (mut input, mut capture) = connect(info, playhead, false);
-    let on_error = input.shared.clone();
-    let lost = input.monitor.clone();
-    let stream = device.build_input_stream::<f32, _, _>(
+    let start = |channels| -> Result<AudioInput, EngineError> {
+        let info = InputInfo {
+            channels,
+            ..info.clone()
+        };
+        let config = StreamConfig { channels, ..config };
+        let channels = usize::from(channels);
+        let (mut input, mut capture) = connect(info, playhead.clone(), false);
+        let on_error = input.shared.clone();
+        let lost = input.monitor.clone();
+        let realtime_denied = realtime_denied.clone();
+        let stream = open_stream(
+            &device,
+            config,
+            frames,
+            move |samples, captured_at| {
+                let _guard = AudioThreadGuard::enter();
+                let buffer = Buffer { samples, channels };
+                // Whatever the time of the first frame is, all of the buffer was captured
+                // before now.
+                let length = (buffer.frames() as f64 / sample_rate * 1e9) as u64;
+                let latest = now_nanos().saturating_sub(length);
+                capture.receive(&buffer, captured_at.min(latest));
+            },
+            move |kind| stream_error(kind, &lost, &on_error, &realtime_denied),
+        )?;
+        stream.play()?;
+        input.stream = Some(stream);
+        Ok(input)
+    };
+    // The default format counts the channels of the first Core Audio stream only, the supported
+    // ones those of all streams, as in `list`.
+    let all = (device.supported_input_configs().ok())
+        .and_then(|configs| configs.map(|config| config.channels()).max());
+    if let Some(channels) = all
+        && channels > config.channels
+        && let Ok(input) = start(channels)
+    {
+        return Ok(input);
+    }
+    start(config.channels)
+}
+
+/// `on_samples` gets each buffer and the time of its first frame.
+#[cfg(not(target_os = "macos"))]
+fn open_stream(
+    device: &Device,
+    config: StreamConfig,
+    frames: u32,
+    mut on_samples: impl FnMut(&[f32], u64) + Send + 'static,
+    on_error: impl Fn(ErrorKind) + Send + Sync + 'static,
+) -> Result<InputStream, cpal::Error> {
+    let buffer_size = BufferSize::Fixed(frames);
+    let config = StreamConfig {
+        buffer_size,
+        ..config
+    };
+    device.build_input_stream::<f32, _, _>(
         config,
         move |samples: &[f32], info: &InputCallbackInfo| {
-            let _guard = AudioThreadGuard::enter();
-            let buffer = Buffer { samples, channels };
-            // cpal's `callback` is the time of the first frame. Whatever it is, all
-            // of the buffer was captured before now.
-            let captured_at = info.timestamp().callback.as_nanos() as u64;
-            let length = (buffer.frames() as f64 / sample_rate * 1e9) as u64;
-            let latest = now_nanos().saturating_sub(length);
-            capture.receive(&buffer, captured_at.min(latest));
+            on_samples(samples, info.timestamp().callback.as_nanos() as u64);
         },
-        move |error: cpal::Error| stream_error(error.kind(), &lost, &on_error, &realtime_denied),
+        move |error: cpal::Error| on_error(error.kind()),
         None,
-    )?;
-    stream.play()?;
-    input.stream = Some(stream);
-    Ok(input)
+    )
+}
+
+/// Not through cpal, see the output. cpal also takes a device that is just being pulled out for an
+/// output, and records what the whole computer plays there.
+#[cfg(target_os = "macos")]
+fn open_stream(
+    device: &Device,
+    config: StreamConfig,
+    frames: u32,
+    on_samples: impl FnMut(&[f32], u64) + Send + 'static,
+    on_error: impl Fn(ErrorKind) + Send + Sync + 'static,
+) -> Result<InputStream, cpal::Error> {
+    let id = id_of(device).ok_or(ErrorKind::DeviceNotAvailable)?;
+    InputStream::input(&id, config.channels, frames, on_samples, on_error)
 }
 
 /// Can come from the audio thread, see the output.
@@ -838,8 +933,9 @@ fn stream_error(
     realtime_denied: &AtomicBool,
 ) {
     match kind {
-        // The gap shows in the timestamps.
-        ErrorKind::Xrun => {}
+        // macOS says it before the next buffer, whose timestamp shows how much is missing. Other
+        // systems say it at other times, so their clocks alone decide.
+        ErrorKind::Xrun => shared.overloaded.store(cfg!(target_os = "macos"), Relaxed),
         // The stream still records, at a lower priority.
         ErrorKind::RealtimeDenied => realtime_denied.store(true, Relaxed),
         _ => {
@@ -885,6 +981,11 @@ impl OfflineInput {
         if let Some(until) = &self.capture.shared.offline_until {
             until.store(captured_at + length as u64, Relaxed);
         }
+    }
+
+    /// What macOS says when the computer was too busy. The next buffer comes later then.
+    pub fn overload(&mut self) {
+        self.capture.shared.overloaded.store(true, Relaxed);
     }
 
     /// What happens when the device is unplugged.

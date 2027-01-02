@@ -45,8 +45,9 @@ pub struct RangeDrag {
 enum RangePart {
     /// A new range, which starts or ends here.
     New { fixed: Ticks },
-    /// One end. The other one stays.
-    End { fixed: Ticks },
+    /// One end, grabbed this far from it. The other one stays. With Shift the end comes to the
+    /// pointer.
+    End { fixed: Ticks, grab: Option<f64> },
     /// All of it, grabbed this far from its start.
     Middle { grab: f64 },
 }
@@ -236,15 +237,17 @@ impl Timeline {
         let [left, right] = [start, end].map(|tick| self.viewport.x_of(tick as f64));
         // A short range keeps a middle.
         let edge = EDGE_WIDTH.min((right - left) / 3.0);
+        let from = |end: Ticks| self.tick_under(position) - end as f64;
         if x < left || x >= right {
             None
         } else if x < left + edge {
-            Some(RangePart::End { fixed: end })
+            let grab = Some(from(start));
+            Some(RangePart::End { fixed: end, grab })
         } else if x >= right - edge {
-            Some(RangePart::End { fixed: start })
+            let grab = Some(from(end));
+            Some(RangePart::End { fixed: start, grab })
         } else {
-            let grab = self.tick_under(position) - start as f64;
-            Some(RangePart::Middle { grab })
+            Some(RangePart::Middle { grab: from(start) })
         }
     }
 
@@ -263,6 +266,7 @@ impl Timeline {
             let is_nearer_to_start = (tick - start).abs() < (tick - end).abs();
             RangePart::End {
                 fixed: if is_nearer_to_start { end } else { start },
+                grab: None,
             }
         } else {
             self.part_under(strip, event.position)
@@ -294,17 +298,32 @@ impl Timeline {
         event: &MouseMoveEvent,
         cx: &mut Context<Self>,
     ) {
-        drag.moving |= passed_threshold(drag.pressed, event.position);
+        let now = self.locators(drag.strip);
+        let grab = match drag.part {
+            RangePart::New { .. } => None,
+            RangePart::End { grab, .. } => grab,
+            RangePart::Middle { grab } => Some(grab),
+        };
+        let is_aside = if grab.is_some() {
+            let way = f32::from(event.position.x - drag.pressed.x);
+            self.grid.goes_aside(way, event.modifiers, &mut drag.moving)
+        } else {
+            drag.moving |= passed_threshold(drag.pressed, event.position);
+            drag.moving
+        };
         if !drag.moving {
             return;
         }
-        if let RangePart::Middle { grab } = drag.part {
-            let Locators { start, end, .. } = self.locators(drag.strip);
-            let tick = self.tick_under(event.position) - grab;
-            drag.shown.start = self.snapped(tick, event.modifiers, cx);
-            drag.shown.end = drag.shown.start + (end - start);
+        let tick = self.tick_under(event.position) - grab.unwrap_or(0.0);
+        let tick = self.snapped(tick, event.modifiers, cx);
+        if !is_aside {
+            // It has come back.
+            drag.shown = now;
+        } else if let RangePart::Middle { .. } = drag.part {
+            drag.shown.start = tick;
+            drag.shown.end = tick + (now.end - now.start);
         } else {
-            drag.resize(self.snapped_tick_under(event.position, event.modifiers, cx));
+            drag.resize(tick);
         }
         self.preview_range(drag, cx);
     }
@@ -520,7 +539,7 @@ impl Timeline {
 impl RangeDrag {
     /// Moves the end that is not fixed to `tick`.
     fn resize(&mut self, tick: Ticks) {
-        if let RangePart::New { fixed } | RangePart::End { fixed } = self.part {
+        if let RangePart::New { fixed } | RangePart::End { fixed, .. } = self.part {
             self.shown.start = tick.min(fixed);
             self.shown.end = tick.max(fixed);
         }

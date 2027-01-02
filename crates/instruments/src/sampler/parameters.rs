@@ -77,7 +77,7 @@ const PLAYED: [Parameter; 9] = [
     linear(2044, "Tune", Semitones, -24., 24., 0.),
     switch(2045, "Fixed Pitch", false),
     switch(2046, "Gate", false),
-    percent(2047, "Start", 0.),
+    percent(2047, "Start Offset", 0.),
     linear(2048, "Layer Fade", Factor, 0., 40., 0.),
     linear(2049, "Wheel Vibrato", Cents, 0., 100., 50.),
 ];
@@ -131,7 +131,7 @@ const fn to_pan(id: u16) -> Parameter {
     linear(id, "to Pan", Percent, -100., 100., 0.)
 }
 const fn to_start(id: u16) -> Parameter {
-    linear(id, "to Start", Percent, -100., 100., 0.)
+    linear(id, "to Start Offset", Percent, -100., 100., 0.)
 }
 const fn all_targets(first: u16) -> [Parameter; 5] {
     [

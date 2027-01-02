@@ -30,22 +30,24 @@ mod export;
 mod file_overviews;
 pub(crate) mod freeze;
 mod frozen_tracks;
+mod held_zones;
 mod import;
 mod plugins;
 mod preview;
 mod sample_search;
 mod sampler;
 mod shared_renders;
-pub use sampler::{SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
+pub use sampler::{LoopWay, SampleTarget, SliceAt, SliceBy, recorded_tempos, slice_tempo};
 mod background_task;
 mod temporary_file;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, TryReserveError};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use moss_audio_engine::offline_frames;
 use moss_media_files::Peaks;
 use moss_plugin_host::Timing;
 use moss_project_model::{
@@ -68,19 +70,23 @@ pub(crate) use preview::Preview;
 
 use crate::playback_plan::{Material, Need, Samples, Shape};
 use crate::state::Core;
-use crate::{Job, SessionError};
+use crate::{Job, JobKind, SAMPLE_RATE, SessionError};
 use audio_cache::Files;
 use controls::Import;
 use export::bounce::Bouncing;
 pub use export::*;
 use frozen_tracks::FrozenTracks;
-pub use import::FileImport;
 use import::Imports;
+pub use import::{FileImport, SampleUse};
 pub use plugins::slots::BuildWait;
 use plugins::slots::Slots;
 pub(crate) use plugins::slots::still_looking_for;
 pub use sample_search::SampleSearch;
 use shared_renders::Renders;
+
+fn render_memory_error(_: TryReserveError) -> SessionError {
+    SessionError::say("There is not enough memory to render this range. Choose a shorter range.")
+}
 
 /// What a [`Sounds::tick`] has to know from elsewhere.
 pub(crate) struct Surroundings<'a> {
@@ -120,8 +126,8 @@ pub(crate) struct Sounds {
     last_touched: Option<(SlotId, u32)>,
     renders: Renders,
     bouncing: std::collections::VecDeque<Bouncing>,
-    /// The last bounce did not want to go on without a sound, see [`Late::Wait`].
-    was_refused: bool,
+    /// Only jobs ordered after the refusal can be retries.
+    retry_after: Option<u64>,
     next_job: u64,
     measurements: export::levels::Measurements,
     joins: export::join::Joins,
@@ -134,15 +140,16 @@ pub(crate) struct Sounds {
 }
 
 /// How long a project that closes waits for the next answer of its plugins about their last
-/// settings, and for an import.
+/// settings, and for an import. It does not count while the disk still writes an answer.
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How long it waits for all answers together. The window stands still meanwhile.
 const ALL_LAST_WORDS: Duration = Duration::from_secs(10);
 
 /// How long to wait for plugins of which one may be slow, and another one may never answer.
 struct Patience {
-    /// The least that was missing until now, see [`Slots::unsaved`], and since when.
+    /// The least that was missing until now, see [`Slots::unsaved`].
     least: [usize; 3],
+    /// The last answer, or the last moment in which the disk was writing one.
     since: Instant,
     until: Instant,
 }
@@ -157,22 +164,34 @@ impl Patience {
     }
 
     /// Whether to wait on, with so much missing now.
-    fn lasts(&mut self, left: [usize; 3], now: Instant) -> bool {
+    fn lasts(&mut self, left: [usize; 3], is_writing: bool, now: Instant) -> bool {
         // Some plugins change something all the time. That is no progress.
         if left < self.least {
             (self.least, self.since) = (left, now);
+        }
+        // No plug-in can hurry the disk.
+        if is_writing {
+            self.since = now;
         }
         now < self.until.min(self.since + LAST_WORDS)
     }
 }
 
+/// The wait for the last settings of the plug-ins, see
+/// [`ask_for_settings`](crate::Session::ask_for_settings).
+pub struct SettingsWait(Patience);
+
 impl Sounds {
+    pub(crate) fn look_at_slots(&mut self) {
+        self.slots.look_again();
+    }
+
     /// Once, when the project is there.
     pub fn open(&mut self, core: &mut Core) {
         // An old project can have settings missing even for a plug-in that
         // never rendered anything. Just looking at it must not make an edit.
         self.slots.unset_at_open = unset_slots(core.editor.project());
-        self.files.look_into(&core.store);
+        self.files = Files::open(&core.store);
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.imports.open(core);
@@ -206,6 +225,8 @@ impl Sounds {
             self.files.insert(file, sound);
             files.push(file);
         }
+        self.files
+            .check_recording_memory(core, has_edits || !files.is_empty());
         let urgent = self.bouncing.front().map_or(&[][..], Bouncing::needs);
         let needs = urgent.iter().chain(around.needs);
         let needs = needs
@@ -265,7 +286,12 @@ impl Sounds {
                     self.slots.hurry_on(strip);
                 }
             }
-            if let Some(result) = bouncing.tick(core, self, around.sharing) {
+            let waits = *bouncing.late() == Late::Wait && bouncing.freezes().is_none();
+            let retry = waits && self.retry_after.is_some_and(|after| bouncing.id.0 > after);
+            if let Some(result) = bouncing.tick(core, self, around.sharing, retry) {
+                if retry && result.is_ok() {
+                    self.retry_after = None;
+                }
                 if result.is_ok()
                     && let Some((track, key, sound)) = bouncing.take_frozen()
                 {
@@ -278,7 +304,12 @@ impl Sounds {
                     }
                 }
                 core.changed.jobs = true;
-                self.was_refused |= *bouncing.late() == Late::Wait && result.is_err();
+                let result = result.map_err(|error| {
+                    if waits && matches!(error, SessionError::Late(_)) {
+                        self.retry_after.get_or_insert(self.next_job);
+                    }
+                    bouncing.report_failure(core, error)
+                });
                 self.finished.push((bouncing.id, result));
             } else {
                 self.bouncing.push_front(bouncing);
@@ -295,8 +326,13 @@ impl Sounds {
     /// Says when a progress display has to be drawn again.
     fn tell_jobs(&mut self, core: &mut Core) {
         let mut jobs = self.jobs(core.editor.project());
-        for fraction in jobs.iter_mut().filter_map(|job| job.fraction.as_mut()) {
-            *fraction = (*fraction * 100.0).round();
+        for job in &mut jobs {
+            // A percent of a long bounce takes seconds.
+            let steps = match job.kind {
+                JobKind::Bouncing => 1_000.0,
+                _ => 100.0,
+            };
+            job.fraction = job.fraction.map(|fraction| (fraction * steps).round());
         }
         if jobs != self.shown {
             self.shown = jobs;
@@ -335,6 +371,10 @@ impl Sounds {
 
     pub fn plugin_timings(&self) -> impl Iterator<Item = Timing> {
         self.slots.timings()
+    }
+
+    pub fn plugin_dropouts(&self, project: &Project) -> (u64, Option<TrackId>) {
+        self.slots.plugin_dropouts(project)
     }
 
     /// Why a plug-in that does not run here is not heard, and whether that will change.
@@ -450,6 +490,13 @@ impl Sounds {
     }
 
     fn enqueue(&mut self, core: &Core, request: Request) -> Result<JobId, SessionError> {
+        let tempo = core.editor.project().tempo();
+        for piece in &request.pieces {
+            let (start, end) = piece.range;
+            let frames = offline_frames(tempo, start..end, SAMPLE_RATE).round() as u64;
+            let has_tempo = request.include_tempo && tempo.steady(start, end).is_some();
+            request.format.check_wav_frames(frames, has_tempo)?;
+        }
         let reserved = self.reserved();
         let mut paths = request.pieces.iter().filter_map(|p| p.path.as_deref());
         if paths.any(|path| reserved.contains(&export::file_key(path))) {
@@ -458,17 +505,12 @@ impl Sounds {
             ));
         }
         // It asks only the plug-ins of its track, and never goes on without a sound.
-        let is_freeze = matches!(request.purpose, Purpose::Freeze(_));
-        if !is_freeze {
+        if !matches!(request.purpose, Purpose::Freeze(_)) {
             self.slots.hurry();
         }
         self.next_job += 1;
         let id = JobId(self.next_job);
-        let mut bouncing = Bouncing::new(id, core, self, request);
-        // The owner can be there without the plug-in, so asking again has to work.
-        if !is_freeze && std::mem::take(&mut self.was_refused) {
-            *bouncing.late() = Late::GoOn;
-        }
+        let bouncing = Bouncing::new(id, core, self, request);
         self.bouncing.push_back(bouncing);
         Ok(id)
     }
@@ -544,10 +586,10 @@ impl Sounds {
                 job.name
             )));
         }
-        // They land when the agent asks for them, so nothing else here knows of them.
+        // They land when the agent or the window asks for them, so nothing else here knows of them.
         if Rc::strong_count(&self.pending_file_jobs) > 1 {
             return Err(SessionError::say(
-                "An agent is importing a file or listening to samples. Try again when that is done.",
+                "Moss is importing a file or listening to samples. Try again when that is done.",
             ));
         }
         Ok(())
@@ -555,8 +597,10 @@ impl Sounds {
 
     /// The names and the tracks of the plug-ins that did not give their last settings when they
     /// were asked, see [`finish_settings`](crate::Session::finish_settings).
-    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (String, String)> {
-        self.slots.unsaved_plugins()
+    pub fn unsaved_plugins(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.slots
+            .unsaved_plugins()
+            .map(|(_, plugin, track)| (plugin, track))
     }
 
     /// Whoever holds a knob lets go of it, and the ride is written.
@@ -570,7 +614,8 @@ impl Sounds {
     }
 
     /// A new alternative is open, with copies of the files of frozen tracks.
-    pub fn go_on_frozen(&mut self, core: &mut Core) {
+    pub fn fork_song(&mut self, core: &mut Core) {
+        self.retry_after = None;
         self.frozen.store_changed(core);
     }
 
@@ -578,7 +623,7 @@ impl Sounds {
     /// the former song has left a controller somewhere of which this one does not know.
     pub fn song_changed(&mut self, core: &mut Core, moved: &BTreeSet<SlotId>) {
         self.renders = Renders::default();
-        self.was_refused = false;
+        self.retry_after = None;
         self.frozen.open(core);
         self.slots.set_frozen(self.frozen.without_plugins());
         self.slots.unset_at_open = unset_slots(core.editor.project());
@@ -599,9 +644,11 @@ fn unset_slots(project: &Project) -> BTreeSet<SlotId> {
 impl crate::Session {
     /// The project closes. Fetches settings that a plugin has not told yet, see [`Patience`],
     /// and writes them into the project. Returns what could not be imported any more, nor be
-    /// kept for the next time, and then the [plug-ins](Sounds::unsaved_plugins) that did not
-    /// tell their settings.
-    pub(crate) fn close_sounds(&mut self) -> (Vec<String>, Vec<(String, String)>) {
+    /// kept for the next time, and the plug-in losses to tell the user about.
+    pub(crate) fn close_sounds(
+        &mut self,
+        tell_unsaved: bool,
+    ) -> (Vec<String>, Vec<(String, String)>) {
         self.sounds.bouncing.clear();
         self.sounds.joins = Default::default();
         self.sounds.tick_parameters(&mut self.core, true);
@@ -609,22 +656,58 @@ impl crate::Session {
         self.sounds.overviews = Default::default();
         self.sounds.files = Files::default();
         self.sounds.frozen = FrozenTracks::default();
-        self.finish_settings(true);
-        let unsaved = self.sounds.unsaved_plugins().collect();
+        self.finish_open_plugin_settings(true);
+        // Of a song that is on no disk, nothing is left to open again.
+        let unsaved = if tell_unsaved && self.core.editor.folder().is_some() {
+            self.core
+                .profile
+                .not_yet_named(&self.core.editor, self.sounds.slots.unsaved_plugins())
+        } else {
+            Vec::new()
+        };
         self.sounds.slots.save_stats(&self.core);
         self.sounds.slots = Slots::default();
         let imports = std::mem::take(&mut self.sounds.imports);
         (imports.close(&self.core), unsaved)
     }
 
-    /// Before a disconnect question, capture the same settings as Close.
-    /// Leave imports and live gestures alone in case the user cancels.
-    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
+    /// An open editor can have changes even if the plug-in has reported none.
+    pub(crate) fn finish_open_plugin_settings(&mut self, closing: bool) -> bool {
+        self.sounds.slots.look_in_open_editors(&self.core);
+        self.finish_settings(closing)
+    }
+
+    /// The ticks bring the answers. `None` if the project has all of them already.
+    pub(crate) fn request_settings(&mut self) -> Option<SettingsWait> {
+        let patience = self.hurry_settings();
+        (!self.sounds.slots.is_saved()).then_some(SettingsWait(patience))
+    }
+
+    /// Whether a plug-in can still answer, see [`ask_for_settings`](Self::ask_for_settings).
+    pub fn awaits_settings(&self, wait: &mut SettingsWait) -> bool {
+        let slots = &self.sounds.slots;
+        !slots.is_saved()
+            && wait
+                .0
+                .lasts(slots.unsaved(), slots.is_writing(), Instant::now())
+    }
+
+    fn hurry_settings(&mut self) -> Patience {
+        self.sounds.slots.discard_superseded_saves(&self.core);
         self.sounds.slots.hurry();
+        Patience::new(self.sounds.slots.unsaved(), Instant::now())
+    }
+
+    /// Wait for pending settings and, when closing, imports.
+    pub(crate) fn finish_settings(&mut self, closing: bool) -> bool {
         let mut changed = false;
-        let mut patience = Patience::new(self.sounds.slots.unsaved(), Instant::now());
+        let mut patience = self.hurry_settings();
         while (!self.sounds.slots.is_saved() || (closing && !self.sounds.imports.is_empty()))
-            && patience.lasts(self.sounds.slots.unsaved(), Instant::now())
+            && patience.lasts(
+                self.sounds.slots.unsaved(),
+                self.sounds.slots.is_writing(),
+                Instant::now(),
+            )
         {
             if self.sounds.slots.is_setting() {
                 self.sounds.tick_parameters(&mut self.core, closing);

@@ -1954,6 +1954,86 @@ fn the_metronome_marks_bars_and_follows_a_new_signature() {
     );
 }
 
+/// The frame and the level of every click, and whether it has the pitch of a bar.
+fn accents(audio: &[f32]) -> Vec<(usize, f32, bool)> {
+    let of_bar = crossings(audio, clicks(audio)[0]);
+    (clicks(audio).into_iter())
+        .map(|frame| {
+            let is_bar = crossings(audio, frame) == of_bar;
+            // A click begins at its full level.
+            (frame, audio[frame * 2], is_bar)
+        })
+        .collect()
+}
+
+#[test]
+fn the_metronome_accents_the_groups_of_six_eight_and_twelve_eight() {
+    let half = FRAMES_PER_BEAT / 2;
+    let (strong, medium, weak) = ((0.25, true), (0.25, false), (0.125, false));
+    for beats in [6, 9, 12] {
+        let mut rig = metronome_rig(RATE, 125.0, (beats, 8));
+        let heard = accents(&rig.run(2 * usize::from(beats) * half, 333));
+        let due = (0..2 * usize::from(beats)).map(|n| {
+            let (level, is_bar) = match n % usize::from(beats) {
+                0 => strong,
+                3 | 6 | 9 => medium,
+                _ => weak,
+            };
+            (n * half, level, is_bar)
+        });
+        assert_eq!(heard, due.collect::<Vec<_>>(), "{beats}/8");
+    }
+    // All others have two kinds of clicks, and the same level for both.
+    for (beats, unit) in [(4, 4), (3, 4), (3, 8), (5, 8), (7, 8)] {
+        let per_beat = FRAMES_PER_BEAT * 4 / usize::from(unit);
+        let mut rig = metronome_rig(RATE, 125.0, (beats, unit));
+        let heard = accents(&rig.run(2 * usize::from(beats) * per_beat, 333));
+        let due = (0..2 * usize::from(beats))
+            .map(|n| (n * per_beat, 0.25, n.is_multiple_of(beats.into())));
+        assert_eq!(heard, due.collect::<Vec<_>>(), "{beats}/{unit}");
+    }
+}
+
+#[test]
+fn a_cycle_and_a_count_in_from_the_middle_of_a_bar_keep_the_accents_of_six_eight() {
+    let eighth = BEAT / 2;
+    let levels = |audio: &[f32]| -> Vec<f32> {
+        let heard = clicks(audio);
+        let due: Vec<_> = (0..heard.len()).map(|n| n * FRAMES_PER_BEAT / 2).collect();
+        assert_eq!(heard, due);
+        heard.iter().map(|frame| audio[frame * 2]).collect()
+    };
+    // From the third eighth of a bar to the third one of the next.
+    let mut rig = metronome_rig(RATE, 125.0, (6, 8));
+    rig.send(Message::Loop(Some((2 * eighth, 8 * eighth))));
+    rig.send(Message::Seek(2 * eighth));
+    let lap = [0.125, 0.25, 0.125, 0.125, 0.25, 0.125];
+    let audio = rig.run(6 * FRAMES_PER_BEAT, 512);
+    assert_eq!(levels(&audio), [lap, lap].concat());
+
+    // One bar before the fifth eighth of the second bar, and on into the song.
+    let mut song = notes_plan(&[]);
+    song.bars.set(0, signature(6, 8));
+    let mut rig = Rig::new(song);
+    rig.send(Message::Metronome(true));
+    rig.send(Message::Record(10 * eighth, 1));
+    let audio = rig.run(4 * FRAMES_PER_BEAT, 512);
+    assert_eq!(
+        levels(&audio),
+        [0.125, 0.125, 0.25, 0.125, 0.125, 0.25, 0.125, 0.125]
+    );
+
+    // After a bar of 4/4, it counts in as the 6/8 that is recorded.
+    let mut song = notes_plan(&[]);
+    song.bars.set(4 * BEAT, signature(6, 8));
+    let mut rig = Rig::new(song);
+    rig.send(Message::Record(4 * BEAT, 1));
+    let audio = rig.run(3 * FRAMES_PER_BEAT, 512);
+    assert_eq!(levels(&audio), [0.25, 0.125, 0.125, 0.25, 0.125, 0.125]);
+    let is_bar: Vec<_> = accents(&audio).iter().map(|click| click.2).collect();
+    assert_eq!(is_bar, [true, false, false, false, false, false]);
+}
+
 #[test]
 fn the_metronome_is_silent_when_off_or_stopped() {
     let mut rig = metronome_rig(RATE, 125.0, (4, 4));
@@ -2389,6 +2469,7 @@ fn bus_cost() {
     }
 }
 
+mod helpers;
 mod note_path;
 mod punch;
 mod routing;
@@ -2695,6 +2776,74 @@ fn offline_output_pairs_dont_pass_through_the_main_inserts() {
     }
 }
 
+#[test]
+fn offline_output_pairs_keep_hits_on_both_sides_of_a_tempo_change() {
+    struct Hits([f32; MAX_BLOCK]);
+
+    impl AudioProcessor for Hits {
+        fn process(
+            &mut self,
+            transport: &Transport,
+            _: &[NoteEvent],
+            _: Instant,
+            left: &mut [f32],
+            right: &mut [f32],
+        ) {
+            left.fill(0.);
+            right.fill(0.);
+            let block = &mut self.0[..left.len()];
+            block.fill(0.);
+            for at in [100, 220] {
+                let offset = at - transport.continuous_samples;
+                if let Ok(offset) = usize::try_from(offset)
+                    && let Some(sample) = block.get_mut(offset)
+                {
+                    *sample = 0.5;
+                }
+            }
+        }
+
+        fn output_pair(&self, _: u8, left: &mut [f32], right: &mut [f32]) {
+            left.copy_from_slice(&self.0[..left.len()]);
+            right.iter_mut().zip(&self.0).for_each(|(r, l)| *r = -*l);
+        }
+    }
+
+    let mut source = instrument(&[]);
+    source.capture_outputs = 0b10;
+    let mut song = plan(125., vec![source]);
+    song.tempo = moss_project_model::TempoMap::new(
+        Bpm::new(125.).unwrap(),
+        [(128, Bpm::new(93.75).unwrap(), None)],
+    );
+    // The change at frame 192 falls inside the first block or inside the tail.
+    for (end, latency) in [(BEAT, 0), (80, 251)] {
+        let result = crate::render_offline(
+            &song,
+            vec![
+                (TRACK, 0, Box::new(Hits([0.; MAX_BLOCK]))),
+                (TRACK, 1, Box::new(Late::new(latency))),
+            ],
+            0..end,
+            RATE,
+            |_| true,
+        );
+        assert!(sounding(&result.samples).is_empty());
+        let [(pair, output)] = result.outputs.as_slice() else {
+            panic!("expected one extra pair");
+        };
+        assert_eq!(*pair, 1);
+        assert_eq!(output.len(), result.samples.len());
+        assert_eq!(sounding(output), [200, 201, 440, 441]);
+        assert_eq!(&output[200..202], &[0.5, -0.5]);
+        assert_eq!(&output[440..442], &[0.5, -0.5]);
+        if end == 80 {
+            assert_eq!(result.tail_start, 120);
+            assert_eq!(output.len(), 2 * 221);
+        }
+    }
+}
+
 fn midi_fx_plan() -> Plan {
     midi_plan(&[(moss_project_model::MidiEffect::Arpeggiator, &[])], &[])
 }
@@ -2918,12 +3067,16 @@ fn fx_plan_at(
     knobs: &[(u16, Option<f64>)],
     list: &[(Ticks, Ticks, u8)],
 ) -> Plan {
-    use moss_project_model::{Editor, Performance, Person, PersonId, PlayNote, TrackKind};
-    let mut editor = Editor::in_memory(Person {
-        id: PersonId::from_raw(1),
-        name: "Anna".into(),
-        colour: None,
-    });
+    use moss_project_model::{Clock, Editor, Performance, Person, PersonId, PlayNote, TrackKind};
+    let mut editor = Editor::with_session(
+        Person {
+            id: PersonId::from_raw(1),
+            name: "Anna".into(),
+            colour: None,
+        },
+        1,
+        Clock::fixed(1000),
+    );
     let track = editor
         .add_track(TrackKind::Instrument, "Keys", None)
         .unwrap();
@@ -3329,6 +3482,383 @@ fn a_knob_in_the_hand_does_not_strike_again() {
         assert_eq!(expected.len(), 5, "{expected:?}");
         assert_eq!(play(true), expected, "Restart {restart}");
     }
+}
+
+#[test]
+fn a_playing_arp_step_keeps_its_length_under_a_knob() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+
+    for (playing, live) in [(false, true), (true, true), (true, false)] {
+        let notes = [(0, BEAT, 60)];
+        let list = if live { &[][..] } else { &notes[..] };
+        let plan = |length| fx_plan(Arpeggiator, &[(3003, Some(length))], list);
+        let hear = |turn| {
+            let mut rig = fx_rig(plan(80.));
+            if playing {
+                rig.send(Message::Play);
+            }
+            if live {
+                rig.play_live(HIT, 60);
+            }
+            rig.run(2000, 100);
+            if turn {
+                rig.set_plan(plan(50.));
+                rig.set_plan(plan(20.));
+            }
+            rig.run(2 * LINE as usize - 2000, 100);
+            rig.take_log()
+        };
+        let before = hear(false);
+        let after = hear(true);
+        assert_eq!(before.len(), 4, "{playing} {live}: {before:?}");
+        assert_eq!(after.len(), 4, "{playing} {live}: {after:?}");
+        assert_eq!(after[..3], before[..3]);
+        assert_eq!((after[3].1, after[3].2), (60, OFF));
+        assert!(after[3].0.abs_diff(after[2].0 + LINE / 5) <= 1);
+    }
+}
+
+#[test]
+fn queued_echoes_keep_their_strikes_and_releases_under_a_knob() {
+    use moss_project_model::MidiEffect::NoteRepeater;
+
+    let plan = |pitch| fx_plan(NoteRepeater, &[(3043, Some(pitch))], &[]);
+    for (playing, lift) in [(false, 1500usize), (true, 1500), (true, 2500)] {
+        let hear = |turn| {
+            let mut rig = fx_rig(plan(4.));
+            if playing {
+                rig.send(Message::Play);
+            }
+            rig.play_live(HIT, 60);
+            rig.run(lift.min(2000), 100);
+            if lift < 2000 {
+                rig.play_live(NoteKind::Off, 60);
+                rig.run(2000 - lift, 100);
+            }
+            if turn {
+                rig.set_plan(plan(-4.));
+            }
+            if lift > 2000 {
+                rig.run(lift - 2000, 100);
+                rig.play_live(NoteKind::Off, 60);
+            }
+            rig.run(2 * FRAMES_PER_BEAT, 100);
+            rig.take_log()
+        };
+        let before = hear(false);
+        assert_eq!(before.len(), 8, "{playing} {lift}: {before:?}");
+        assert_eq!(hear(true), before, "{playing} {lift}");
+    }
+}
+
+#[test]
+fn turning_length_or_legato_during_a_rest_does_not_strike_the_old_step() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+
+    let notes = [(0, 4 * BEAT, 60)];
+    let plan = |length, legato| {
+        fx_plan(
+            Arpeggiator,
+            &[(3003, Some(length)), (4003, Some(legato))],
+            &notes,
+        )
+    };
+    let hear = |turn| {
+        let mut rig = fx_rig(plan(40., 0.));
+        rig.send(Message::Play);
+        let rest = (3 * LINE / 4) as usize;
+        rig.run(rest, 100);
+        if let Some((length, legato)) = turn {
+            rig.set_plan(plan(length, legato));
+        }
+        rig.run(4 * FRAMES_PER_BEAT - rest, 100);
+        strikes(&rig)
+    };
+    let before = hear(None);
+    assert_eq!(before.len(), 16, "{before:?}");
+    for turn in [(100., 0.), (40., 100.)] {
+        assert_eq!(hear(Some(turn)), before, "{turn:?}");
+    }
+}
+
+#[test]
+fn a_faster_arp_rate_moves_the_next_step_without_shortening_this_one() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+
+    let plan = |rate| {
+        fx_plan(
+            Arpeggiator,
+            &[(3001, Some(rate)), (3003, Some(20.))],
+            &[(0, 4 * BEAT, 60)],
+        )
+    };
+    let mut rig = fx_rig(plan(1.));
+    rig.send(Message::Play);
+    rig.run((LINE / 2) as usize, 100);
+    rig.set_plan(plan(7.));
+    rig.run((LINE / 2 + 100) as usize, 100);
+    assert_eq!(
+        rig.take_log(),
+        [(0, 60, ON), (LINE * 4 / 5, 60, OFF), (LINE, 60, ON)]
+    );
+}
+
+#[test]
+fn an_arp_knob_edit_does_not_hide_a_seek_or_a_note_edit() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+
+    let plan = |length, key| fx_plan(Arpeggiator, &[(3003, Some(length))], &[(0, 4 * BEAT, key)]);
+    for seek in [false, true] {
+        let mut rig = fx_rig(plan(40., 60));
+        rig.send(Message::Play);
+        let rest = 3 * LINE / 4;
+        rig.run(rest as usize, 100);
+        assert_eq!(strikes(&rig), [(0, 60)]);
+        let key = if seek { 60 } else { 62 };
+        rig.set_plan(plan(100., key));
+        if seek {
+            rig.send(Message::Seek(2 * BEAT + BEAT / 8));
+        }
+        rig.run(100, 100);
+        assert_eq!(strikes(&rig), [(rest, key)], "seek {seek}");
+    }
+}
+
+#[test]
+fn an_arp_knob_does_not_strike_a_note_silenced_by_all_sound_off() {
+    use moss_project_model::MidiEffect::Arpeggiator;
+
+    let notes = [(0, BEAT, 60), (BEAT, 2 * BEAT, 62)];
+    let plan = |length| fx_plan(Arpeggiator, &[(3003, Some(length))], &notes);
+    let mut rig = fx_rig(plan(80.));
+    rig.send(Message::Play);
+    rig.run(2000, 100);
+    assert_eq!(rig.take_log(), [(0, 60, ON)]);
+
+    rig.play_live(
+        NoteKind::Control {
+            controller: 120,
+            value: 0.,
+        },
+        0,
+    );
+    rig.run(1000, 100);
+    let released = rig.take_log();
+    assert_eq!(released.len(), 1);
+    assert_eq!((released[0].1, released[0].2), (60, OFF));
+
+    rig.set_plan(plan(100.));
+    rig.run(FRAMES_PER_BEAT - 3000, 100);
+    assert_eq!(rig.take_log(), []);
+    rig.run(100, 100);
+    assert_eq!(rig.take_log(), [(FRAMES_PER_BEAT as i64, 62, ON)]);
+}
+
+#[test]
+fn a_song_key_edit_updates_a_sounding_arpeggio() {
+    use moss_project_model::{
+        Editor, KeySignature, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,
+    };
+
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    editor
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let transpose = editor
+        .insert_midi_effect(track, MidiEffect::Transposer, None)
+        .unwrap();
+    editor.turn_knobs(transpose, &[(4289, Some(1.))]).unwrap();
+    let compile = |editor: &Editor| {
+        let music = Performance {
+            notes: vec![PlayNote {
+                hold: Default::default(),
+                start: 0,
+                end: BEAT,
+                key: 64,
+                velocity: 100,
+            }],
+            ..Default::default()
+        };
+        let chain = editor.project().midi_chain(track).unwrap();
+        let mut plan = notes_plan(&[(0, BEAT, 64)]);
+        plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&music, [BEAT])));
+        plan
+    };
+    let mut rig = fx_rig(compile(&editor));
+    rig.send(Message::Play);
+    rig.run(2000, 100);
+    assert_eq!(rig.take_log(), [(0, 64, ON)]);
+
+    editor.set_key(0, KeySignature::parse("Db"), false).unwrap();
+    rig.set_plan(compile(&editor));
+    rig.run(100, 100);
+    assert_eq!(rig.take_log(), [(2000, 64, OFF), (2000, 63, ON)]);
+
+    editor.turn_knobs(transpose, &[(4289, Some(0.))]).unwrap();
+    rig.set_plan(compile(&editor));
+    rig.run((LINE - 2000) as usize, 100);
+    assert_eq!(rig.take_log(), [(LINE * 4 / 5, 63, OFF), (LINE, 64, ON)]);
+}
+
+#[test]
+fn a_chord_knob_before_an_arpeggiator_changes_the_held_chord() {
+    use moss_project_model::{
+        Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,
+    };
+
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    let chord = editor
+        .insert_midi_effect(track, MidiEffect::Chord, None)
+        .unwrap();
+    editor
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let compile = |editor: &Editor, is_live: bool| {
+        let held = PlayNote {
+            hold: Default::default(),
+            start: 0,
+            end: 4 * BEAT,
+            key: 60,
+            velocity: 100,
+        };
+        let music = Performance {
+            notes: if is_live { vec![] } else { vec![held] },
+            ..Default::default()
+        };
+        let chain = editor.project().midi_chain(track).unwrap();
+        let mut plan = notes_plan(&[]);
+        plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&music, [4 * BEAT])));
+        plan
+    };
+    let cases = [None, Some(0.), Some(100.)].map(|chance| [(chance, false), (chance, true)]);
+    let mut repeater = None;
+    for (chance, is_live) in cases.into_iter().flatten() {
+        if let Some(chance) = chance {
+            let slot = *repeater.get_or_insert_with(|| {
+                let first = Some(0);
+                (editor.insert_midi_effect(track, MidiEffect::NoteRepeater, first)).unwrap()
+            });
+            editor.turn_knobs(slot, &[(4354, Some(chance))]).unwrap();
+        }
+        editor.turn_knobs(chord, &[(3012, Some(4.))]).unwrap();
+        let mut rig = fx_rig(compile(&editor, is_live));
+        rig.send(Message::Play);
+        if is_live {
+            rig.play_live(HIT, 60);
+        }
+        rig.run(FRAMES_PER_BEAT, 100);
+        let has = |rig: &Rig, key| strikes(rig).iter().any(|&(_, k)| k == key);
+        assert!(has(&rig, 64), "{chance:?}, live {is_live}");
+
+        editor.turn_knobs(chord, &[(3012, Some(3.))]).unwrap();
+        rig.set_plan(compile(&editor, is_live));
+        rig.run(FRAMES_PER_BEAT, 100);
+        let after = strikes(&rig);
+        assert!(after.iter().any(|&(_, key)| key == 63), "{after:?}");
+        assert!(after.iter().all(|&(_, key)| key != 64), "{after:?}");
+    }
+}
+
+#[test]
+fn a_time_signature_edit_updates_the_gate_at_the_new_bar_line() {
+    use moss_project_model::{
+        Editor, MidiEffect, Performance, Person, PersonId, PlayNote, TrackKind,
+    };
+
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    editor
+        .insert_midi_effect(track, MidiEffect::Arpeggiator, None)
+        .unwrap();
+    let compile = |editor: &Editor| {
+        let music = Performance {
+            notes: vec![PlayNote {
+                hold: Default::default(),
+                start: 0,
+                end: BEAT,
+                key: 60,
+                velocity: 100,
+            }],
+            ..Default::default()
+        };
+        let chain = editor.project().midi_chain(track).unwrap();
+        let mut plan = notes_plan(&[(0, BEAT, 60)]);
+        plan.bars = editor.project().bars().clone();
+        plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&music, [BEAT])));
+        plan
+    };
+    let mut rig = fx_rig(compile(&editor));
+    rig.send(Message::Play);
+    rig.run(2000, 100);
+    assert_eq!(rig.take_log(), [(0, 60, ON)]);
+
+    editor
+        .set_signature(BEAT / 8, TimeSignature::new(3, 4))
+        .unwrap();
+    rig.set_plan(compile(&editor));
+    rig.run(500, 100);
+    assert_eq!(rig.take_log(), [(LINE * 2 / 5, 60, OFF)]);
+}
+
+#[test]
+fn moving_identical_effects_discards_echoes_from_the_old_order() {
+    use moss_project_model::{
+        Editor, MidiEffect::NoteRepeater, Performance, Person, PersonId, TrackKind,
+    };
+
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: "Anna".into(),
+        colour: None,
+    });
+    let track = editor
+        .add_track(TrackKind::Instrument, "Keys", None)
+        .unwrap();
+    let first = editor
+        .insert_midi_effect(track, NoteRepeater, None)
+        .unwrap();
+    let second = editor
+        .insert_midi_effect(track, NoteRepeater, None)
+        .unwrap();
+    assert_eq!(editor.project().midi_slots(track)[0].id, first);
+    let compile = |editor: &Editor| {
+        let chain = editor.project().midi_chain(track).unwrap();
+        let mut plan = notes_plan(&[]);
+        plan.tracks[0].midi_fx = Some(Arc::new(chain.score(&Performance::default(), None)));
+        plan
+    };
+    let mut rig = fx_rig(compile(&editor));
+    rig.send(Message::Play);
+    rig.play_live(HIT, 60);
+    rig.run(1500, 100);
+    rig.play_live(NoteKind::Off, 60);
+    rig.run(500, 100);
+    assert_eq!(strikes(&rig).len(), 1);
+    editor.move_slot(second, track, 0).unwrap();
+    assert_eq!(editor.project().midi_slots(track)[0].id, second);
+    rig.set_plan(compile(&editor));
+    rig.run(4 * FRAMES_PER_BEAT, 100);
+    assert_eq!(rig.take_log(), []);
 }
 
 #[test]

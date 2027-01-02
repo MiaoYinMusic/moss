@@ -3,8 +3,9 @@
 use crate::tests::playback::clip_with;
 use crate::tests::*;
 use crate::{
-    Automated, Bpm, BuiltIn, ClipTarget, Fit, Loop, NewPrint, NewTake, NewTakes, Passage,
-    PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE, SlotId, Tap,
+    Automated, Bpm, BuiltIn, ClipTarget, Fit, FlexMode, Loop, NewPrint, NewTake, NewTakes,
+    NewVersion, Passage, PassageSound, PrintId, PrintJob, PrintRecipe, Printed, SAMPLE_RATE,
+    SlotId, Tap,
 };
 
 const ANYTHING: fn(&Device) -> bool = |_| true;
@@ -159,6 +160,45 @@ fn what_sounds_the_same_is_printed_once() {
 }
 
 #[test]
+fn a_print_reaches_the_copy_and_what_it_feeds_when_the_original_effect_is_gone() {
+    let (mut band, track, clip, slot) = duet();
+    let ben = &mut band.editors[1];
+    let job = jobs(ben).remove(0);
+    let copy = ben.duplicate_track(track, ANYTHING).unwrap();
+    let empty = ben.duplicate_track(track, ANYTHING).unwrap();
+    let target = ClipTarget {
+        clip,
+        track: copy,
+        start: BAR,
+    };
+    ben.copy_clips(&[target], false).unwrap();
+    let bus = ben.add_track(TrackKind::Bus, "", None).unwrap();
+    ben.set_output(&[copy], bus).unwrap();
+    let listener = ben.audio_track();
+    let compressor = ben
+        .add_slot(listener, built_in(2, "Compressor"), None, None)
+        .unwrap();
+    ben.set_side_chain(&[compressor], Some(bus)).unwrap();
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    anna.remove_slot(slot).unwrap();
+    anna.take_dirty();
+    publish(&mut band.editors[1], &job, 100);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    assert_eq!(exact(anna, copy), [100]);
+    let dirty = anna.take_dirty();
+    assert!(
+        [copy, bus, listener]
+            .iter()
+            .all(|id| dirty.tracks.contains(id))
+    );
+    assert!(!dirty.tracks.contains(&track));
+    assert!(!dirty.tracks.contains(&empty));
+}
+
+#[test]
 fn a_bypassed_effect_needs_no_print_and_muted_regions_neither() {
     let (mut band, track, clip, slot) = duet();
     let ben = &mut band.editors[1];
@@ -199,6 +239,134 @@ fn each_owner_works_on_the_print_before() {
     assert!(jobs(&band.editors[1]).is_empty());
     band.sync_all();
     assert_eq!(jobs(&band.editors[0]).len(), 1);
+}
+
+#[test]
+fn four_owners_hash_the_synth_only_once_each_way_per_passage() {
+    use crate::playback::track_renders::EFFECT_HASH_RUNS;
+
+    for owners in [4, 1] {
+        let mut band = Band::new(owners);
+        let anna = &mut band.editors[0];
+        let track = anna.add_track(TrackKind::Instrument, "", None).unwrap();
+        let synth = Device::Instrument {
+            number: 0,
+            name: "Synth".into(),
+        };
+        let synth = anna.add_slot(track, synth, None, None).unwrap();
+        anna.chords(track, BAR, BAR);
+        for knob in 2000..2020 {
+            anna.add_points(Automated::Knob(synth, knob), &[(0, 0.2), (3 * BAR, 0.8)])
+                .unwrap();
+        }
+        band.sync_all();
+        for index in 0..4 {
+            band.editors[index % owners]
+                .add_slot(track, plugin("Echo", false), None, None)
+                .unwrap();
+            band.sync_all();
+        }
+        let look = |editor: &Editor, file: u8| {
+            EFFECT_HASH_RUNS.set(Some((synth, 0)));
+            let found = exact(editor, track);
+            let (_, count) = EFFECT_HASH_RUNS.replace(None).unwrap();
+            assert_eq!(found, [file]);
+            count
+        };
+        let look_while_files_are_missing = |editor: &Editor, file: u8| {
+            let project = editor.project();
+            let segments = project.segments(track);
+            assert_eq!(segments.len(), owners);
+            let passages = project.passages(track);
+            let mut prints = project.prints_for(&passages[0]);
+            EFFECT_HASH_RUNS.set(Some((synth, 0)));
+            for (index, segment) in segments.iter().rev().enumerate() {
+                let exact = prints.exact(segment);
+                if index == 0 {
+                    assert_eq!(exact.map_or(0, |print| print.file.0[0]), file);
+                }
+                assert!(prints.older(segment, |_| true, |_| false).is_none());
+                assert!(prints.older(segment, |_| true, |_| false).is_none());
+                let older = prints.older(segment, |_| true, |_| exact.is_none());
+                assert!(older.is_none());
+                let available = |file| exact.is_some_and(|print| print.file == file);
+                let older = prints.older(segment, |_| true, available);
+                assert_eq!(
+                    older
+                        .as_ref()
+                        .and_then(|parts| parts.first())
+                        .map(|part| part.file),
+                    exact.map(|print| print.file)
+                );
+            }
+            let (_, count) = EFFECT_HASH_RUNS.replace(None).unwrap();
+            count
+        };
+        let missing = look(&band.editors[0], 0);
+        let looking_while_missing = look_while_files_are_missing(&band.editors[0], 0);
+        for index in 0..owners - 1 {
+            assert_eq!(print(&mut band.editors[index], 100 + index as u8), 1);
+            band.sync_all();
+        }
+        let last = &mut band.editors[owners - 1];
+        EFFECT_HASH_RUNS.set(Some((synth, 0)));
+        let todo = jobs(last);
+        let (_, planning) = EFFECT_HASH_RUNS.replace(None).unwrap();
+        assert_eq!(todo.len(), 1);
+        publish(last, &todo[0], 110);
+        assert_eq!(
+            [
+                missing,
+                looking_while_missing,
+                planning,
+                look(last, 110),
+                look_while_files_are_missing(last, 110),
+            ],
+            [2; 5],
+            "{owners} owners"
+        );
+    }
+}
+
+#[test]
+fn the_next_owner_keeps_using_an_older_print_until_it_is_replaced() {
+    let (mut band, track, _, comp) = duet();
+    let ben = &mut band.editors[1];
+    let end = ben.project().passages(track)[0].end;
+    ben.add_points(
+        Automated::Parameter(comp, 1),
+        &[(end, 0.), (end + BEAT, 1.)],
+    )
+    .unwrap();
+    let current = jobs(ben).remove(0);
+    let old = ben.project().print_of_0_2_13(&current);
+    assert_eq!(old.key.recipe, current.key.recipe);
+    assert_ne!(old.key.effects, current.key.effects);
+    publish(ben, &old, 100);
+    band.sync_all();
+    band.editors[0]
+        .add_slot(track, plugin("Tape", false), None, None)
+        .unwrap();
+    band.sync_all();
+
+    let input =
+        |editor: &Editor, job: &PrintJob| editor.project().print(job.input.unwrap()).unwrap().file;
+    let anna = &mut band.editors[0];
+    let follows_old = jobs(anna).remove(0);
+    assert_eq!(input(anna, &follows_old), hash(100));
+    publish(anna, &follows_old, 101);
+    assert_eq!(exact(anna, track), [0]);
+    assert!(jobs(anna).is_empty());
+
+    publish(&mut band.editors[1], &current, 102);
+    band.sync_all();
+    let anna = &mut band.editors[0];
+    let follows_current = jobs(anna).remove(0);
+    assert_eq!(input(anna, &follows_current), hash(102));
+    assert_eq!(follows_current.key.recipe, follows_old.key.recipe);
+    assert_ne!(follows_current.recipe, follows_old.recipe);
+    publish(anna, &follows_current, 103);
+    assert_eq!(exact(anna, track), [103]);
 }
 
 #[test]
@@ -387,6 +555,257 @@ fn an_effect_of_somebody_else_behind_an_instrument_works_on_its_file() {
     assert!(jobs(&band.editors[1]).is_empty());
 }
 
+fn effects_behind_notes() -> (Band, TrackId, ClipId, NewVersion) {
+    let mut band = Band::new(3);
+    let anna = &mut band.editors[0];
+    let track = anna.synth_track("Serum");
+    let clip = anna.chords(track, BAR, BAR);
+    let project = anna.project();
+    let note_job = project.render_job(project.clip(clip).unwrap()).unwrap();
+    let version = NewVersion {
+        source: note_job.source,
+        is_cut: false,
+        slots: note_job.slots,
+        recipe: note_job.recipe,
+        file: hash(1),
+        gain: 1.0,
+        bpm: project.bpm(),
+        beat_zero: 0,
+        frames: 96_000,
+        length: note_job.length,
+    };
+    band.sync_all();
+    band.editors[1]
+        .add_slot(track, plugin("Comp", false), None, None)
+        .unwrap();
+    band.sync_all();
+    band.editors[2]
+        .add_slot(track, plugin("Tape", false), None, None)
+        .unwrap();
+    band.sync_all();
+    (band, track, clip, version)
+}
+
+#[test]
+fn a_new_file_of_the_same_notes_goes_through_each_effect_owner_once() {
+    let (mut band, track, clip, mut version) = effects_behind_notes();
+    let first = band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    let first_job = jobs(&band.editors[1]).remove(0);
+    publish(&mut band.editors[1], &first_job, 100);
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[2], 101), 1);
+    band.sync_all();
+    assert!(band.editors.iter().all(|e| jobs(e).is_empty()));
+
+    let anna = &mut band.editors[0];
+    let target = |start| ClipTarget { clip, track, start };
+    let pinned = anna.copy_clips(&[target(0)], true).unwrap()[0];
+    anna.pin_version(pinned, Some(first)).unwrap();
+    anna.copy_clips(&[target(2 * BAR)], true).unwrap();
+    let same_file = anna.publish_version(version.clone()).unwrap();
+    assert_ne!(same_file, first);
+    band.sync_all();
+    assert!(band.editors.iter().all(|e| jobs(e).is_empty()));
+
+    version.file = hash(2);
+    let replacement = band.editors[0].publish_version(version).unwrap();
+    band.sync_all();
+    assert!(jobs(&band.editors[0]).is_empty());
+    let todo = jobs(&band.editors[1]);
+    let [job] = &todo[..] else {
+        panic!("{todo:?}");
+    };
+    assert_eq!(job.recipe, first_job.recipe);
+    assert_eq!(job.passage.clips, [clip]);
+    assert!(matches!(
+        job.passage.sound,
+        PassageSound::Notes { version, .. } if version == replacement
+    ));
+    assert!(jobs(&band.editors[2]).is_empty(), "Carla waits for Ben");
+    assert_eq!(exact(&band.editors[0], track), [101; 3]);
+
+    publish(&mut band.editors[1], job, 102);
+    band.sync_all();
+    let carla = &mut band.editors[2];
+    let todo = jobs(carla);
+    let [job] = &todo[..] else {
+        panic!("{todo:?}");
+    };
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(102));
+    publish(carla, job, 103);
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [101, 103, 103]);
+        assert!(jobs(editor).is_empty());
+    }
+
+    let anna = &mut band.editors[0];
+    anna.pin_version(pinned, None).unwrap();
+    assert_eq!(exact(anna, track), [103; 3]);
+    anna.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(anna, track), [101, 103, 103]);
+    anna.redo(crate::UndoScope::Edits).unwrap();
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [103; 3]);
+        assert!(jobs(editor).is_empty());
+    }
+}
+
+#[test]
+fn a_pinned_region_does_not_hide_an_overlapping_alias_that_follows_the_latest_version() {
+    let (mut band, track, clip, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    version.file = hash(2);
+    let replacement = anna.publish_version(version).unwrap();
+    let alias = anna
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: BAR,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    anna.pin_version(clip, Some(replacement)).unwrap();
+    band.sync_all();
+
+    let ben = &band.editors[1];
+    assert_eq!(ben.project().passages(track).len(), 1);
+    let todo = jobs(ben);
+    let [job] = todo.as_slice() else {
+        panic!("{todo:?}");
+    };
+    assert_eq!(job.passage.clips, [clip, alias]);
+}
+
+#[test]
+fn a_print_from_an_older_input_still_needs_the_replaced_notes() {
+    let (mut band, track, clip, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+
+    let anna = &mut band.editors[0];
+    version.file = hash(2);
+    let replacement = anna.publish_version(version).unwrap();
+    let alias = anna
+        .copy_clips(
+            &[ClipTarget {
+                clip,
+                track,
+                start: 0,
+            }],
+            true,
+        )
+        .unwrap()[0];
+    anna.pin_version(alias, Some(replacement)).unwrap();
+    band.sync_all();
+
+    let carla = &mut band.editors[2];
+    let job = jobs(carla).remove(0);
+    assert_eq!(job.passage.clips, [alias]);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(100));
+    publish(carla, &job, 101);
+    band.sync_all();
+
+    assert_eq!(print(&mut band.editors[1], 102), 1);
+    band.sync_all();
+    let carla = &mut band.editors[2];
+    let job = jobs(carla).remove(0);
+    assert_eq!(job.passage.clips, [clip]);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(102));
+    publish(carla, &job, 103);
+    band.sync_all();
+    for editor in &band.editors {
+        assert_eq!(exact(editor, track), [103; 2]);
+        assert!(jobs(editor).is_empty());
+    }
+}
+
+#[test]
+fn a_later_effect_waits_if_a_compatible_print_used_the_replaced_notes_file() {
+    let (mut band, track, _, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    let reverb = Device::BuiltIn(BuiltIn {
+        effect: 3,
+        name: "Reverb".into(),
+    });
+    let slot = ben.add_slot(track, reverb, Some(0), None).unwrap();
+    let end = ben.project().passages(track)[0].end;
+    ben.add_points(Automated::Knob(slot, 11), &[(end, 0.), (end + BEAT, 1.)])
+        .unwrap();
+    let first_job = jobs(ben).remove(0);
+    let old = ben.project().print_of_0_2_13(&first_job);
+    assert_eq!(old.key.recipe, first_job.key.recipe);
+    assert_ne!(old.key.effects, first_job.key.effects);
+    publish(ben, &old, 100);
+    band.sync_all();
+    assert_eq!(
+        print(&mut band.editors[2], 101),
+        1,
+        "the old print can still go in"
+    );
+    band.sync_all();
+
+    version.file = hash(2);
+    band.editors[0].publish_version(version).unwrap();
+    band.sync_all();
+    assert!(jobs(&band.editors[2]).is_empty(), "Carla waits for Ben");
+    assert_eq!(print(&mut band.editors[1], 102), 1);
+    band.sync_all();
+    let carla = &band.editors[2];
+    let job = jobs(carla).remove(0);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(102));
+}
+
+/// Ben may be away for days, or have an older Moss that does not make his print again.
+#[test]
+fn a_new_setting_is_heard_although_an_earlier_effect_has_not_had_the_new_notes() {
+    let (mut band, track, _, mut version) = effects_behind_notes();
+    band.editors[0].publish_version(version.clone()).unwrap();
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[1], 100), 1);
+    band.sync_all();
+    assert_eq!(print(&mut band.editors[2], 101), 1);
+    band.sync_all();
+    version.file = hash(2);
+    band.editors[0].publish_version(version).unwrap();
+    band.sync_all();
+
+    let carla = &mut band.editors[2];
+    let tape = carla.project().slots(track).last().unwrap().id;
+    carla.set_slot_state(tape, hash(50)).unwrap();
+    let job = jobs(carla).remove(0);
+    let input = carla.project().print(job.input.unwrap()).unwrap();
+    assert_eq!(input.file, hash(100));
+    publish(carla, &job, 102);
+    assert_eq!(exact(carla, track), [102]);
+    assert!(jobs(carla).is_empty(), "the rest waits for Ben");
+    band.sync_all();
+
+    assert_eq!(print(&mut band.editors[1], 103), 1);
+    band.sync_all();
+    let carla = &mut band.editors[2];
+    assert_eq!(print(carla, 104), 1);
+    assert_eq!(exact(carla, track), [104]);
+    assert!(jobs(carla).is_empty());
+}
+
 #[test]
 fn an_older_moss_keeps_prints_that_it_does_not_know() {
     let (mut band, ..) = duet();
@@ -536,99 +955,13 @@ fn a_wave_synth_is_printed_in_each_place() {
             let is_moving = number == 3;
             let [first, copy] = recipes(&e);
             assert_eq!(first != copy, is_moving, "{what}");
-            // Its frame in the song is another one.
+            // The first side-chain tail hears the new tempo, and the Wave Synth's copy starts
+            // on a different frame of the song.
             e.add_points(Automated::Tempo, &[(BAR, 90.), (2 * BAR, 120.)])
                 .unwrap();
-            let [still, later] = recipes(&e);
-            assert_eq!(still, first, "{what}");
+            let [first_after, later] = recipes(&e);
+            assert_eq!(first_after != first, steers, "{what}");
             assert_eq!(later != copy, is_moving, "{what}");
-        }
-    }
-}
-
-/// So are the LFOs of a Sampler and what it leaves to chance, but only if they move something.
-#[test]
-fn a_moving_print_belongs_to_its_place() {
-    let mut e = editor(0);
-    let name = "Sampler".to_owned();
-    let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
-    let device = Device::Instrument { number: 2, name };
-    let slot = e.add_slot(track, device, None, None).unwrap();
-    let clip = e.chords(track, 0, BAR);
-    let start = 2 * BAR;
-    let copy = ClipTarget { clip, track, start };
-    e.copy_clips(&[copy], false).unwrap();
-    e.add_slot(track, plugin("Gate", false), None, None)
-        .unwrap();
-    let is_moving = |e: &Editor| {
-        let p = e.project();
-        let segment = &p.segments(track)[0];
-        let recipe = |passage| p.print_recipe(passage, segment).unwrap();
-        let all: Vec<_> = p.passages(track).iter().map(recipe).collect();
-        let [first, copy] = all.try_into().unwrap();
-        first != copy
-    };
-    // Rate, and Mod Wheel to Pitch.
-    for (id, value) in [(2061, 5.), (7060, 3.)] {
-        e.turn_knobs(slot, &[(id, Some(value))]).unwrap();
-        assert!(!is_moving(&e), "{id}");
-    }
-    for id in [7000, 7012, 7024] {
-        e.turn_knobs(slot, &[(id, Some(3.))]).unwrap();
-        assert!(is_moving(&e), "{id}");
-        e.turn_knobs(slot, &[(id, Some(0.))]).unwrap();
-        assert!(!is_moving(&e), "{id}");
-    }
-    let of = Automated::Knob(slot, 7021);
-    e.add_points(of, &[(0, 0.5), (BAR, 0.7)]).unwrap();
-    assert!(is_moving(&e));
-}
-
-/// What a region cuts rings on for 50 ms, and the curves go on with it. For the older instruments
-/// the files that people have must still fit.
-#[test]
-fn a_curve_just_behind_the_end_counts_for_what_goes_with_the_song() {
-    // How long that is at most, by the clock of the song or by the tempo of the region. A print
-    // without a side chain goes by the second.
-    for (bpm, moment) in [(60., BEAT / 10), (120., BEAT / 10), (240., BEAT / 5)] {
-        let all = [0, 2, 3].map(|number| [(number, false), (number, true)]);
-        for (number, is_steered) in all.into_iter().flatten() {
-            let mut e = editor(0);
-            let [lead, kick] = [number, 0].map(|number| {
-                let track = e.add_track(TrackKind::Instrument, "", None).unwrap();
-                let name = "Synth".to_owned();
-                let device = Device::Instrument { number, name };
-                let slot = e.add_slot(track, device, None, None).unwrap();
-                e.chords(track, 0, BAR);
-                (track, slot)
-            });
-            if number == 2 {
-                // An LFO moves this Sampler.
-                e.turn_knobs(lead.1, &[(7000, Some(3.))]).unwrap();
-            }
-            let gate = plugin("Gate", false);
-            let gate = e.add_slot(lead.0, gate, None, None).unwrap();
-            if is_steered {
-                e.set_side_chain(&[gate], Some(kick.0)).unwrap();
-            }
-            e.add_points(Automated::Tempo, &[(BAR, bpm)]).unwrap();
-            let of = Automated::Knob(lead.1, 7);
-            // Level until a while after the end, and then up or down.
-            let mut recipe = |behind, value| {
-                e.group("Draw", |e| {
-                    e.delete_automation(&[of])?;
-                    let points = [(0, 0.5), (BAR + behind, 0.5), (BAR + behind + 1, value)];
-                    e.add_points(of, &points)
-                })
-                .unwrap();
-                let p = e.project();
-                p.print_recipe(&p.passages(lead.0)[0], &p.segments(lead.0)[0])
-                    .unwrap()
-            };
-            let what = format!("{number}, {is_steered}, {bpm} bpm");
-            let is_heard = recipe(moment - 2, 0.2) != recipe(moment - 2, 0.9);
-            assert_eq!(is_heard, number != 0, "{what}");
-            assert_eq!(recipe(moment + 2, 0.2), recipe(moment + 2, 0.9), "{what}");
         }
     }
 }
@@ -1288,30 +1621,71 @@ fn a_moving_fader_gives_the_same_recipe_on_every_computer() {
         panic!("one passage")
     };
     let hash = |text: &str| text.parse::<FileHash>().unwrap().0;
-    let recipes = [job.recipe, job.effects[0].1];
-    assert_eq!(
-        recipes,
-        [
-            "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d",
-            "b9affddd403a9b8d5eb92bfb120771c1c869a2fd8684821087af3bda509d5f3d"
-        ]
-        .map(hash)
-    );
+    let recipe = "0a6b9b8d52a7230f2851f81feb22d0bff2537aa3d04cd8b7c2ef32bea90b368d";
+    assert_eq!(job.key.recipe, hash(recipe));
 
-    // By the real 0.2.11 on a Mac. What it has printed is still right there.
-    [job.recipe, job.effects[0].1] = [
+    // By the real 0.2.11 on a Mac. What it has printed is still found there. But the fader moves on
+    // behind the end, and that version does not say what it did there.
+    [job.key.recipe, job.key.effects[0].1] = [
         "eef23bb8fc6c4e5ac7886ed216817d814c0fd16d0f9d0b075cd5da86ce3b4813",
         "55be5cdc16d67475b1399f2ea51cdb603cdd053068b686b8f919f475531be343",
     ]
     .map(hash);
-    assert!(recipes[0] != job.recipe && recipes[1] != job.effects[0].1);
     publish(&mut e, job, 7);
     let is_mac = cfg!(target_os = "macos");
-    assert_eq!(exact(&e, voice), [if is_mac { 7 } else { 0 }]);
-    assert_eq!(jobs(&e).is_empty(), is_mac);
+    assert_eq!(exact(&e, voice), [0]);
+    assert_eq!(older(&e, voice).is_some(), is_mac);
+    assert_eq!(jobs(&e).len(), 1);
     e.set_clip_gain(&[clip], -6.0).unwrap();
     assert_eq!(exact(&e, voice), [0]);
     assert_eq!(older(&e, voice).is_some(), is_mac);
+}
+
+#[test]
+fn a_side_chain_print_knows_how_far_an_earlier_file_has_played() {
+    let mut e = editor(0);
+    let key = e.audio_track();
+    let clip = e.add_recording(key, two_bars(1), BAR, 0, "").unwrap();
+    e.trim_right(&[(clip, 2 * BAR)]).unwrap();
+    e.add_slot(key, plugin("Reverb", false), None, None)
+        .unwrap();
+    // The recording ends at bar 3, but the print still sounds at the receiving region.
+    assert_eq!(print(&mut e, 3), 1);
+    let track = e.audio_track();
+    let start = 2 * BAR + BEAT;
+    e.add_recording(track, two_bars(2), start, 0, "").unwrap();
+    let gate = e
+        .add_slot(track, plugin("Gate", false), None, None)
+        .unwrap();
+    e.set_side_chain(&[gate], Some(key)).unwrap();
+    let job = |e: &Editor| {
+        jobs(e)
+            .into_iter()
+            .find(|job| job.passage.track == track)
+            .unwrap()
+    };
+    let before = job(&e);
+    e.add_tempo_point(BAR / 2, Bpm::new(90.)).unwrap();
+    e.add_tempo_point(BAR, Bpm::new(120.)).unwrap();
+    assert_eq!(job(&e).recipe, before.recipe);
+    publish(&mut e, &before, 4);
+    assert!(jobs(&e).is_empty());
+
+    // The same detector file has played longer when the receiving region starts.
+    e.add_points(Automated::Tempo, &[(2 * BAR, 90.), (start, 120.)])
+        .unwrap();
+    assert_eq!(exact(&e, key), [3]);
+    assert_eq!(exact(&e, track), [0]);
+    let after = job(&e);
+    assert_eq!(after.key.recipe, before.key.recipe);
+    assert_ne!(after.recipe, before.recipe);
+    publish(&mut e, &after, 5);
+    assert_eq!(exact(&e, track), [5]);
+
+    e.undo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(&e, track), [4]);
+    e.redo(crate::UndoScope::Edits).unwrap();
+    assert_eq!(exact(&e, track), [5]);
 }
 
 fn built_in(effect: u16, name: &str) -> Device {
@@ -1391,15 +1765,15 @@ const DELAY: (u16, &str) = (4, "Delay");
 
 /// Two people with different versions would take each other's files for their own sound.
 #[test]
-fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs() {
+fn an_effect_with_a_new_algorithm_makes_new_files_that_0_2_13_still_finds() {
     for (effect, heard, is_new) in [
-        // Knob 1 is its Auto Gain, which 0.2.13 did not have. The others have an EQ that nobody
-        // has touched.
-        (EQ, false, [true, true, false, false]),
-        (DELAY, false, [true; 4]),
-        (DELAY, true, [true; 4]),
-        (REVERB, false, [true; 4]),
-        (REVERB, true, [true; 4]),
+        // Knob 1 of the one in front of the print is its Auto Gain, which 0.2.13 did not have. In
+        // the instrument's file and on the frozen track, nobody has touched the EQ.
+        (EQ, false, false),
+        (DELAY, false, true),
+        (DELAY, true, true),
+        (REVERB, false, true),
+        (REVERB, true, true),
     ] {
         let (band, ..) = behind(effect, heard);
         let job = jobs(&band.editors[1]).remove(0);
@@ -1411,21 +1785,26 @@ fn an_effect_with_a_new_algorithm_gets_another_recipe_and_the_others_keep_theirs
         e.add_slot(track, device, None, None).unwrap();
         let echo = plugin("Echo", false);
         e.add_slot(track, echo, None, None).unwrap();
+        let old = hashes_of_0_2_13(effect.0, heard);
+        // That version finds the file, but does not take the place of the new one.
+        let stored = [job.key.recipe, job.key.effects[0].1];
+        assert_eq!(stored, [old[0], old[1]], "{effect:?}");
+        let old_print = band.editors[1].project().print_of_0_2_13(&job).key;
+        assert_eq!(stored, [old_print.recipe, old_print.effects[0].1]);
+        assert_ne!(job.key.effects[1], old_print.effects[1], "{effect:?}");
         let now = [
-            job.recipe,
-            job.effects[0].1,
             e.project().recipe(source, track).unwrap().full,
             e.project().freeze_key(track).unwrap().own,
         ];
-        let old = hashes_of_0_2_13(effect.0, heard);
-        for ((now, old), is_new) in now.into_iter().zip(old).zip(is_new) {
-            assert_eq!(now != old, is_new, "{effect:?} {}", FileHash(now));
+        for (now, old) in now.into_iter().zip(&old[2..]) {
+            assert_eq!(now != *old, is_new, "{effect:?} {}", FileHash(now));
         }
     }
 }
 
 /// Freeze of Anna's Reverb or Delay goes on and off at these times, counted from the end of her
-/// region. Its Wet goes down behind the end. The recipe of Ben's plug-in behind that.
+/// region. Its Wet goes down a beat behind the end, where nothing moves without a hold. The recipe
+/// of Ben's plug-in behind that.
 fn recipe_of_a_hold(
     effect: (u16, &str),
     [on, off]: [Ticks; 2],
@@ -1438,7 +1817,7 @@ fn recipe_of_a_hold(
     let end = anna.project().passages(track)[0].end;
     let [on, off] = [end + on, end + off];
     let freeze = [(0, 0.), (on - 1, 0.), (on, 1.), (off - 1, 1.), (off, 0.)];
-    let down = [(end, 1.), (end + BAR, wet)];
+    let down = [(end + BEAT, 1.), (end + BAR, wet)];
     anna.add_points(Automated::Knob(slot, freeze_knob), &freeze)
         .unwrap();
     anna.add_points(Automated::Knob(slot, 11), &down).unwrap();
@@ -1479,9 +1858,10 @@ fn an_old_print_stands_in_until_there_is_a_new_one() {
     let more = [REVERB, DELAY].map(|effect| [(effect, false), (effect, true)]);
     for (effect, heard) in [(EQ, false)].into_iter().chain(more.concat()) {
         let (mut band, track, slot) = behind(effect, heard);
-        let mut job = jobs(&band.editors[1]).remove(0);
+        let job = jobs(&band.editors[1]).remove(0);
+        let job = band.editors[1].project().print_of_0_2_13(&job);
         let old = hashes_of_0_2_13(effect.0, heard);
-        (job.recipe, job.effects[0].1) = (old[0], old[1]);
+        assert_eq!([job.key.recipe, job.key.effects[0].1], [old[0], old[1]]);
         publish(&mut band.editors[1], &job, 100);
         band.sync_all();
         let anna = &band.editors[0];
@@ -1503,6 +1883,71 @@ fn an_old_print_stands_in_until_there_is_a_new_one() {
 }
 
 #[test]
+fn an_old_print_of_slicing_stands_in_until_the_owner_prints_it_again() {
+    let (mut band, track, clip, _) = duet();
+    let anna = &mut band.editors[0];
+    anna.set_follow_tempo(&[clip], true).unwrap();
+    anna.set_track_flex(track, Some(FlexMode::Slicing)).unwrap();
+    anna.set_bpm(Bpm::new(114.).unwrap()).unwrap();
+    band.sync_all();
+
+    let ben = &mut band.editors[1];
+    let job = jobs(ben).remove(0);
+    let old = ben.project().print_of_0_2_13(&job);
+    publish(ben, &old, 100);
+    band.sync_all();
+
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [0]);
+    assert_eq!(older(anna, track).unwrap()[0].file, hash(100));
+    assert!(jobs(anna).is_empty());
+    let ben = &mut band.editors[1];
+    let redo = jobs(ben);
+    assert_eq!(redo.len(), 1);
+    assert_eq!(redo[0].key.recipe, old.key.recipe);
+    assert_ne!(redo[0].key.effects, old.key.effects);
+    publish(ben, &redo[0], 101);
+    assert!(jobs(ben).is_empty());
+    band.sync_all();
+
+    let anna = &band.editors[0];
+    assert_eq!(exact(anna, track), [101]);
+}
+
+#[test]
+fn a_side_chain_hears_the_new_sound_only_when_slicing_stretches_it() {
+    for (mode, bpm, is_new) in [
+        (None, 114., false),
+        (Some(FlexMode::Pitch), 114., false),
+        (Some(FlexMode::Polyphonic), 114., false),
+        (Some(FlexMode::Slicing), 120., false),
+        (Some(FlexMode::Slicing), 114., true),
+    ] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        e.add_recording(track, two_bars(1), 0, 0, "Voice").unwrap();
+        let slot = e
+            .add_slot(track, plugin("Gate", false), None, None)
+            .unwrap();
+        let source = e.audio_track();
+        let clip = e.add_recording(source, two_bars(2), 0, 0, "Beat").unwrap();
+        e.set_follow_tempo(&[clip], true).unwrap();
+        e.set_track_flex(source, mode).unwrap();
+        e.set_bpm(Bpm::new(bpm).unwrap()).unwrap();
+        e.set_side_chain(&[slot], Some(source)).unwrap();
+
+        let now = jobs(&e).remove(0);
+        let old = e.project().print_of_0_2_13(&now);
+        assert_eq!(now.key.recipe, old.key.recipe, "{mode:?} at {bpm}");
+        assert_eq!(
+            now.key.effects != old.key.effects,
+            is_new,
+            "{mode:?} at {bpm}"
+        );
+    }
+}
+
+#[test]
 fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
     let (mut band, track, delay) = behind(DELAY, false);
     let anna = &mut band.editors[0];
@@ -1516,14 +1961,15 @@ fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
         .unwrap();
     band.sync_all();
 
-    let mut job = jobs(&band.editors[1]).remove(0);
+    let job = jobs(&band.editors[1]).remove(0);
+    let job = band.editors[1].project().print_of_0_2_13(&job);
     // 0.2.13 hashed both curves only up to the end of the passage.
     let [recipe, effect] = [
         "157a5c5d4e2cd2bc9ba8c7bc260b5c91905e3b159cf443e6dd3035e5e630d6b3",
         "4e04a0a73486b48ae0c0e125efb3156e82639abebc3b5fafe9dc9e9f7e431e62",
     ]
     .map(|text| text.parse::<FileHash>().unwrap().0);
-    (job.recipe, job.effects[0].1) = (recipe, effect);
+    assert_eq!((job.key.recipe, job.key.effects[0].1), (recipe, effect));
     publish(&mut band.editors[1], &job, 100);
     band.sync_all();
 
@@ -1537,8 +1983,9 @@ fn an_old_print_stands_in_when_a_freeze_curve_goes_on_behind_it() {
 
 /// Hashes of Keys with a device of Moss and one of somebody else behind it: the recipe of its
 /// notes, the key of the frozen track, and, with the device behind a recording in place of
-/// the notes, the recipe of the other plug-in's print.
-fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId)) -> [String; 3] {
+/// the notes, the recipe of the other plug-in's print. The recipe that is stored with this one is
+/// always `stored`, or 0.2.13 would not find the print.
+fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId), stored: &str) -> [String; 3] {
     let device = || {
         Device::BuiltIn(BuiltIn {
             effect,
@@ -1562,6 +2009,7 @@ fn hashes_behind(effect: u16, set_up: impl Fn(&mut Editor, SlotId)) -> [String; 
     set_up(anna, slot);
     band.sync_all();
     let job = jobs(&band.editors[1]).remove(0);
+    assert_eq!(FileHash(job.key.recipe).to_string(), stored, "{effect}");
     [recipe, key, job.recipe].map(|hash| FileHash(hash).to_string())
 }
 
@@ -1595,7 +2043,7 @@ fn a_changed_effect_has_another_recipe() {
         ),
     ];
     for (effect, of_0_2_13) in of_0_2_13 {
-        let now = hashes_behind(effect, |_, _| ());
+        let now = hashes_behind(effect, |_, _| (), of_0_2_13[2]);
         for (now, old) in now.iter().zip(of_0_2_13) {
             assert_ne!(now, old, "{effect}: {now}");
         }
@@ -1613,14 +2061,15 @@ fn a_plain_gain_keeps_its_recipe() {
         "5cb8b179a6f9314ff5e2141e43f4a9fa21f4e4de8dbfb015b636c0d76e0d47bb",
         "4f12136d0e88d4901759fcca768612f161bf42d0e1692e1f7322a15035663800",
     ];
-    assert_eq!(hashes_behind(0, |e, slot| turn(e, slot, 0, -6.)), old);
+    let now = hashes_behind(0, |e, slot| turn(e, slot, 0, -6.), old[2]);
+    assert_eq!(now, old);
     // 0.2.13 hears nothing of number 8, so its own hash would promise the same sound.
     let old = [
         "c8ff2690d94975446d69191ebadbc2f54a00d091982dc1089689f085aed8a250",
         "bde4a7cd3b0b651b3ee583e63c646061996fba414bd07cdceffe32e7d0ab7231",
         "33297cecf1e5ab38b429d7e5548b38f92a18ce6d70f275b636f597499ee99024",
     ];
-    let now = hashes_behind(0, |e, slot| turn(e, slot, 8, -6.));
+    let now = hashes_behind(0, |e, slot| turn(e, slot, 8, -6.), old[2]);
     for (now, old) in now.iter().zip(old) {
         assert_ne!(now, old, "{now}");
     }
@@ -1629,10 +2078,11 @@ fn a_plain_gain_keeps_its_recipe() {
         "eaf2634806a1111bf0417ede3c1b089f60e72d60282832d4927c00fbd5f8e6be",
         "7ad1da1425a2c72d94900c3d588746c3dca5630a2becacc317c2d7715ee129d4",
     ];
-    let now = hashes_behind(0, |e, slot| {
+    let draw = |e: &mut Editor, slot| {
         let line = [(0, 0.25), (4 * BAR, 0.75)];
         e.add_points(Automated::Knob(slot, 8), &line).unwrap();
-    });
+    };
+    let now = hashes_behind(0, draw, old[2]);
     // The file of the notes ends in front of a device that a curve moves.
     assert_eq!(now[0], old[0]);
     for (now, old) in now.iter().zip(old).skip(1) {

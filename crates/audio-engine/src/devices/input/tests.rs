@@ -307,6 +307,84 @@ fn bare_input(channels: u16) -> (AudioInput, OfflineInput) {
     Engine::offline(Plan::default(), RATE).open_offline_input(10_000.0, channels, Duration::ZERO)
 }
 
+#[cfg(target_os = "linux")]
+mod streamed_inputs {
+    use cpal::DeviceDirection::Input;
+
+    use super::*;
+    use crate::devices::{input_devices, test_host};
+
+    #[test]
+    fn the_last_channel_behind_the_first_stream_is_metered_and_recorded() {
+        let id = test_host::MULTI_STREAM;
+        let _host = test_host::install(&[(id, Input)]);
+        let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+
+        let mut take = input.start_take(InputChannels {
+            first: 11,
+            stereo: false,
+        });
+        let mut frames = [[0.0; 12]; 2];
+        frames[0][11] = 0.5;
+        frames[1][11] = -0.25;
+        test_host::record_a_buffer(&mut frames);
+        let mut levels = [0.0; 12];
+        levels[11] = 0.5;
+        assert_eq!(input.take_levels(), levels);
+        assert_eq!(read_all(&mut take), [0.5, -0.25]);
+    }
+
+    /// The input menu of a track goes by the list, and by the input while it is open. It must
+    /// not become shorter when somebody turns on monitoring.
+    #[test]
+    fn an_open_input_has_as_many_channels_as_the_list_names() {
+        let id = test_host::MULTI_STREAM;
+        let _host = test_host::install(&[(id, Input)]);
+        let listed = || {
+            let device = input_devices().into_iter().find(|d| d.id == id);
+            device.unwrap().channels
+        };
+        assert_eq!(listed(), 12);
+        let input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+        assert_eq!((listed(), input.info().channels), (12, 12));
+        drop(input);
+        assert_eq!(listed(), 12);
+    }
+
+    #[test]
+    fn a_device_that_refuses_all_its_channels_records_on_its_first_stream() {
+        let id = test_host::FIRST_STREAM_ONLY;
+        let _host = test_host::install(&[(id, Input)]);
+        let mut input = open(Some(id), 256, Arc::default(), Arc::default()).unwrap();
+        assert_eq!(test_host::refused_inputs(), [12]);
+        assert_eq!(input.info().channels, 2);
+
+        let mut take = input.start_take(STEREO);
+        test_host::record_a_buffer(&mut [[0.25, -0.5], [0.5, -0.25]]);
+        assert_eq!(read_all(&mut take), [0.25, -0.5, 0.5, -0.25]);
+    }
+
+    /// Most devices have one stream only. A second try would only take longer.
+    #[test]
+    fn a_device_with_one_stream_that_does_not_open_is_asked_once() {
+        let id = test_host::BUSY;
+        let _host = test_host::install(&[(id, Input)]);
+        assert!(open(Some(id), 256, Arc::default(), Arc::default()).is_err());
+        assert_eq!(test_host::refused_inputs(), [2]);
+    }
+}
+
+#[test]
+fn silent_buffers_are_counted_from_the_first_one() {
+    let (input, mut feed) = bare_input(1);
+    assert_eq!(input.buffers(), 0);
+    feed.feed(&[0.0; 100], ms(0));
+    assert_eq!(input.buffers(), 1);
+    feed.feed(&[0.0; 100], ms(10));
+    assert_eq!(input.buffers(), 2);
+    assert_eq!(input.take_levels(), [0.0]);
+}
+
 const MONO: InputChannels = InputChannels {
     first: 0,
     stereo: false,
@@ -342,6 +420,105 @@ fn lost_buffers_become_silence_of_the_same_length() {
     assert_eq!((samples[500], samples[600]), (3.0, 4.0));
     assert_eq!(take.handle().lost_frames(), 300);
     assert_eq!(take.handle().frames(), 700);
+}
+
+/// Buffers of 128 frames take 2.7 ms at 48 kHz.
+const SMALL: u64 = 128;
+
+/// When this frame comes out of the hardware, if the clock is off by `shift` nanoseconds.
+fn time_of(frame: u64, shift: i64) -> u64 {
+    let nanos = 1_000_000_000 + (frame as f64 / RATE * 1e9) as u64;
+    host_time_from_nanos(nanos.saturating_add_signed(shift))
+}
+
+/// macOS leaves out less than 5 ms when a small buffer is late, and says so before the next one.
+/// Without silence in its place, all that follows was a little early, each time a little more.
+#[test]
+fn short_lost_buffers_become_silence_of_the_same_length() {
+    let (mut input, mut feed) =
+        Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+    let mut take = input.start_take(MONO);
+    let mut has_lost = false;
+    for number in 0..100 {
+        if number % 10 == 5 {
+            has_lost = true;
+            continue;
+        }
+        if std::mem::take(&mut has_lost) {
+            feed.overload();
+        }
+        let mut buffer = [0.25; SMALL as usize];
+        if number == 99 {
+            buffer[0] = 1.0;
+        }
+        feed.feed(&buffer, time_of(number * SMALL, 0));
+    }
+    let samples = read_all(&mut take);
+    assert_eq!(samples.len() as u64, 100 * SMALL);
+    let click = samples.iter().position(|sample| *sample == 1.0);
+    assert_eq!(click, Some(99 * SMALL as usize));
+    let lost = 5 * SMALL as usize..6 * SMALL as usize;
+    assert!(samples[lost].iter().all(|sample| *sample == 0.0));
+    assert_eq!(take.handle().lost_frames(), 10 * SMALL);
+}
+
+/// Silence in a good recording would be worse than a short hole that nobody has filled.
+#[test]
+fn a_shaky_clock_loses_nothing() {
+    // How far the clock is off, and whether macOS says now and then that a buffer was late.
+    for (jitter, has_overloads) in [(2_400_000, false), (600_000, true)] {
+        let (mut input, mut feed) =
+            Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+        let mut take = input.start_take(MONO);
+        let mut fed = Vec::new();
+        for number in 0..3_000 {
+            if has_overloads && number % 7 == 0 {
+                feed.overload();
+            }
+            let shift = match number * 7_919 % 3 {
+                0 => jitter,
+                1 => 0,
+                _ => -jitter,
+            };
+            let buffer = [(number + 1) as f32; SMALL as usize];
+            // And the clock of the device is slower than that of the computer.
+            let drift = (number * SMALL) as f64 / RATE * 200e-6;
+            feed.feed(
+                &buffer,
+                time_of(number * SMALL, shift + (drift * 1e9) as i64),
+            );
+            fed.extend(buffer);
+        }
+        assert!(read_all(&mut take) == fed, "{jitter} ns");
+        assert_eq!(take.handle().lost_frames(), 0, "{jitter} ns");
+    }
+}
+
+/// One report is about one hole. The buffers after it are as shaky as ever.
+#[test]
+fn an_overload_counts_for_the_next_buffer_only() {
+    let (mut input, mut feed) =
+        Engine::offline(Plan::default(), RATE).open_offline_input(RATE, 1, Duration::ZERO);
+    let mut take = input.start_take(MONO);
+    feed.overload();
+    for number in 0..100 {
+        // Late by more than half a buffer, but not one after another.
+        let shift = if number % 2 == 1 { 2_400_000 } else { 0 };
+        feed.feed(&[0.5; SMALL as usize], time_of(number * SMALL, shift));
+    }
+    assert_eq!(read_all(&mut take).len() as u64, 100 * SMALL);
+    assert_eq!(take.handle().lost_frames(), 0);
+}
+
+/// Only macOS says it before the buffer that comes late.
+#[test]
+fn an_overload_of_the_device_reaches_the_next_buffer() {
+    let (input, _feed) = bare_input(1);
+    let (monitor, shared) = (&input.monitor, &input.shared);
+    let denied = AtomicBool::new(false);
+    stream_error(ErrorKind::Xrun, monitor, shared, &denied);
+    assert_eq!(shared.overloaded.load(Relaxed), cfg!(target_os = "macos"));
+    assert!(input.is_connected());
 }
 
 #[test]
@@ -530,4 +707,14 @@ fn a_lost_input_device_disconnects_the_input() {
     assert!(!realtime_denied.load(Relaxed));
     assert!(!input.is_connected());
     assert!(input.monitor.lost.load(Acquire));
+}
+
+#[test]
+fn a_script_opens_only_the_inputs_of_the_virtual_interface() {
+    let only = Some(&"moss-test:");
+    assert!(may_open("moss-test:six-pairs", only));
+    assert!(!may_open("BuiltInMicrophoneDevice", only));
+    // An input that does not tell its ID.
+    assert!(!may_open("", only));
+    assert!(may_open("BuiltInMicrophoneDevice", None));
 }

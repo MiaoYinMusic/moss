@@ -25,7 +25,7 @@ pub mod workspace;
 
 mod cards;
 mod export_dialog;
-mod missing_files;
+pub(crate) mod missing_files;
 pub mod new_stack;
 pub mod new_track;
 mod template_dialog;
@@ -42,15 +42,16 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     App, Bounds, Context, DismissEvent, Div, Entity, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, Pixels, Point, Render, SharedString,
-    StyleRefinement, Task, Window, div, prelude::*, px,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    Render, SharedString, StyleRefinement, Task, Window, div, prelude::*, px,
 };
+use moss_media_files::{MediaError, midi_file};
 use moss_project_model::{
     Automated, OverlappingAudio, OverlappingMidi, SendId, SlotId, Ticks, TrackId, TrackKind,
 };
 use moss_project_session::{
-    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MissingFiles, Notice, Offer, Session,
-    ShareTarget, SharingStatus,
+    Audition, Changed, KEYBOARD_TRANSPOSE, Meters, MidiImport, Notice, Offer, Session,
+    SessionError, ShareTarget, SharingStatus,
 };
 use moss_ui_kit::words;
 
@@ -64,7 +65,7 @@ use crate::mixer::channel_strip::StripEvent;
 use crate::musical_typing::{MusicalTyping, TypingEvent};
 use crate::piano_roll::{PianoRoll, RollEvent};
 use crate::presenters::audio::Audio;
-use crate::presenters::effects::Effects;
+use crate::presenters::effects::{self, Effects};
 use crate::presenters::library::Library;
 use crate::presenters::mixing::Mixing;
 use crate::presenters::notes::Notes;
@@ -89,7 +90,7 @@ use crate::project_window::workspace::{Command, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
-use crate::{application, file_dialogs, widgets, widgets::theme};
+use crate::{application, file_dialogs, interface_size, widgets, widgets::theme};
 
 /// How often the session is looked after.
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(10);
@@ -109,9 +110,14 @@ enum ImportFrom {
     Drop(Placement),
 }
 
+enum ImportFile {
+    Audio(PathBuf),
+    Midi(PathBuf, Result<MidiImport, SessionError>),
+}
+
 pub struct ProjectWindow {
     pub focus: FocusHandle,
-    mixer_focus: FocusHandle,
+    pub(crate) mixer_focus: FocusHandle,
     pub document: Entity<Workspace>,
     pub timeline: Entity<Timeline>,
     pub layout: Layout,
@@ -133,6 +139,8 @@ pub struct ProjectWindow {
 
     /// Levels and load with a slow fall, so short peaks stay readable.
     pub meters: Meters,
+    late_blocks: u64,
+    late_track: Option<String>,
     last_dropout: Option<Instant>,
     /// The sound was interrupted a short while ago.
     pub has_dropouts: bool,
@@ -163,6 +171,9 @@ pub struct ProjectWindow {
     hidden_windows: Vec<SlotId>,
 
     saved: SavedWindow,
+    display: Option<[u8; 16]>,
+    /// What the disk refused, and the person was told.
+    not_saved: Option<SavedWindow>,
     saved_at: Instant,
     title: String,
     pub title_row: title_row::TitleRow,
@@ -372,6 +383,18 @@ impl ProjectWindow {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.on_focus_lost(window, Self::return_focus).detach();
+        let display = |window: &Window, cx: &App| {
+            // X11 gives every screen a nil UUID.
+            window
+                .display(cx)
+                .and_then(|display| display.uuid().ok())
+                .filter(|uuid| !uuid.is_nil())
+                .map(|uuid| uuid.into_bytes())
+        };
+        cx.observe_window_display(window, move |this, window, cx| {
+            this.display = display(window, cx);
+        })
+        .detach();
         ask_to_connect(&document, window, cx);
         offer_recordings(&document, window, cx);
         let housekeeping = cx.spawn_in(window, async move |this, cx| {
@@ -403,6 +426,8 @@ impl ProjectWindow {
             share_dialog: None,
             bounce_dialog: None,
             meters: Meters::default(),
+            late_blocks: 0,
+            late_track: None,
             last_dropout: None,
             has_dropouts: false,
             output_problem: output_problem(w.session()),
@@ -424,7 +449,9 @@ impl ProjectWindow {
             count_in_bars: w.session().preferences().count_in_bars.clamp(1, 2) as u8,
             hidden_windows: Vec::new(),
             saved,
-            saved_at: Instant::now(),
+            display: display(window, cx),
+            not_saved: None,
+            saved_at: cx.background_executor().now(),
             title: application::title(w, cx),
             title_row: Default::default(),
             alternatives,
@@ -463,8 +490,17 @@ impl ProjectWindow {
             self.import_errors.clear();
         }
         self.tell_views(&changed, cx);
+        let effects = &mut self.effects;
+        let problem = self.document.update(cx, |w, cx| {
+            effects.poll_listening(w.session_mut(), cx);
+            effects.poll_order(w.session_mut(), cx)
+        });
+        if let Some(problem) = problem {
+            self.complain(problem, cx);
+        }
+        let shows_card = self.shows_card(cx);
         self.alternatives
-            .update(cx, |pictures, cx| pictures.tick(&changed, cx));
+            .update(cx, |pictures, cx| pictures.tick(&changed, shows_card, cx));
         if self.check_together_popup(cx) {
             cx.notify();
         }
@@ -516,7 +552,7 @@ impl ProjectWindow {
             self.save_live_settings(cx);
         }
         // The view moves with the playhead. Where it stops is what counts.
-        if self.saved_at.elapsed() >= SAVE_INTERVAL && !playing {
+        if !playing && now.duration_since(self.saved_at) >= SAVE_INTERVAL {
             self.save_window(window, cx);
         }
         if let Some(bench) = self.timeline.read(cx).bench.as_ref()
@@ -604,6 +640,7 @@ impl ProjectWindow {
 
     fn read_meters(&mut self, cx: &mut Context<Self>) {
         let new = (self.document).update(cx, |w, cx| {
+            self.effects.hands(w.session_mut(), cx);
             self.effects.frame(w.session(), cx);
             self.mixing.frame(w.session(), cx)
         });
@@ -622,14 +659,30 @@ impl ProjectWindow {
             load: fall(old.load, new.load),
             underruns: new.underruns,
         };
-        if new.underruns > old.underruns {
-            self.last_dropout = Some(Instant::now());
+        let session = self.document.read(cx).session();
+        let (late, track) = session.plugin_dropouts();
+        let name = match track {
+            Some(TrackId::OUTPUT) => Some(t!("Stereo Out")),
+            Some(id) => session.project().track(id).map(|track| track.name.as_str()),
+            None => None,
+        };
+        let track_changed = self.late_track.as_deref() != name;
+        if track_changed {
+            self.late_track = name.map(str::to_owned);
         }
-        let last = self.last_dropout;
-        let has_dropouts = last.is_some_and(|at| at.elapsed() < DROPOUTS_SHOWN);
+        let old_late = std::mem::replace(&mut self.late_blocks, late);
+        let now = cx.background_executor().now();
+        if new.underruns > old.underruns || late > old_late {
+            self.last_dropout = Some(now);
+        }
+        let has_dropouts = self
+            .last_dropout
+            .is_some_and(|at| now - at < DROPOUTS_SHOWN);
         let had_dropouts = std::mem::replace(&mut self.has_dropouts, has_dropouts);
         if (self.meters.levels, self.meters.underruns, has_dropouts)
             != (old.levels, old.underruns, had_dropouts)
+            || late != old_late
+            || track_changed
         {
             cx.notify();
         }
@@ -667,35 +720,50 @@ impl ProjectWindow {
     // ---- what comes back with the project ----------------------------------
 
     fn save_window(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.saved_at = Instant::now();
         let w = self.document.read(cx);
         let transport = w.session().transport();
-        let Bounds { origin, size } = window.window_bounds().get_bounds();
+        let (cycle, cycle_is_on) = w.session().personal_cycle();
+        let factor = interface_size::of(cx);
+        let bounds = window.window_bounds().get_bounds();
+        let Bounds { origin, size } = bounds.map(|v| factor.to_system(v));
+        // Only changes that can be saved should write window state.
+        let mut layout = self.layout.clone();
+        layout.show_lower(layout.lower);
         let state = SavedWindow {
             stacks: w.session().stack_view.clone(),
             playhead: w.session().resting_playhead() as Ticks,
-            layout: self.layout.clone(),
+            layout,
             view: self.timeline.read(cx).view(),
-            cycle: transport.cycle,
-            cycle_is_on: transport.cycle_is_on,
+            cycle,
+            cycle_is_on,
             punch: transport.punch,
             punch_is_on: transport.punch_is_on,
             metronome: transport.metronome,
             master_db: w.session().master_volume(),
             track: w.selection().track.map(TrackId::raw),
             bounds: Some([origin.x, origin.y, size.width, size.height].map(f32::from)),
+            display: self.display,
         };
-        if state == self.saved {
-            return;
+        if state != self.saved {
+            let bytes = state.write();
+            let extra = state.write_extra();
+            self.document.update(cx, |w, cx| {
+                match w.session_mut().set_window_state_with_extra(bytes, extra) {
+                    Ok(()) => {
+                        self.saved = state;
+                        self.not_saved = None;
+                    }
+                    // It tries again every second.
+                    Err(error) => {
+                        if self.not_saved.replace(state.clone()) != Some(state) {
+                            w.complain(error, cx);
+                        }
+                    }
+                }
+            });
         }
-        let bytes = state.write();
-        let extra = state.write_extra();
-        self.saved = state;
-        self.document.update(cx, |w, cx| {
-            if let Err(error) = w.session_mut().set_window_state_with_extra(bytes, extra) {
-                w.complain(error, cx);
-            }
-        });
+        // A refused replacement on Windows can take the whole interval.
+        self.saved_at = cx.background_executor().now();
     }
 
     fn keep_live_settings(&mut self, cx: &mut Context<Self>) {
@@ -835,7 +903,27 @@ impl ProjectWindow {
     }
 
     fn panel_event(&mut self, event: &PanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Who tries a preset knows that a number for the knobs of before is of no use.
+        if let PanelEvent::StopListening { slot }
+        | PanelEvent::TryPreset { slot, .. }
+        | PanelEvent::LoadPreset { slot, .. }
+        | PanelEvent::Preset(slot, _) = *event
+        {
+            self.effects.stop_listening(SlotId::from_raw(slot), cx);
+        }
         match *event {
+            PanelEvent::MatchLoudness { slot } => {
+                let (effects, slot) = (&mut self.effects, SlotId::from_raw(slot));
+                self.document
+                    .update(cx, |w, cx| effects.match_loudness(w.session(), slot, cx));
+            }
+            PanelEvent::SetThreshold { slot, band } => {
+                let (effects, slot) = (&mut self.effects, SlotId::from_raw(slot));
+                self.document.update(cx, |w, cx| {
+                    effects.set_threshold(w.session(), slot, band, cx)
+                });
+            }
+            PanelEvent::StopListening { .. } => {}
             PanelEvent::DropSamples(ref files) => {
                 if files::samples(files.paths()) {
                     self.dropped(files, window, cx);
@@ -857,10 +945,31 @@ impl ProjectWindow {
                 let popup = Popup::Knob(of);
                 self.open_menu(&OpenMenu { popup, at }, window, cx);
             }
-            // Nothing in the project changes before the button is released.
+            PanelEvent::SavePreset { slot, .. } => {
+                let result = self.document.update(cx, |w, cx| {
+                    w.attempt(cx, |session| Effects::event(session, event))
+                });
+                let result = result.map_err(|error| error.to_string());
+                (self.effects.panels).update(cx, |panels, cx| {
+                    panels.saved(slot, result, window, cx);
+                });
+                crate::effect_panel::refresh_presets(cx);
+            }
+            PanelEvent::AddSamples(..)
+            | PanelEvent::AddTurns(..)
+            | PanelEvent::ReplaceSample(..)
+            | PanelEvent::FindLoop(..)
+            | PanelEvent::MapByPitch(..) => self.order_samples(event.clone(), cx),
+            PanelEvent::Complain(ref why) => {
+                self.document.update(cx, |w, cx| w.complain(why, cx));
+            }
+            // A held value is local. If it keeps a trial, the next tick reports that edit.
             PanelEvent::Turn {
                 finished: false, ..
-            } => self.document.update(cx, |w, cx| {
+            }
+            | PanelEvent::HoldZone(..)
+            | PanelEvent::HoldSlices(..)
+            | PanelEvent::DropZones => self.document.update(cx, |w, cx| {
                 if let Err(problem) = Effects::event(w.session_mut(), event) {
                     w.complain(problem, cx);
                 }
@@ -869,6 +978,51 @@ impl ProjectWindow {
                 w.change(cx, |session| Effects::event(session, event));
             }),
         }
+        let session = self.document.read(cx).session();
+        let changed = match *event {
+            PanelEvent::LoadPreset { slot, .. }
+            | PanelEvent::TryPreset { slot, .. }
+            | PanelEvent::SavePreset { slot, .. }
+            | PanelEvent::NamePreset { slot, .. } => Some(SlotId::from_raw(slot)),
+            _ => (event.zone()).and_then(|id| Some(session.project().zone(id)?.0)),
+        };
+        if let Some(slot) = changed {
+            let data = effects::panel(session, slot);
+            self.effects.answered(data, cx);
+        }
+    }
+
+    /// What a Sampler's window orders and what takes its time. The files come from a dialog.
+    fn order_samples(&mut self, event: PanelEvent, cx: &mut Context<Self>) {
+        if self.effects.is_ordered(&event) {
+            return self.effects.end_order(cx);
+        }
+        if matches!(event, PanelEvent::FindLoop(..) | PanelEvent::MapByPitch(..)) {
+            return self.begin_order(&event, Vec::new(), cx);
+        }
+        let wanted = match event {
+            PanelEvent::ReplaceSample(..) => file_dialogs::Wanted::Sample,
+            _ => file_dialogs::Wanted::Audio,
+        };
+        let files = file_dialogs::open(wanted, cx);
+        cx.spawn(async move |this, cx| {
+            let result = files.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(paths) if paths.is_empty() => {}
+                Ok(paths) => this.begin_order(&event, paths, cx),
+                Err(problem) => this.complain(problem, cx),
+            });
+        })
+        .detach();
+    }
+
+    fn begin_order(&mut self, event: &PanelEvent, files: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let effects = &mut self.effects;
+        self.document.update(cx, |w, cx| {
+            if !w.is_closed() {
+                w.bridge(cx, |session, cx| effects.order(session, event, files, cx));
+            }
+        });
     }
 
     pub fn region_event(&mut self, event: &RegionEvent, cx: &mut Context<Self>) {
@@ -926,8 +1080,7 @@ impl ProjectWindow {
             }
         });
         if matches!(event, RollEvent::Close) && self.layout.lower == Some(Lower::Editor) {
-            self.layout.lower = None;
-            self.focus_tracks(window, cx);
+            self.close_lower(window, cx);
         }
     }
 
@@ -1140,10 +1293,12 @@ impl ProjectWindow {
         self.document.update(cx, |w, cx| {
             w.change(cx, Session::save);
         });
-        self.people.saved();
     }
 
     pub fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.document.read(cx).saving_as {
+            return;
+        }
         let panel = projects::save_as_panel(self.document.read(cx).session(), cx);
         // Choosing it again ends the wait of the last time.
         self.saving_as = Some(cx.spawn_in(window, async move |this, cx| {
@@ -1167,18 +1322,10 @@ impl ProjectWindow {
                     return;
                 }
                 application::ask_to_leave(application::Leaving::SaveAs, cx, move |cx| {
-                    document.update(cx, |w, cx| {
-                        let save = |s: &mut Session| {
-                            // Another one can have gone missing while the question was open.
-                            let MissingFiles { coming, nobody, .. } = s.missing_files();
-                            let mut missing = coming.union(&nobody);
-                            let as_it_is = missing.all(|file| without.contains(file));
-                            s.save_as_confirmed(&path, as_it_is)
-                        };
-                        if !w.is_closed() && w.change(cx, save).is_some() {
-                            application::remember(w.session(), cx);
-                        }
-                    });
+                    if document.read(cx).is_closed() {
+                        return;
+                    }
+                    application::save_project_as(document, &path, &without, cx);
                 });
             });
         }));
@@ -1212,40 +1359,96 @@ impl ProjectWindow {
     }
 
     fn import(&mut self, paths: &[PathBuf], from: ImportFrom, cx: &mut Context<Self>) {
-        if paths.is_empty() {
+        let w = self.document.read(cx);
+        if paths.is_empty() || w.is_closed() {
             return;
         }
-        self.document.update(cx, |w, cx| {
-            if w.is_closed() {
-                return;
-            }
-            let (mut audio_track, audio_at, midi_at, midi_only) = match from {
-                ImportFrom::Panel(wanted) => {
-                    let track = w.selection().track.filter(|id| {
-                        w.project()
-                            .track(*id)
-                            .is_some_and(|t| t.kind == TrackKind::Audio)
-                    });
-                    let tick = w.playhead().max(0.0);
-                    (
+        let (placement, midi_only) = match from {
+            ImportFrom::Panel(wanted) => {
+                let track = w.selection().track.filter(|id| {
+                    w.project()
+                        .track(*id)
+                        .is_some_and(|t| t.kind == TrackKind::Audio)
+                });
+                let tick = w.playhead().max(0.0);
+                (
+                    Placement {
                         track,
-                        tick as Ticks,
-                        files::midi_start(tick, w.project().bars()),
-                        wanted == file_dialogs::Wanted::Midi,
-                    )
+                        audio: tick as Ticks,
+                        midi: files::midi_start(tick, w.project().bars()),
+                    },
+                    wanted == file_dialogs::Wanted::Midi,
+                )
+            }
+            ImportFrom::Drop(placement) => (placement, false),
+        };
+        if !midi_only && !paths.iter().any(|path| is_midi(path)) {
+            self.place_import(paths.iter().cloned().map(ImportFile::Audio), placement, cx);
+            return;
+        }
+
+        let project = w.session().path();
+        let alternative = w.session().editor().alternative();
+        let paths = paths.to_vec();
+        let at = placement.midi;
+        #[cfg(test)]
+        let gate = cx.try_global::<MidiFileGate>().cloned();
+        cx.spawn(async move |this, cx| {
+            let files = cx
+                .background_spawn(async move {
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        gate.wait().await;
+                    }
+                    paths
+                        .into_iter()
+                        .map(|path| {
+                            if midi_only || is_midi(&path) {
+                                let midi = MidiImport::read(&path, at);
+                                ImportFile::Midi(path, midi)
+                            } else {
+                                ImportFile::Audio(path)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let w = this.document.read(cx);
+                if !w.is_closed()
+                    && w.session().path() == project
+                    && w.session().editor().alternative() == alternative
+                {
+                    // Let MIDI set the conductor before a session tick can land queued audio.
+                    this.place_import(files, placement, cx);
                 }
-                ImportFrom::Drop(p) => (p.track, p.audio, p.midi, false),
-            };
+            });
+        })
+        .detach();
+    }
+
+    fn place_import(
+        &mut self,
+        files: impl IntoIterator<Item = ImportFile>,
+        placement: Placement,
+        cx: &mut Context<Self>,
+    ) {
+        let mut audio_track = placement.track;
+        self.document.update(cx, |w, cx| {
             let mut imported = Vec::new();
             w.change(cx, |session| {
-                for path in paths {
-                    let result = if midi_only || is_midi(path) {
-                        session
-                            .import_midi_file(path, midi_at)
-                            .map(|ids| imported.extend(ids))
-                    } else {
-                        // Only the first audio file takes the row under the pointer.
-                        session.import_audio(path, audio_track.take(), audio_at)
+                for file in files {
+                    let (path, result) = match file {
+                        ImportFile::Midi(path, midi) => {
+                            let result = midi.and_then(|midi| session.import_midi(&path, midi));
+                            (path, result.map(|ids| imported.extend(ids)))
+                        }
+                        ImportFile::Audio(path) => {
+                            // Only the first audio file takes the row under the pointer.
+                            let result =
+                                session.import_audio(&path, audio_track.take(), placement.audio);
+                            (path, result)
+                        }
                     };
                     if let Err(error) = result {
                         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -1256,7 +1459,7 @@ impl ProjectWindow {
                         ));
                     }
                 }
-                Ok::<_, moss_project_session::SessionError>(())
+                Ok::<_, SessionError>(())
             });
             if let Some(first) = imported.first().and_then(|id| w.project().clip(*id)) {
                 w.select(Some(first.track), imported, cx);
@@ -1284,46 +1487,96 @@ impl ProjectWindow {
         let clips: Vec<_> = w.midi_selection().collect();
         let editor = w.session().editor();
         let (song, song_name) = (editor.alternative(), editor.alternative_name());
-        let folder = w
-            .session()
-            .path()
-            .and_then(|p| p.parent().map(Path::to_owned))
+        let project = w.session().path();
+        let folder = project
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
             .or_else(std::env::home_dir)
             .unwrap_or_default();
         let name = format!("{}.mid", w.project().name());
         let panel = file_dialogs::save(&folder, &name, cx);
+        #[cfg(test)]
+        let gate = cx.try_global::<MidiFileGate>().cloned();
         cx.spawn(async move |this, cx| {
-            let result = panel.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Some(chosen)) => {
-                    let path = midi_path(&chosen);
-                    if path != chosen && path.exists() {
-                        this.complain(
-                            n!(
-                                "That MIDI file already exists. Choose its full name to replace it."
-                            )
-                            .0,
+            let chosen = match panel.await {
+                Ok(Some(chosen)) => chosen,
+                Ok(None) => return,
+                Err(problem) => {
+                    let _ = this.update(cx, |this, cx| this.complain(problem, cx));
+                    return;
+                }
+            };
+            let prepared = this.update(cx, |this, cx| {
+                this.document.update(cx, |w, cx| {
+                    if w.is_closed() {
+                        return None;
+                    }
+                    if w.session().path() != project {
+                        w.complain(
+                            n!("The project changed. Export the MIDI file again.").0,
                             cx,
                         );
+                        return None;
+                    }
+                    // The same regions can have other notes there.
+                    if w.session().editor().alternative() != song {
+                        let text = n!(
+                            "Nothing was exported, because another alternative is open now. Open “{alternative}” and export again.",
+                            alternative = song_name
+                        );
+                        w.complain(text, cx);
+                        return None;
+                    }
+                    w.dismiss_notice(cx);
+                    match w.session().prepare_midi_export(&clips) {
+                        Ok(prepared) => Some(prepared),
+                        Err(problem) => {
+                            w.complain(problem, cx);
+                            None
+                        }
+                    }
+                })
+            });
+            let Ok(Some((midi, notice))) = prepared else {
+                return;
+            };
+            let result = cx
+                .background_spawn(async move {
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        gate.wait().await;
+                    }
+                    let path = midi_path(&chosen);
+                    if path == chosen {
+                        return midi_file::write(&path, &midi).map_err(SessionError::from);
+                    }
+                    match midi_file::write_new(&path, &midi) {
+                        Err(MediaError::Io(error))
+                            if error.kind() == std::io::ErrorKind::AlreadyExists =>
+                        {
+                            Err(n!("That MIDI file already exists. Choose its full name to replace it.")
+                                .0
+                                .into())
+                        }
+                        result => result.map_err(SessionError::from),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.document.update(cx, |w, cx| {
+                    if w.is_closed() {
                         return;
                     }
-                    this.document.update(cx, |w, cx| {
-                        if w.is_closed() {
-                            return;
+                    match (result, notice) {
+                        (Err(problem), _) => w.complain(problem, cx),
+                        (Ok(()), Some(notice)) => {
+                            w.notices.tell(notice);
+                            cx.notify();
                         }
-                        // The same regions can have other notes there.
-                        if w.session().editor().alternative() != song {
-                            let text = n!(
-                                "Nothing was exported, because another alternative is open now. Open “{alternative}” and export again.",
-                                alternative = song_name
-                            );
-                            return w.complain(text, cx);
-                        }
-                        w.change(cx, |s| s.export_midi_file_with_notice(&clips, &path));
-                    });
-                }
-                Ok(None) => {}
-                Err(problem) => this.complain(problem, cx),
+                        (Ok(()), None) => {}
+                    }
+                });
             });
         })
         .detach();
@@ -1345,7 +1598,10 @@ impl ProjectWindow {
             && files::samples(files.paths())
         {
             self.document.update(cx, |w, cx| {
-                w.change(cx, |s| s.add_zones_from_files(target, files.paths()));
+                w.change(cx, |s| {
+                    s.keep_tried()?;
+                    s.add_zones_from_files(target, files.paths())
+                });
             });
             return;
         }
@@ -1372,6 +1628,10 @@ impl ProjectWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // What somebody hears goes into the file. A command of the menu bar is no click outside.
+        if self.document.read(cx).session().slot_tried().is_some() {
+            (self.document).update(cx, |w, cx| w.change(cx, Session::keep_tried));
+        }
         cx.subscribe_in(
             &dialog,
             window,
@@ -1439,38 +1699,54 @@ impl ProjectWindow {
     }
 
     pub fn toggle_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
-        if self.layout.lower != Some(lower) {
-            return self.open_lower(lower, window, cx);
-        }
-        // Also ends what is heard of a note that is being held.
-        self.roll_event(&RollEvent::Close, window, cx);
-        self.leave_mixer(cx);
-        self.layout.lower = None;
-        self.focus_tracks(window, cx);
-    }
-
-    fn leave_mixer(&mut self, cx: &mut Context<Self>) {
-        if self.layout.lower == Some(Lower::Mixer) {
-            let mixer = &self.mixing.mixer;
-            mixer.update(cx, |mixer, cx| {
-                mixer.close_popups(cx);
-                mixer.let_go(cx);
-            });
-        }
+        let before = self.layout.lower;
+        self.layout.toggle_lower(lower);
+        self.lower_changed(before, window, cx);
     }
 
     pub fn open_lower(&mut self, lower: Lower, window: &mut Window, cx: &mut Context<Self>) {
-        if lower != Lower::Mixer {
-            self.leave_mixer(cx);
+        let before = self.layout.lower;
+        self.layout.show_lower(Some(lower));
+        self.lower_changed(before, window, cx);
+    }
+
+    /// The close button of an editor puts the whole area away.
+    pub fn close_lower(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.layout.lower;
+        self.layout.show_lower(None);
+        self.lower_changed(before, window, cx);
+    }
+
+    /// Ends what goes on in the view that is gone, and gives the keys to the one that is there.
+    fn lower_changed(
+        &mut self,
+        before: Option<Lower>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if before != self.layout.lower {
+            self.splitter = None;
+            match before {
+                Some(Lower::Mixer) => self.mixing.mixer.update(cx, |mixer, cx| {
+                    mixer.close_popups(cx);
+                    mixer.let_go(cx);
+                }),
+                // Also ends what is heard of a note that is being held.
+                Some(Lower::Editor) => {
+                    self.roll.update(cx, |roll, cx| roll.cancel(cx));
+                    self.audio.update(cx, |audio, cx| audio.cancel(cx));
+                }
+                None => {}
+            }
         }
-        self.layout.lower = Some(lower);
-        let focus = match lower {
-            Lower::Editor if self.edits_audio(cx) => {
+        let focus = match self.layout.lower {
+            Some(Lower::Editor) if self.edits_audio(cx) => {
                 self.show_audio(cx);
                 self.audio.focus_handle(cx)
             }
-            Lower::Editor => self.roll.focus_handle(cx),
-            Lower::Mixer => self.mixer_focus.clone(),
+            Some(Lower::Editor) => self.roll.focus_handle(cx),
+            Some(Lower::Mixer) => self.mixer_focus.clone(),
+            None => return self.focus_tracks(window, cx),
         };
         focus.focus(window, cx);
         cx.notify();
@@ -1485,8 +1761,10 @@ impl ProjectWindow {
                     .update(cx, |panel, _| panel.close(w.session_mut()));
             });
         } else if side == Side::Audio {
-            self.audio_panel
-                .update(cx, |panel, cx| panel.sync(None, cx));
+            self.audio_panel.update(cx, |panel, cx| {
+                panel.remember_focus(window, cx);
+                panel.sync(None, cx);
+            });
         }
         match self.layout.side == Some(side) {
             true => self.layout.toggle_side(),
@@ -1580,13 +1858,13 @@ impl ProjectWindow {
     /// Key commands that are plain characters or must not repeat. Not key bindings, because
     /// those also fire when a held key repeats and while typing in a text field.
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.key == "escape"
-            // It goes back by one step, or a dialog has closed with it. The repeats are for nobody.
-            && (widgets::is_held(event, cx) || self.cancel_file_drag(window, cx))
-        {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
+        if event.keystroke.key == "escape" && self.cancel_file_drag(window, cx) {
             return cx.stop_propagation();
         }
-        if self.typing_key(event, cx) {
+        if self.typing_key(event, window, cx) {
             return;
         }
         if event.keystroke.key == "escape" {
@@ -1639,6 +1917,26 @@ impl ProjectWindow {
                 .is_some_and(|form| form.read(cx).has_menu())
     }
 
+    pub(crate) fn shows_menu(&self, cx: &App) -> bool {
+        if self.document.read(cx).is_closed() {
+            return false;
+        }
+        self.has_menu(cx)
+            || self.layout.inspector && self.mixing.inspector.read(cx).shows_popup(cx)
+            || self.layout.side == Some(Side::Audio) && self.audio_panel.read(cx).shows_menu()
+            || self
+                .timeline
+                .read(cx)
+                .new_track_form()
+                .is_some_and(|form| form.read(cx).shows_browser())
+            || match self.layout.lower {
+                Some(Lower::Mixer) => self.mixing.mixer.read(cx).shows_menu(cx),
+                Some(Lower::Editor) if self.edits_audio(cx) => self.audio.read(cx).has_menu(cx),
+                Some(Lower::Editor) => self.roll.read(cx).has_menu(cx),
+                None => false,
+            }
+    }
+
     /// Somebody else has added the first track while the cards were in use in the lanes.
     /// They go on in the dialog, but never take the keys from something else.
     fn show_waiting_cards(&mut self, window: &Window, cx: &mut Context<Self>) {
@@ -1661,11 +1959,52 @@ impl ProjectWindow {
         }
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn selection_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.has_dialog(cx) || self.has_menu(cx) || cx.has_active_drag() {
+            return;
+        }
+        if self
+            .effects
+            .panels
+            .update(cx, |p, cx| p.selection_menu(window, cx))
+        {
+            return;
+        }
+        if self.roll.focus_handle(cx).is_focused(window) {
+            self.roll.update(cx, |r, cx| r.selection_menu(window, cx));
+        } else if self.audio.focus_handle(cx).is_focused(window) {
+            self.audio.update(cx, |a, cx| a.selection_menu(window, cx));
+        } else if self.timeline.read(cx).focus.is_focused(window) || self.focus.is_focused(window) {
+            self.timeline
+                .update(cx, |t, cx| t.selection_menu(window, cx));
+        }
+    }
+
     /// A question or menu gets the keys before whatever has the focus. The
     /// focus decides what the commands in a menu are about.
+    /// Musical Typing gets its playing keys before the Piano Roll's shortcuts.
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "linux")]
-        if crate::app_menu_linux::has_taken_key(cx) {
+        if widgets::is_window_system_key(&event.keystroke) {
+            return;
+        }
+        if file_dialogs::is_asking(window, cx) {
+            return cx.stop_propagation();
+        }
+        #[cfg(not(target_os = "macos"))]
+        if crate::app_menu::has_taken_key(cx) {
+            return cx.stop_propagation();
+        }
+        // Escape goes back by one step, even when the press has changed what has the keys.
+        if event.keystroke.key == "escape" && widgets::is_held(event, cx) {
+            return cx.stop_propagation();
+        }
+        if event.keystroke.key == "enter"
+            && matches!(self.timeline.read(cx).dialog, Some(Dialog::Delete(_)))
+        {
+            if !widgets::is_held(event, cx) && !event.keystroke.modifiers.modified() {
+                self.timeline.update(cx, Timeline::answer_delete);
+            }
             return cx.stop_propagation();
         }
         if matches!(
@@ -1692,17 +2031,27 @@ impl ProjectWindow {
             || (self.timeline.read(cx).new_track_form().cloned())
                 .is_some_and(|form| form.update(cx, |form, cx| form.menu_key(event, cx)))
             || event.keystroke.key == "escape" && self.close_together_help(cx)
-            || self.panel_key(event, window, cx);
+            || self.panel_key(event, window, cx)
+            || self.roll.focus_handle(cx).is_focused(window)
+                && ((self.roll).update(cx, |roll, cx| roll.menu_key(event, window, cx))
+                    || self.typing_key(event, window, cx));
         if is_taken {
             cx.stop_propagation();
         }
     }
 
-    /// The keys of an open page of a Wave Synth.
+    /// The keys of an open preset browser or Wave Synth page.
     fn panel_key(&self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let mut around = window.context_stack().into_iter();
         let is_typing = around.any(|it| it.contains("TextField"));
-        (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
+        let key = &event.keystroke;
+        // Tab is the pedal of Musical Typing.
+        let is_pedal = key.key == "tab"
+            && !key.modifiers.modified()
+            && !is_typing
+            && (self.typing.as_ref()).is_some_and(|typing| typing.read(cx).is_visible());
+        !is_pedal
+            && (self.effects.panels).update(cx, |p, cx| p.page_key(event, is_typing, window, cx))
     }
 
     /// A command that comes while a menu is open is from the menu bar. As everywhere
@@ -1721,11 +2070,16 @@ impl ProjectWindow {
     }
 
     /// Musical typing comes before the key commands, as in Logic.
-    fn typing_key(&mut self, event: &impl gpui::KeyEvent, cx: &mut Context<Self>) -> bool {
+    fn typing_key(
+        &mut self,
+        event: &impl gpui::KeyEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(typing) = &self.typing else {
             return false;
         };
-        typing.update(cx, |typing, cx| typing.key(event, cx))
+        typing.update(cx, |typing, cx| typing.key(event, window, cx))
     }
 
     // ---- drawing -----------------------------------------------------------
@@ -1747,7 +2101,7 @@ impl ProjectWindow {
         // Only grow the default mixer. A musician who moved the splitter
         // keeps that size and can scroll the rack above the faders.
         if lower == Lower::Mixer && height == Layout::default().lower_height(lower, room) {
-            let wanted = px(self.mixing.mixer.read(cx).preferred_height);
+            let wanted = px(self.mixing.mixer.read(cx).preferred_height());
             if wanted > height {
                 let mut layout = self.layout.clone();
                 layout.set_lower_height(lower, wanted, room);
@@ -1805,7 +2159,7 @@ impl ProjectWindow {
                     )
                     .child(self.mixing.mixer.clone().cached(full)),
             })
-            .child(edge)
+            .child(widgets::findable(edge, "splitter", ""))
     }
 
     fn drag_splitter(&mut self, y: Option<Pixels>, room: Pixels, cx: &mut Context<Self>) {
@@ -1845,8 +2199,13 @@ impl ProjectWindow {
     /// it.
     fn render_banner(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let w = self.document.read(cx);
-        let notice = w.notices.banner()?;
-        let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
+        let progress = if w.saving_as {
+            Some(t!("Copying project…"))
+        } else if w.templates_writing != 0 {
+            Some(t!("Saving template…"))
+        } else {
+            None
+        };
         let globals = self.timeline.read(cx).globals.height();
         let top = BANNER_TOP + globals;
         let top = match self.shows_bubble() {
@@ -1859,8 +2218,6 @@ impl ProjectWindow {
         };
         let right = self.layout.side.map_or(0.0, Side::width);
         let banner = div()
-            .debug_selector(|| "notice".into())
-            .occlude()
             .max_w(px(620.0))
             .min_w_0()
             .flex()
@@ -1869,15 +2226,26 @@ impl ProjectWindow {
             .pl_3()
             .pr_1()
             .py_1()
-            .floating()
-            .when(notice.is_problem, |d| d.border_color(theme::alarm()))
-            .child(widgets::text("notice-text", notice.with_breaks()).py(px(2.0)))
-            .children(offer.map(|offer| self.offer_button("", offer, cx)))
-            .child(
-                widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
-                    this.document.update(cx, Workspace::dismiss_notice);
-                })),
-            );
+            .floating();
+        let banner = if let Some(progress) = progress {
+            banner
+                .pr_3()
+                .child(widgets::text("save-progress", progress).py(px(2.0)))
+        } else {
+            let notice = w.notices.banner()?;
+            let offer = notice.offer.clone().filter(|offer| w.is_open(offer));
+            banner
+                .debug_selector(|| "notice".into())
+                .occlude()
+                .when(notice.is_problem, |d| d.border_color(theme::alarm()))
+                .child(widgets::text("notice-text", notice.with_breaks()).py(px(2.0)))
+                .children(offer.map(|offer| self.offer_button("", offer, cx)))
+                .child(
+                    widgets::close("dismiss-notice").on_click(cx.listener(|this, _, _, cx| {
+                        this.document.update(cx, Workspace::dismiss_notice);
+                    })),
+                )
+        };
         Some(
             div()
                 .absolute()
@@ -2000,16 +2368,70 @@ pub(crate) fn is_midi(path: &Path) -> bool {
     })
 }
 
+#[cfg(test)]
+#[derive(Clone)]
+pub(crate) struct MidiFileGate(std::sync::Arc<std::sync::Mutex<FileStage>>);
+
+#[cfg(test)]
+enum FileStage {
+    Waiting,
+    Blocked(std::task::Waker),
+    Released,
+}
+
+#[cfg(test)]
+impl gpui::Global for MidiFileGate {}
+
+#[cfg(test)]
+impl MidiFileGate {
+    pub(crate) fn install(cx: &mut gpui::VisualTestContext) -> Self {
+        let gate = Self(std::sync::Arc::new(std::sync::Mutex::new(
+            FileStage::Waiting,
+        )));
+        cx.update(|_, cx| cx.set_global(gate.clone()));
+        gate
+    }
+
+    async fn wait(self) {
+        // GPUI's test executor must be able to park while the file stage waits.
+        std::future::poll_fn(|cx| {
+            let mut stage = self.0.lock().unwrap();
+            if matches!(*stage, FileStage::Released) {
+                return std::task::Poll::Ready(());
+            }
+            *stage = FileStage::Blocked(cx.waker().clone());
+            std::task::Poll::Pending
+        })
+        .await;
+    }
+
+    pub(crate) fn assert_blocked(&self) {
+        assert!(matches!(*self.0.lock().unwrap(), FileStage::Blocked(_)));
+    }
+
+    pub(crate) fn release(self) {
+        let stage = std::mem::replace(&mut *self.0.lock().unwrap(), FileStage::Released);
+        let FileStage::Blocked(waker) = stage else {
+            panic!("the MIDI file stage must be waiting");
+        };
+        waker.wake();
+    }
+}
+
 impl Render for ProjectWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.document.read(cx).is_closed() {
             return div().size_full().bg(theme::window());
         }
+        let has_popup = self.open_popup.is_some();
+        (self.effects.panels).update(cx, |panels, _| panels.has_popup = has_popup);
         if self.is_playing(cx) || self.timeline.read(cx).bench.is_some() {
             cx.on_next_frame(window, Self::next_frame);
         }
-        self.audio_panel
-            .update(cx, |panel, cx| panel.remember_focus(window, cx));
+        if self.timeline.read(cx).dialog.is_none() {
+            self.audio_panel
+                .update(cx, |panel, cx| panel.remember_focus(window, cx));
+        }
         let room = window.viewport_size().height - px(BARS_HEIGHT);
         let full = StyleRefinement::default().size_full();
         let tracks = div()
@@ -2086,32 +2508,37 @@ impl Render for ProjectWindow {
             .key_context(match keeps_keys {
                 true => "Daw TextField",
                 false if is_empty_song => "Daw FirstTrack",
-                false if self.effects.panels.read(cx).takes_keys(cx) => "Daw WaveSynth PanelKeys",
-                false if self.effects.panels.read(cx).has_wave_in_hand() => "Daw WaveSynth",
+                false if self.effects.panels.read(cx).takes_keys(cx) => {
+                    "Daw PresetBrowser PanelKeys"
+                }
+                false if self.effects.panels.read(cx).has_preset_browser(cx) => "Daw PresetBrowser",
                 false => "Daw",
             })
             .track_focus(&self.focus)
             // They change where files land, and the tool under the pointer.
-            .on_modifiers_changed(cx.listener(|this, _, _, cx| {
-                this.timeline.update(cx, |_, cx| cx.notify());
+            .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {
+                (this.timeline).update(cx, |t, cx| t.keys_changed(event.modifiers, cx));
                 this.roll.update(cx, |_, cx| cx.notify());
                 this.audio.update(cx, |_, cx| cx.notify());
             }))
-            .capture_key_down(cx.listener(Self::capture_key))
             .on_key_down(cx.listener(Self::key_down));
-        #[cfg(target_os = "linux")]
+        #[cfg(not(target_os = "macos"))]
         let root = {
             let shell = cx.weak_entity();
             let opened = move |cx: &mut App| {
                 let _ = shell.update(cx, Self::release_notes);
             };
-            crate::app_menu_linux::with_strip(root, opened, window, cx)
+            let root = root.on_action(cx.listener(|this, _: &commands::OpenContextMenu, w, cx| {
+                this.selection_menu(w, cx);
+            }));
+            crate::app_menu::with_strip(root, opened, window, cx)
         };
-        // After the menus on Linux, which have to hear of every key that comes up. Before a text
-        // field, which keeps the release of a key that went down elsewhere.
-        let root = root.capture_key_up(cx.listener(|this, event: &KeyUpEvent, _, cx| {
-            this.typing_key(event, cx);
-        }));
+        // The menu row sees each key before Musical Typing or a text field can keep it.
+        let root = root
+            .capture_key_down(cx.listener(Self::capture_key))
+            .capture_key_up(cx.listener(|this, event: &KeyUpEvent, window, cx| {
+                this.typing_key(event, window, cx);
+            }));
         let root = self
             .with_actions(root, window, cx)
             .relative()
@@ -2167,9 +2594,308 @@ impl Render for ProjectWindow {
 mod midi_tests {
     use super::*;
     use crate::presenters::{devices::SessionDevices, support};
-    use gpui::{Modifiers, TestAppContext, point, size};
-    use moss_project_model::TICKS_PER_WHOLE;
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
+    use moss_project_model::{ChangeId, ControlKind, NewControl, PluginKey, TICKS_PER_WHOLE};
     use std::rc::Rc;
+
+    const MIDI: &[u8] =
+        b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x60\x60\x80\x3c\0\0\xff\x2f\0";
+
+    fn midi_window<'a>(
+        rig: &support::Rig,
+        session: Session,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        Entity<Workspace>,
+        Entity<ProjectWindow>,
+        &'a mut VisualTestContext,
+    ) {
+        let document = cx.new(|_| Workspace::new(session));
+        let library = cx.update(|cx| {
+            commands::bind_keys(cx);
+            commands::listen(cx);
+            let devices = SessionDevices::new(rig.profile.clone(), rig.keyboards.clone());
+            devices.attach(&document);
+            crate::settings_window::install(rig.folder().into(), Rc::new(devices), cx);
+            Library::new(Rc::default(), cx)
+        });
+        let (shell, cx) = cx.add_window_view(|window, cx| {
+            ProjectWindow::new(document.clone(), &library, None, None, window, cx)
+        });
+        cx.simulate_resize(size(px(1440.0), px(860.0)));
+        cx.run_until_parked();
+        (document, shell, cx)
+    }
+
+    fn picker_import(path: PathBuf, cx: &mut VisualTestContext) -> MidiFileGate {
+        let gate = MidiFileGate::install(cx);
+        cx.dispatch_action(commands::ImportMidi);
+        cx.simulate_path_prompt_response(|_| Some(vec![path]));
+        cx.run_until_parked();
+        gate.assert_blocked();
+        gate
+    }
+
+    fn play_and_stop(document: &Entity<Workspace>, cx: &mut VisualTestContext) {
+        for playing in [true, false] {
+            cx.simulate_keystrokes("space");
+            assert_eq!(
+                cx.read(|cx| document.read(cx).session().transport().playing),
+                playing
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn the_transport_works_while_the_midi_picker_reads_a_file(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-picker");
+        let path = rig.folder().join("Keys");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session
+            .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
+            .unwrap();
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, _| w.session_mut().seek(TICKS_PER_WHOLE + 1234));
+
+        let gate = picker_import(path.clone(), cx);
+        play_and_stop(&document, cx);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        document.update(cx, |w, _| w.session_mut().seek(0));
+        let mut song = midi_file::parse(MIDI).unwrap();
+        song.tracks[0].notes[0].key = 61;
+        midi_file::write(&path, &song).unwrap();
+        gate.release();
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let clip = w.selected_regions().next().unwrap();
+            assert_eq!(w.project().clips().len(), 1);
+            assert_eq!(clip.start, TICKS_PER_WHOLE);
+            assert_eq!(w.project().notes(clip.source)[0].key, 61);
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn changing_alternatives_leaves_a_pending_midi_import_in_neither(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-alternative");
+        let path = rig.folder().join("Keys.mid");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session
+            .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
+            .unwrap();
+        let other = session.new_alternative("Other").unwrap();
+        let (document, _, cx) = midi_window(&rig, session, cx);
+
+        let gate = picker_import(path, cx);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        cx.dispatch_action(commands::OpenAlternative { id: ChangeId::MAIN });
+        cx.run_until_parked();
+        let alternative = |cx: &App| document.read(cx).session().editor().alternative();
+        assert_eq!(cx.read(alternative), ChangeId::MAIN);
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        cx.dispatch_action(commands::OpenAlternative { id: other });
+        cx.run_until_parked();
+        assert_eq!(cx.read(alternative), other);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn saving_a_copy_does_not_bring_along_a_pending_midi_import(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-copy");
+        let path = rig.folder().join("Keys.mid");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        session
+            .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
+            .unwrap();
+        let (document, _, cx) = midi_window(&rig, session, cx);
+
+        let gate = picker_import(path, cx);
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        let copy = rig.folder().join("Copy.moss");
+        document.update(cx, |w, cx| {
+            w.change(cx, |s| s.save_as_confirmed(&copy, false)).unwrap();
+        });
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| document.read(cx).project().clips().len()), 0);
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn the_transport_works_until_a_complete_midi_export_replaces_the_file(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-export");
+        let path = rig.folder().join("Keys.mid");
+        std::fs::write(&path, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&path, 0).unwrap()[0];
+        let region = session.project().clip(clip).unwrap();
+        let (track, source) = (region.track, region.source);
+        let note = session.project().notes(source)[0].id;
+        session
+            .edit(|e| {
+                e.add_controls(
+                    source,
+                    &[NewControl::new(
+                        0,
+                        ControlKind::Parameter {
+                            plugin: PluginKey::Vst3([1; 16]),
+                            nth: 0,
+                            parameter: 1,
+                        },
+                        1.0,
+                    )],
+                )
+            })
+            .unwrap();
+        let expected = rig.folder().join("Expected.mid");
+        session.export_midi_file(&[clip], &expected).unwrap();
+        let (document, shell, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        let gate = MidiFileGate::install(cx);
+        cx.dispatch_action(commands::ExportMidi);
+        document.update(cx, |w, cx| w.select(Some(track), Vec::new(), cx));
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        gate.assert_blocked();
+        play_and_stop(&document, cx);
+        assert_eq!(std::fs::read(&path).unwrap(), MIDI);
+        document.update(cx, |w, cx| {
+            assert!(
+                w.notices
+                    .newest_first()
+                    .all(|n| !n.text.contains("parameter automation"))
+            );
+            w.edit(cx, |e| e.move_notes(source, &[note], 0, 1)).unwrap();
+        });
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            std::fs::read(expected).unwrap()
+        );
+        cx.update(|window, cx| shell.update(cx, |s, cx| s.tick(window, cx)));
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let notice = w.notices.banner().unwrap();
+            assert!(!notice.is_problem);
+            assert!(notice.text.contains("parameter automation"));
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn adding_the_midi_suffix_does_not_replace_a_file_that_appears_while_waiting(
+        cx: &mut TestAppContext,
+    ) {
+        let rig = support::Rig::without_project("midi-suffix");
+        let input = rig.folder().join("Input.mid");
+        std::fs::write(&input, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&input, 0).unwrap()[0];
+        let track = session.project().clip(clip).unwrap().track;
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        let gate = MidiFileGate::install(cx);
+        cx.dispatch_action(commands::ExportMidi);
+        let chosen = rig.folder().join("Keys");
+        let path = midi_path(&chosen);
+        cx.simulate_new_path_selection(|_| Some(chosen));
+        cx.run_until_parked();
+        gate.assert_blocked();
+        assert!(!path.exists());
+        std::fs::write(&path, MIDI).unwrap();
+        gate.release();
+        cx.run_until_parked();
+        assert_eq!(std::fs::read(path).unwrap(), MIDI);
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let notice = w.notices.banner().unwrap();
+            assert!(notice.is_problem);
+            assert!(notice.text.contains("Choose its full name to replace it"));
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_midi_export_warns_before_replacing_a_link_with_a_missing_target(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-dangling-link");
+        let input = rig.folder().join("Input.mid");
+        std::fs::write(&input, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&input, 0).unwrap()[0];
+        let track = session.project().clip(clip).unwrap().track;
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        let chosen = rig.folder().join("Away");
+        let link = rig.folder().join("Away.mid");
+        let target = rig.folder().join("Missing.mid");
+        assert!(crate::links::symlink(&target, &link));
+
+        cx.dispatch_action(commands::ExportMidi);
+        assert!(cx.did_prompt_for_new_path());
+        cx.simulate_new_path_selection(|_| Some(chosen));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+
+        assert!(cx.debug_bounds("notice-text").is_some());
+        cx.read(|cx| {
+            let notice = document.read(cx).notices.banner().unwrap();
+            assert!(notice.is_problem);
+            assert_eq!(
+                &*notice.text,
+                "That MIDI file already exists. Choose its full name to replace it."
+            );
+        });
+        assert_eq!(std::fs::read_link(link).unwrap(), target);
+        assert!(!target.exists());
+        document.update(cx, |w, _| w.close().unwrap());
+    }
+
+    #[gpui::test]
+    fn a_midi_save_panel_does_not_export_from_a_copy_of_the_song(cx: &mut TestAppContext) {
+        let rig = support::Rig::without_project("midi-export-copy");
+        let input = rig.folder().join("Input.mid");
+        std::fs::write(&input, MIDI).unwrap();
+        let mut session = Session::create(&rig.song(), rig.setup()).unwrap();
+        let clip = session.import_midi_file(&input, 0).unwrap()[0];
+        let track = session.project().clip(clip).unwrap().track;
+        let (document, _, cx) = midi_window(&rig, session, cx);
+        document.update(cx, |w, cx| w.select(Some(track), vec![clip], cx));
+        cx.run_until_parked();
+
+        cx.dispatch_action(commands::ExportMidi);
+        let copy = rig.folder().join("Copy.moss");
+        document.update(cx, |w, cx| {
+            w.change(cx, |s| s.save_as_confirmed(&copy, false)).unwrap();
+            assert_eq!(w.session().editor().alternative(), ChangeId::MAIN);
+        });
+        let path = rig.folder().join("Keys.mid");
+        cx.simulate_new_path_selection(|_| Some(path.clone()));
+        cx.run_until_parked();
+        assert!(!path.exists());
+        cx.read(|cx| {
+            let w = document.read(cx);
+            let notice = w.notices.banner().unwrap();
+            assert!(notice.is_problem);
+            assert!(notice.text.contains("Export the MIDI file again"));
+        });
+        document.update(cx, |w, _| w.close().unwrap());
+    }
 
     #[test]
     fn midi_export_keeps_the_full_name_and_accepts_both_suffixes() {
@@ -2292,19 +3018,7 @@ mod midi_tests {
         let audio = session
             .edit(|e| e.add_track(TrackKind::Audio, "Audio", None))
             .unwrap();
-        let document = cx.new(|_| Workspace::new(session));
-        let library = cx.update(|cx| {
-            commands::bind_keys(cx);
-            commands::listen(cx);
-            let devices = SessionDevices::new(rig.profile.clone(), rig.keyboards.clone());
-            devices.attach(&document);
-            crate::settings_window::install(rig.folder().into(), Rc::new(devices), cx);
-            Library::new(Rc::default(), cx)
-        });
-        let (shell, cx) = cx.add_window_view(|window, cx| {
-            ProjectWindow::new(document.clone(), &library, None, None, window, cx)
-        });
-        cx.simulate_resize(size(px(1440.0), px(860.0)));
+        let (document, shell, cx) = midi_window(&rig, session, cx);
         let available = |window: &mut Window, cx: &mut App| {
             window.is_action_available(&commands::ExportMidi, cx)
         };
@@ -2319,10 +3033,8 @@ mod midi_tests {
             ]
         };
         assert_eq!(cx.update(audio_commands), [false; 5]);
-        let midi =
-            b"MThd\0\0\0\x06\0\0\0\x01\0\x60MTrk\0\0\0\x0c\0\x90\x3c\x60\x60\x80\x3c\0\0\xff\x2f\0";
         let paths = ["one.MID", "audio.wav", "two.kar"].map(|name| rig.folder().join(name));
-        std::fs::write(&paths[0], midi).unwrap();
+        std::fs::write(&paths[0], MIDI).unwrap();
         moss_media_files::write_wav(
             &paths[1],
             &[0.0; 4800],
@@ -2331,7 +3043,7 @@ mod midi_tests {
             moss_media_files::Format::Float32,
         )
         .unwrap();
-        std::fs::write(&paths[2], midi).unwrap();
+        std::fs::write(&paths[2], MIDI).unwrap();
         let files = ExternalPaths(paths.into_iter().collect());
         let drop_tick = TICKS_PER_WHOLE * 3 / 4;
         let at = cx.read(|cx| {
@@ -2382,15 +3094,18 @@ mod midi_tests {
         // imports post their omissions on the next tick, before the failure list.
         let paths = ["bad.mid", "melody", "missing.mid"].map(|name| rig.folder().join(name));
         std::fs::write(&paths[0], b"bad").unwrap();
-        let mut song = moss_media_files::midi_file::parse(midi).unwrap();
+        let mut song = midi_file::parse(MIDI).unwrap();
         song.tempos.push((0, 500_000));
-        moss_media_files::midi_file::write(&paths[1], &song).unwrap();
-        cx.update(|window, cx| {
+        midi_file::write(&paths[1], &song).unwrap();
+        cx.update(|_, cx| {
             document.update(cx, |w, _| w.session_mut().seek(TICKS_PER_WHOLE + 1234));
             shell.update(cx, |s, cx| {
-                s.import(&paths, ImportFrom::Panel(file_dialogs::Wanted::Midi), cx);
-                s.tick(window, cx);
+                s.import(&paths, ImportFrom::Panel(file_dialogs::Wanted::Midi), cx)
             });
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| s.tick(window, cx));
             let w = document.read(cx);
             assert_eq!(w.selected_regions().count(), 1);
             let clip = w.selected_regions().next().unwrap();

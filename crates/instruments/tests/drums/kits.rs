@@ -43,7 +43,7 @@ fn bars(pattern: Pattern) -> Vec<(usize, u8, moss_audio_engine::NoteKind)> {
     events
 }
 
-/// One that is good for a beat is as good for a fill, or for percussion beside another kit.
+/// One that is good for a beat is as good for a fill, or for adding percussion.
 #[test]
 fn kits_are_equally_loud_on_other_beats_too() {
     let mut rows = Rows::default();

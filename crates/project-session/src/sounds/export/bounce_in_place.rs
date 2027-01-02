@@ -379,7 +379,7 @@ impl Snapshot {
                 .iter()
                 .flat_map(|&id| before.slots(id))
                 .filter(|slot| !slot.bypassed)
-                .filter_map(|slot| slot.side_chain),
+                .filter_map(|slot| before.heard_side_chain(slot)),
         );
         // Folders around the new track stay live, see Snapshot::plan.
         let inputs = |p: &Project| {

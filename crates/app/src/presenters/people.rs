@@ -36,8 +36,9 @@ pub struct People {
     agents: crate::agents::Status,
     panel: Option<EntityId>,
     dialog: Option<EntityId>,
-    history: Option<EntityId>,
-    seen: u64,
+    /// The panel, and the alternative that it shows.
+    history: Option<(EntityId, ChangeId)>,
+    history_len: usize,
     together: Option<Together>,
     /// Where everybody is. The tracks area shows only those who are in the same alternative.
     places: Vec<(PersonId, Option<ChangeId>)>,
@@ -65,16 +66,23 @@ impl People {
         if let Some(s) = agents.filter(|_| agents_changed) {
             self.agents = s.clone();
         }
-        let history_id = history.map(|h| h.entity_id());
-        let seen = session.editor().seen();
+        let history_id = history.map(|h| (h.entity_id(), session.editor().alternative()));
+        let is_new = history_id != self.history;
+        // Not `seen`: the number that the server gives to my own edit adds no step.
+        let history_len = session.editor().history_len();
         if let Some(view) = history
-            && (history_id != self.history || !changed.project.is_empty() || seen != self.seen)
+            && (is_new || !changed.project.is_empty() || history_len != self.history_len)
         {
             let lines = self.history_lines(session);
-            view.update(cx, |p, cx| p.set_data(lines, cx));
+            view.update(cx, |p, cx| {
+                if is_new {
+                    p.go_to_top();
+                }
+                p.set_data(lines, cx);
+            });
         }
         self.history = history_id;
-        self.seen = seen;
+        self.history_len = history_len;
         let panel_id = panel.map(|p| p.entity_id());
         let dialog_id = dialog.map(|d| d.entity_id());
         // The settings can change it while the dialog is open.
@@ -117,6 +125,16 @@ impl People {
             session.jobs(),
         );
         data.is_stuck = panel.is_some() && session.check_leaving().is_err();
+        if panel.is_some()
+            && let Some((people, devices)) = session.playback_differences()
+        {
+            let devices = devices.join(t!(", " as list));
+            let warning = t!(
+                "Their version can play {devices} differently. Ask them to update Moss.",
+                devices
+            );
+            data.playback_differences = Some((people, warning));
+        }
         let call = call(session);
         if let Some(call) = call {
             for person in &mut data.people {
@@ -288,12 +306,6 @@ impl People {
         .map_err(|e| e.to_string())
     }
 
-    /// Save makes a log entry without changing any track. Call this after
-    /// Cmd-S, then changed even if the next tick has no dirty flags.
-    pub fn saved(&mut self) {
-        self.history = None;
-    }
-
     pub fn history_event(
         &mut self,
         session: &mut Session,
@@ -312,9 +324,7 @@ impl People {
                 session.undo_changes(ids)
             }
         }
-        .map_err(|e| SessionError::from(e).to_string())?;
-        self.history = None;
-        Ok(())
+        .map_err(|e| SessionError::from(e).to_string())
     }
 
     fn history_lines(&mut self, session: &Session) -> Vec<HistoryLine> {
@@ -384,6 +394,9 @@ impl People {
                     "Introduce" => n!("Set Name and Color").0.into(),
                     // Up to version 0.2.11. This is only for the check of the languages.
                     "Move Regions" => n!("Move Regions").0.into(),
+                    // The same, until all devices of Moss had presets.
+                    "Load Instrument Preset" => n!("Load Instrument Preset").0.into(),
+                    "Load MIDI FX Preset" => n!("Load MIDI FX Preset").0.into(),
                     _ => match given {
                         Some(given) => words::label(&entry.label, given),
                         None => entry.label,
@@ -610,6 +623,7 @@ fn presence(
         upload_errors: (sharing.upload_errors.iter())
             .map(|error| words::say(error))
             .collect(),
+        downloads_to_retry: sharing.downloads_to_retry,
         invite: sharing.invite.clone(),
         people: people.clone(),
         is_host: sharing.is_host,
@@ -649,6 +663,7 @@ fn presence(
             connection: share.connection(),
             call: None,
             is_stuck: false,
+            playback_differences: None,
             transfers,
         },
         share,
@@ -840,7 +855,6 @@ mod tests {
         ));
         rig.tick();
         rig.save().unwrap();
-        bridge.saved();
         let changed = rig.tick();
         cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
         assert!(cx.read(|cx| view.read(cx).lines()[0].saved));
@@ -1076,6 +1090,106 @@ mod tests {
         assert!(error.contains("own changes"));
     }
 
+    #[gpui::test]
+    fn an_echo_leaves_history_alone_but_a_remote_save_appears(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let mut rig = Rig::new("Lee");
+        let track = rig
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        let mut remote = Editor::in_memory(Person {
+            id: PersonId::generate(),
+            name: "Anna".into(),
+            colour: Some(0x3399ff),
+        });
+        let base: Vec<_> = (1..)
+            .zip(rig.editor().unsent().chain(remote.unsent()).cloned())
+            .collect();
+        remote.receive(base.clone()).unwrap();
+        rig.edit(|e| e.receive(base)).unwrap();
+
+        let mut bridge = People::default();
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        let refreshes = Rc::new(Cell::new(0));
+        let count = refreshes.clone();
+        let _observer =
+            cx.update(|_, cx| cx.observe(&view, move |_, _| count.set(count.get() + 1)));
+
+        remote.rename_track(track, "Remote").unwrap();
+        rig.edit(|e| e.rename_track(track, "Local")).unwrap();
+        let next = rig.editor().seen() + 1;
+        let incoming: Vec<_> = (next..).zip(remote.unsent().cloned()).collect();
+        remote.receive(incoming.clone()).unwrap();
+        rig.edit(|e| e.receive(incoming)).unwrap();
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        assert_eq!(refreshes.get(), 1);
+        let seen = rig.editor().seen();
+        let echo: Vec<_> = (seen + 1..).zip(rig.editor().unsent().cloned()).collect();
+        assert_eq!(echo.len(), 1);
+        cx.read(|cx| {
+            let view = view.read(cx);
+            assert_eq!(view.lines()[0].id, echo[0].1.id.to_bytes());
+            assert!(view.lines()[0].conflict && view.lines()[1].conflict);
+        });
+        let history = rig.history();
+        let conflicts = rig.editor().conflicts();
+        remote.receive(echo.clone()).unwrap();
+        rig.edit(|e| e.receive(echo)).unwrap();
+        assert_eq!(rig.editor().seen(), seen + 1);
+        assert_eq!(rig.history(), history);
+        assert_eq!(rig.editor().conflicts(), conflicts);
+        let changed = rig.tick();
+        assert!(changed.project.is_empty());
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        assert_eq!(refreshes.get(), 1);
+
+        remote.save().unwrap();
+        let next = rig.editor().seen() + 1;
+        rig.edit(|e| e.receive((next..).zip(remote.unsent().cloned())))
+            .unwrap();
+        let changed = rig.tick();
+        assert!(changed.project.is_empty());
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        assert_eq!(refreshes.get(), 2);
+        cx.read(|cx| {
+            let save = &view.read(cx).lines()[0];
+            assert!(save.saved && !save.person.you);
+        });
+    }
+
+    #[gpui::test]
+    fn the_author_picker_closes_when_history_is_reopened_or_the_song_changes(
+        cx: &mut TestAppContext,
+    ) {
+        let mut rig = Rig::new("Anna");
+        let mut bridge = People::default();
+        let (view, cx) = cx.add_window_view(|_, _| HistoryPanel::default());
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        cx.simulate_resize(size(px(265.), px(600.)));
+
+        let filter = cx.debug_bounds("filter").unwrap().center();
+        cx.simulate_click(filter, Default::default());
+        assert!(cx.debug_bounds("author-0").is_some());
+        rig.new_alternative("Slow").unwrap();
+        let changed = rig.tick();
+        cx.update(|_, cx| bridge.changed(&rig, &changed, None, Some(&view), None, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("author-0").is_none());
+
+        cx.simulate_click(filter, Default::default());
+        assert!(cx.debug_bounds("author-0").is_some());
+        cx.update(|_, cx| bridge.changed(&rig, &Changed::default(), None, None, None, cx));
+        cx.update(|_, cx| bridge.changed(&rig, &Changed::default(), None, Some(&view), None, cx));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("author-0").is_none());
+    }
+
     #[test]
     fn one_agent_request_is_one_undo_even_with_two_edits() {
         let mut rig = Rig::new("Anna");
@@ -1202,6 +1316,7 @@ mod tests {
             is_playing: true,
             is_following: false,
             playhead: Some(20.),
+            hand: None,
         };
         let (data, share) = presence(
             rig.editor(),

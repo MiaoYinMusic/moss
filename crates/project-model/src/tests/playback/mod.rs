@@ -1,9 +1,12 @@
 //! Test playback boundaries and audible events.
 
+mod behind_the_end;
 pub(super) mod flex;
 mod freeze;
+mod held_prints;
 pub(super) mod midi_takes;
 pub(super) mod mixing;
+mod stack_regions;
 pub(super) mod stacks;
 pub(super) mod takes;
 pub(super) mod timing;
@@ -1107,6 +1110,42 @@ fn stretching_an_alias_moves_notes_and_pedal_without_touching_the_original() {
 }
 
 #[test]
+fn a_later_region_in_a_drop_cuts_the_pieces_left_by_the_first() {
+    for mode in [crate::DragMode::NoOverlap, crate::DragMode::XFade] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let from = e.audio_track();
+        e.add_recording(track, two_bars(1), 0, 0, "").unwrap();
+        e.add_recording(track, two_bars(2), 0, 0, "").unwrap();
+        let a = e.add_recording(from, two_bars(3), BAR, BAR, "").unwrap();
+        let b = e
+            .add_recording(from, two_bars(4), 3 * BAR, 3 * BAR, "")
+            .unwrap();
+        e.trim_right(&[(a, BAR + BEAT), (b, 3 * BAR + BEAT)])
+            .unwrap();
+        let at = |clip, start| ClipTarget { clip, track, start };
+        e.drag_regions(&[at(b, 3 * BEAT), at(a, BEAT)], false, false, mode)
+            .unwrap();
+        let heard: Vec<_> = spans(&e, track)
+            .into_iter()
+            .map(|(file, start, end, _, _)| (file, start, end))
+            .collect();
+        assert_eq!(
+            heard,
+            [
+                (2, 0, BEAT),
+                (3, BEAT, 2 * BEAT),
+                (2, 2 * BEAT, 3 * BEAT),
+                (4, 3 * BEAT, BAR),
+                (2, BAR, 2 * BAR),
+            ],
+            "{mode:?}"
+        );
+        assert_eq!(e.project().placed_on(track).len(), 8);
+    }
+}
+
+#[test]
 fn xfade_joins_only_the_audible_neighbour_of_a_moved_block() {
     for muted in [true, false] {
         let mut e = editor(0);
@@ -1148,6 +1187,79 @@ fn xfade_joins_only_the_audible_neighbour_of_a_moved_block() {
     .unwrap();
     assert_eq!(e.span(a).1, e.span(b).0);
     assert_eq!(e.span(b).0, 3 * BAR / 2);
+}
+
+#[test]
+fn only_an_unmuted_region_dropped_on_the_same_track_blocks_a_crossfade() {
+    for (same_track, muted) in [(true, false), (true, true), (false, false)] {
+        let mut e = editor(0);
+        let track = e.audio_track();
+        let from = e.audio_track();
+        e.add_recording(track, two_bars(1), 2 * BAR, 2 * BAR, "")
+            .unwrap();
+        let a = e
+            .add_recording(from, two_bars(2), 6 * BAR, 6 * BAR, "")
+            .unwrap();
+        let b = e
+            .add_recording(from, two_bars(3), 8 * BAR, 8 * BAR, "")
+            .unwrap();
+        if muted {
+            e.mute_clips(&[b], true).unwrap();
+        }
+        let targets = [
+            ClipTarget {
+                clip: a,
+                track,
+                start: BAR,
+            },
+            ClipTarget {
+                clip: b,
+                track: if same_track { track } else { from },
+                start: 3 * BAR,
+            },
+        ];
+        e.drag_regions(&targets, false, false, crate::DragMode::XFade)
+            .unwrap();
+        let a = e.project().clip(a).unwrap();
+        if same_track && !muted {
+            assert_eq!((a.end(), a.fade_type), (3 * BAR, FadeType::Out));
+        } else {
+            assert_eq!((a.end(), a.fade_type), (5 * BAR / 2, FadeType::EqP));
+        }
+        assert_eq!(e.span(b), (3 * BAR, 5 * BAR));
+    }
+}
+
+#[test]
+fn a_crossfade_does_not_expose_an_inner_edge_of_the_drop() {
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let from = e.audio_track();
+    let first_edge = 3 * BAR / 2;
+    let inner_edge = first_edge + BEAT;
+    let between_start = first_edge + BEAT / 2;
+    e.add_recording(track, two_bars(1), BAR, BAR, "").unwrap();
+    let between = e
+        .add_recording(track, two_bars(2), between_start, between_start, "")
+        .unwrap();
+    let a = e
+        .add_recording(from, two_bars(3), 4 * BAR, 4 * BAR, "")
+        .unwrap();
+    let b = e
+        .add_recording(from, two_bars(4), 6 * BAR, 6 * BAR, "")
+        .unwrap();
+    e.trim_right(&[(between, inner_edge + BEAT / 2), (b, 6 * BAR + BEAT)])
+        .unwrap();
+    let at = |clip, start| ClipTarget { clip, track, start };
+    e.drag_regions(
+        &[at(a, 0), at(b, inner_edge)],
+        false,
+        false,
+        crate::DragMode::XFade,
+    )
+    .unwrap();
+    assert_eq!(e.span(a).1, first_edge);
+    assert_eq!(e.span(b), (inner_edge, inner_edge + BEAT));
 }
 
 #[test]

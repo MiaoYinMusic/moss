@@ -5,11 +5,10 @@ use super::sources::ENVELOPES;
 use super::*;
 use crate::piano_roll::key_name;
 use crate::widgets::editor_paint::rect;
-use gpui::{Background, Path, PathBuilder};
 use moss_project_session::wave_synth::{
     Modulation, Response, TARGETS, View, Wave, cycle, filtered, level_gain,
 };
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 /// How many waves the Stage has. Each new one pushes the others back.
 const WAVES: usize = 40;
@@ -17,16 +16,6 @@ const WAVES: usize = 40;
 pub(super) const POINTS: usize = 128;
 /// Of C3, the note that the pictures of still sounds show.
 const HERTZ: f64 = 261.63;
-
-/// A line or a surface of a picture.
-pub(super) type Shape = (Path, Background);
-
-/// The shapes of a picture, until something in it changes.
-#[derive(Default)]
-struct Kept {
-    of: Option<(Rect, Vec<f64>)>,
-    shapes: Vec<Shape>,
-}
 
 pub(in crate::effect_panel) struct Live {
     /// As set, or as a curve of the song has it.
@@ -40,7 +29,7 @@ pub(in crate::effect_panel) struct Live {
     /// Counts the changes of `waves`.
     moment: u32,
     /// What stays the same while a note sounds, and beside it what does not.
-    kept: HashMap<(Picture, bool), Kept>,
+    kept: Kept<(Picture, bool)>,
     opening: Opening,
 }
 
@@ -53,7 +42,7 @@ impl Live {
             view: None,
             waves: VecDeque::new(),
             moment: 0,
-            kept: HashMap::new(),
+            kept: Kept::default(),
             opening,
         };
         live.rest();
@@ -245,16 +234,14 @@ impl Live {
 
     /// Where a picture is, once it has been drawn.
     pub(super) fn bounds(&self, picture: Picture) -> Option<Rect> {
-        let mut layers = [false, true]
-            .map(|moves| self.kept.get(&(picture, moves)))
-            .into_iter();
-        layers.find_map(|kept| kept?.of.as_ref().map(|(b, _)| *b))
+        let mut layers = [false, true].into_iter();
+        layers.find_map(|moves| self.kept.bounds((picture, moves)))
     }
 
     /// The numbers that a picture was made of.
     #[cfg(test)]
     pub(super) fn made_of(&self, picture: (Picture, bool)) -> Vec<f64> {
-        self.kept[&picture].of.clone().unwrap().1
+        self.kept.made_of(picture)
     }
 
     /// Paints what is kept of a picture, and makes it again only if one of the numbers that it
@@ -267,16 +254,9 @@ impl Live {
         w: &mut Window,
         make: impl FnOnce(&Self) -> Vec<Shape>,
     ) {
-        let mut kept = self.kept.remove(&picture).unwrap_or_default();
-        let of = Some((b, of));
-        if kept.of != of {
-            kept.shapes = make(self);
-            kept.of = of;
-        }
-        for (path, color) in &kept.shapes {
-            w.paint_path(path.clone(), *color);
-        }
-        self.kept.insert(picture, kept);
+        let mut kept = std::mem::take(&mut self.kept);
+        kept.paint(picture, b, of, w, || make(self));
+        self.kept = kept;
     }
 
     fn paint(&mut self, picture: Picture, b: Rect, w: &mut Window, cx: &mut App) {
@@ -408,66 +388,6 @@ impl Live {
             .child(meter.w(px(4. * all as f32)).h(px(10.)))
             .child(dim(t!("Voices")))
             .child(t!("{current} of {all}", current = voices, all))
-    }
-}
-
-/// A smooth line through these points.
-pub(super) fn curve(points: &[Pos], width: f32, color: impl Into<Background>) -> Option<Shape> {
-    let (first, rest) = points.split_first()?;
-    let mut line = PathBuilder::stroke(px(width));
-    line.move_to(*first);
-    for pair in rest.windows(2) {
-        line.curve_to((pair[0] + pair[1]) * 0.5, pair[0]);
-    }
-    line.line_to(*points.last()?);
-    Some((line.build().ok()?, color.into()))
-}
-
-/// A cycle of a sound, small in a list.
-pub(super) fn sketch(cycle: &[f32], color: Hsla) -> gpui::Canvas<()> {
-    let last = cycle.len().saturating_sub(1).max(1) as f32;
-    let cycle = cycle.iter().enumerate();
-    let places: Vec<_> = cycle
-        .map(|(n, y)| (n as f32 / last, 0.5 - 0.42 * y))
-        .collect();
-    canvas(
-        |_, _, _| (),
-        move |b: Rect, (), w, _| {
-            let place =
-                |(x, y): &(f32, f32)| b.origin + point(b.size.width * *x, b.size.height * *y);
-            let points: Vec<_> = places.iter().map(place).collect();
-            if let Some((path, color)) = curve(&points, 1.2, color) {
-                w.paint_path(path, color);
-            }
-        },
-    )
-}
-
-/// A line that keeps its corners.
-pub(super) fn straight(points: &[Pos], width: f32, color: impl Into<Background>) -> Option<Shape> {
-    let (first, rest) = points.split_first()?;
-    let mut line = PathBuilder::stroke(px(width));
-    line.move_to(*first);
-    rest.iter().for_each(|point| line.line_to(*point));
-    Some((line.build().ok()?, color.into()))
-}
-
-/// The surface between a line and the ground.
-pub(super) fn below(points: &[Pos], ground: Pixels, color: impl Into<Background>) -> Option<Shape> {
-    let (first, last) = (points.first()?, points.last()?);
-    let mut line = PathBuilder::fill();
-    line.move_to(point(first.x, ground));
-    points.iter().for_each(|point| line.line_to(*point));
-    line.line_to(point(last.x, ground));
-    line.close();
-    Some((line.build().ok()?, color.into()))
-}
-
-/// A place on a line, with a dark ring around it.
-pub(super) fn dot(w: &mut Window, at: Pos, radius: f32, color: Hsla) {
-    for (radius, color) in [(radius + 1.5, theme::lcd()), (radius, color)] {
-        let b = Rect::centered_at(at, size(px(2. * radius), px(2. * radius)));
-        w.paint_quad(gpui::fill(b, color).corner_radii(px(radius)));
     }
 }
 

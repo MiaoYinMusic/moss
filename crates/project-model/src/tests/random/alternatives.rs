@@ -10,6 +10,7 @@ use super::super::closed_alternatives::{settle_a_copy, settle_beside};
 use super::super::project_folder::Scratch;
 use super::*;
 use crate::alternatives::with_largest;
+use crate::change::LATEST;
 use crate::project_folder::ProjectFolder;
 use crate::{AllSongs, Document, Look};
 
@@ -77,13 +78,7 @@ fn assert_same(e: &Editor, other: &Editor) {
     assert_eq!(e.document(), other.document());
     assert_eq!(e.project(), other.project());
     assert_eq!(e.history(), other.history());
-    let ([mut undo, redo], [all, other_redo]) =
-        (e.history.undo_and_redo(), other.history.undo_and_redo());
-    // What the person has gone past without undoing it is there again after a restart.
-    let mut left = all.iter();
-    undo.retain(|id| !left.any(|other| other == id));
-    assert_eq!(undo, []);
-    assert_eq!(redo, other_redo);
+    assert_eq!(e.history.undo_and_redo(), other.history.undo_and_redo());
     assert_eq!(e.seen(), other.seen());
     assert!(e.unsent().eq(other.unsent()));
 }
@@ -125,6 +120,10 @@ impl Versions {
 
     /// Everybody has everything after this.
     fn go_to_a_new_server(&mut self) {
+        if self.s.is_struck {
+            // Nobody has made it, so it goes there only with somebody who has got it.
+            (0..self.s.editors.len()).for_each(|who| self.get(who, true));
+        }
         self.looks.iter_mut().for_each(BTreeMap::clear);
         self.s.changes.clear();
         self.waiting.iter_mut().for_each(Vec::clear);
@@ -455,6 +454,51 @@ impl Versions {
         self.go_to_a_new_server();
     }
 
+    /// A change from about the end of time, which writes over a part of the song that somebody
+    /// has open: what was there, or what is there in another object.
+    fn strike(&mut self) {
+        let who = self.s.below(self.s.editors.len());
+        let (end, ahead) = (Clock::END, Clock::MOST_AHEAD);
+        let times = [LATEST - 3, end + 3 * ahead, end + ahead, end];
+        let time = times[self.s.below(4)] + self.s.below(4) as u64;
+        let e = &self.s.editors[who];
+        let mut all = BTreeMap::new();
+        // Without the name of the song, or nobody could give a copy another one.
+        let parts = e.document().objects();
+        for (object, record) in parts.filter(|(object, _)| *object != crate::ObjectId::PROJECT) {
+            let values = record.entries();
+            all.extend(values.map(|(field, entry)| ((field, object), entry.value.clone())));
+        }
+        let made_in = e.alternative();
+        let mut change = e.history.steps[0].change.clone();
+        change.id = ChangeId {
+            time,
+            session: (900 << 40) + self.s.changes.len() as u64,
+        };
+        change.author.person = PersonId::from_raw(0xBAD);
+        change.writes.clear();
+        let all: Vec<_> = all.into_iter().collect();
+        let step = 1 + self.s.below(6);
+        for (place, ((field, object), value)) in all.iter().enumerate().step_by(step) {
+            let other = &all[(place + 1 + self.s.below(3)) % all.len()];
+            // Nothing becomes another kind of thing.
+            let is_like = other.0.0 == *field && *field != crate::Field::BIRTH;
+            let value = if is_like { &other.1 } else { value };
+            change.writes.push(crate::change::Write {
+                object: *object,
+                field: *field,
+                value: value.clone(),
+                origin: None,
+            });
+        }
+        self.made_in.insert(change.id, made_in);
+        let change = match made_in {
+            ChangeId::MAIN => change,
+            _ => change.pack(made_in),
+        };
+        self.s.publish(usize::MAX, vec![change]);
+    }
+
     fn act(&mut self, who: usize) {
         let e = &self.s.editors[who];
         let ids: Vec<_> = e.alternatives().iter().map(|it| it.id).collect();
@@ -534,7 +578,9 @@ impl Versions {
             seen.insert(id, document);
             // Without a server, somebody can have begun with a copy of a region, but not with
             // what it was copied from.
-            if self.is_server || id == ChangeId::MAIN {
+            let is_whole = self.is_server || id == ChangeId::MAIN;
+            // Undo cannot take a region away that such a change has written, only what is in it.
+            if is_whole && !self.s.is_struck {
                 self.s.check_result();
             }
         }
@@ -593,6 +639,9 @@ impl Versions {
             let others = (self.s.below(12) == 0).then(|| documents(&self.s.editors[who]));
             let path = self.paths[who].clone();
             self.act(who);
+            if self.s.is_struck && self.s.below(20) == 0 {
+                self.strike();
+            }
             check_lists(self.s.editors[who].project());
             // A copy has a new name in each.
             let others = others.filter(|_| self.paths[who] == path);
@@ -637,6 +686,18 @@ fn seeds(count: u64, run: impl Fn(u64) + std::panic::RefUnwindSafe) {
 #[test]
 fn everybody_ends_with_the_same_in_each_alternative() {
     seeds(40, |seed| Versions::new(seed, true).run());
+}
+
+/// What such a change has written stays, but in the same way for everybody, and Moss comes to an
+/// end with what it does about that by itself.
+#[test]
+fn everybody_ends_with_the_same_after_changes_from_the_end_of_time() {
+    seeds(40, |seed| {
+        let mut all = Versions::new(seed, seed % 3 > 0);
+        all.s.is_struck = true;
+        all.settles_all = all.is_server && seed % 2 == 0;
+        all.run();
+    });
 }
 
 #[test]

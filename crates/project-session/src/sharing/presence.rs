@@ -3,17 +3,20 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use moss_project_model::{ChangeId, PersonId, Project, TICKS_PER_QUARTER, TrackId};
+use moss_project_model::{ChangeId, PersonId, Project, SlotId, TICKS_PER_QUARTER, TrackId};
 use moss_sharing::Client;
 use serde::{Deserialize, Serialize};
 
-use super::PersonState;
+use super::{COMING_BACK, PersonState};
 use crate::state::Core;
 
 /// A selection is seen at once. Only who clicks very quickly is a little late.
 const OFTEN: Duration = Duration::from_millis(50);
 /// The playhead moves all the time.
 const SOMETIMES: Duration = Duration::from_millis(250);
+/// How long a hand stays without news of it. Longer than a key rests before it repeats, so that
+/// the name does not go and come, and long enough to read it after a single turn of the wheel.
+const HOLDS_FOR: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 pub(super) struct People {
@@ -21,10 +24,17 @@ pub(super) struct People {
     others: BTreeMap<PersonId, Other>,
     /// The server has told who is connected, which it does a moment after the connection.
     is_known: bool,
+    /// Listeners whose lines may have broken, and how long they have to come back.
+    returning: BTreeMap<PersonId, Instant>,
     /// What they know of me.
     told: Option<(Instant, Status)>,
     /// The tracks on which I am recording notes and audio.
     pub recording: [Option<TrackId>; 2],
+    /// What I hold, in which alternative, and until when. Nobody has to say that a hand is gone:
+    /// whatever has happened to it, it runs out.
+    hand: Option<(Hand, ChangeId, Instant)>,
+    /// In a test: what time it is for the hand and for what is told, instead of the clock.
+    pub time: Option<Instant>,
     /// When I switched on Play Together. 0 if somebody else has brought me in.
     called_at: i64,
     /// The same of the others, as far as I have reacted to it.
@@ -35,8 +45,15 @@ struct Other {
     name: String,
     colour: u32,
     status: Status,
+    has_status: bool,
     older: bool,
     knows_only_main: bool,
+}
+
+impl Other {
+    fn may_listen(&self) -> bool {
+        !self.has_status || self.status.is_following
+    }
 }
 
 /// What everybody tells the others. New fields go to the end: an older Moss does not
@@ -52,11 +69,21 @@ struct Status {
     called_at: i64,
     /// An audio track beside the one of the instrument.
     also_recording: Option<TrackId>,
-    /// The newest changes that it reads. See [`moss_project_model::NEWEST_FORMAT`].
+    /// The newest changes that it reads. See [`moss_project_model::newest_format`].
     formats: u8,
     /// Where I am, if that is not Main. Then everything above except `formats` is empty: an
     /// older Moss takes it for something that happens in Main.
     elsewhere: Option<Place>,
+    /// Wherever I am, because an older Moss does not get this far.
+    hand: Option<Hand>,
+}
+
+/// The numbers of a device that somebody holds or has just turned: one of them, or both of a
+/// point in a picture. The slot is the same for everybody, wherever the device is in its row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hand {
+    pub device: SlotId,
+    pub numbers: [Option<u32>; 2],
 }
 
 /// An alternative, and what somebody does there.
@@ -74,16 +101,18 @@ impl Status {
     /// And whether that Moss knows only Main. `None` for a greeting that is empty, which says
     /// nothing about the version, and for what nobody sends.
     fn read(bytes: &[u8]) -> Option<(Self, bool)> {
-        // 0.2.7 to 0.2.14 end before `elsewhere`, 0.2.2 to 0.2.6 before `formats`, and 0.2.1
-        // before `also_recording`. Supply exactly what is missing: a byte for each.
-        (0..=3).find_map(|missing| {
-            let padded = [bytes, &[0; 3][..missing]].concat();
+        // Some that were never published end before `hand`, 0.2.7 to 0.2.14 before `elsewhere`,
+        // 0.2.2 to 0.2.6 before `formats`, and 0.2.1 before `also_recording`. Supply exactly what
+        // is missing: a byte for each.
+        (0..=4).find_map(|missing| {
+            let padded = [bytes, &[0; 4][..missing]].concat();
             let status = postcard::from_bytes::<Self>(&padded).ok()?;
             // Something else has been completed with them, and would be wrong.
-            let is_cut = missing > 0 && status.elsewhere.is_some()
-                || missing > 2 && status.also_recording.is_some();
+            let is_cut = missing > 0 && status.hand.is_some()
+                || missing > 1 && status.elsewhere.is_some()
+                || missing > 3 && status.also_recording.is_some();
             let is_right = status.playhead.is_finite() && status.place().playhead.is_finite();
-            (is_right && !is_cut).then_some((status, missing > 0))
+            (is_right && !is_cut).then_some((status, missing > 1))
         })
     }
 
@@ -99,7 +128,8 @@ impl Status {
         })
     }
 
-    /// How long to wait with this after `told`. `None` if it says nothing new.
+    /// How long to wait with this after `told`. Repeat while playing on Together so the
+    /// server knows this player is still there, even if the playhead is at the same place.
     fn rest_after(&self, told: &Self) -> Option<Duration> {
         let (playhead, before) = (self.place().playhead, told.place().playhead);
         let mut same = *told;
@@ -108,7 +138,7 @@ impl Status {
             None => same.playhead = playhead,
         }
         match same == *self {
-            true if playhead == before => None,
+            true if playhead == before && !(self.is_following && self.is_playing) => None,
             // A jump is as important as a click. Going on is not.
             true if (playhead - before).abs() <= TICKS_PER_QUARTER as f64 => Some(SOMETIMES),
             _ => Some(OFTEN),
@@ -118,8 +148,9 @@ impl Status {
 
 impl People {
     /// True once when somebody comes online whose Moss cannot read all my changes.
-    pub fn set(&mut self, people: Vec<moss_sharing::Person>, me: PersonId) -> bool {
+    pub fn set(&mut self, people: Vec<moss_sharing::Person>, me: PersonId, now: Instant) -> bool {
         let mut older_joined = false;
+        let mut before = std::mem::take(&mut self.others);
         let mut others = BTreeMap::new();
         for person in people {
             let id = PersonId::from_bytes(person.id);
@@ -127,29 +158,69 @@ impl People {
                 continue;
             }
             let read = Status::read(&person.status);
-            let older = read.is_some_and(|(it, _)| it.formats < moss_project_model::NEWEST_FORMAT);
-            let (status, knows_only_main) = read.unwrap_or_default();
-            older_joined |= older && !self.others.get(&id).is_some_and(|other| other.older);
+            let has_status = read.is_some();
+            self.returning.remove(&id);
+            let previous = before.remove(&id);
+            // Keep a listener's last place through a gap in their reports.
+            let last_report = read.or_else(|| {
+                let previous = previous
+                    .as_ref()
+                    .filter(|other| person.status.is_empty() && other.status.is_following)?;
+                let status = Status {
+                    is_playing: false,
+                    hand: None,
+                    ..previous.status
+                };
+                Some((status, previous.knows_only_main))
+            });
+            let older =
+                last_report.is_some_and(|(it, _)| it.formats < moss_project_model::newest_format());
+            let (status, knows_only_main) = last_report.unwrap_or_default();
+            older_joined |= older && !previous.is_some_and(|other| other.older);
             others.insert(
                 id,
                 Other {
                     name: person.name,
                     colour: person.colour,
                     status,
+                    has_status,
                     older,
                     knows_only_main,
                 },
             );
         }
+        self.remember_missing_listeners(before, now);
         (self.others, self.is_known) = (others, true);
         older_joined
     }
 
+    fn remember_missing_listeners(&mut self, before: BTreeMap<PersonId, Other>, now: Instant) {
+        self.returning.retain(|_, until| now < *until);
+        self.returning.extend(
+            before
+                .into_iter()
+                .filter(|(_, other)| other.may_listen())
+                .map(|(id, _)| (id, now + COMING_BACK)),
+        );
+    }
+
     /// The connection is gone. A new one has to be told everything again.
-    pub fn forget(&mut self) {
-        self.others.clear();
+    pub fn forget(&mut self, now: Instant) {
+        // Keep the last listeners through unsuccessful connection attempts.
+        if self.is_known {
+            let before = std::mem::take(&mut self.others);
+            self.remember_missing_listeners(before, now);
+        }
         self.is_known = false;
         self.told = None;
+    }
+
+    /// Whether someone could still have been listening when my connection broke.
+    pub fn connected(&mut self, now: Instant) -> bool {
+        for until in self.returning.values_mut() {
+            *until = now + COMING_BACK;
+        }
+        !self.returning.is_empty()
     }
 
     pub fn is_known(&self) -> bool {
@@ -174,8 +245,10 @@ impl People {
     }
 
     /// For sure, nobody else is in the room, not even to wait for the next command.
-    pub fn nobody_else_is_there(&self) -> bool {
-        self.is_known && !self.others.values().any(|other| other.status.is_following)
+    pub fn nobody_else_is_there(&self, now: Instant) -> bool {
+        self.is_known
+            && !self.others.values().any(Other::may_listen)
+            && !self.returning.values().any(|&until| now < until)
     }
 
     /// Who has another one open, and which.
@@ -203,6 +276,25 @@ impl People {
     /// Somebody else is listening to what the room plays, in the alternative that is open here.
     pub fn somebody_follows(&self, here: ChangeId) -> bool {
         self.followers(here).next().is_some()
+    }
+
+    /// Somebody else is on Together, even if the room is stopped.
+    pub fn has_listener(&self, here: ChangeId) -> bool {
+        self.others
+            .values()
+            .any(|other| other.status.is_following && other.status.place().alternative == here)
+    }
+
+    /// Whoever has just lost the line may play on, and hears what the room says once they return.
+    pub fn may_be_playing(&self, here: ChangeId, now: Instant) -> bool {
+        !self.is_known
+            || self.has_unknown_status()
+            || self.returning.values().any(|&until| now < until)
+            || self.somebody_follows(here)
+    }
+
+    pub fn has_unknown_status(&self) -> bool {
+        self.others.values().any(|other| !other.has_status)
     }
 
     /// Where they all are who do that.
@@ -243,11 +335,32 @@ impl People {
         calls.into_iter().min().map(|(_, id)| id)
     }
 
+    fn now(&self) -> Instant {
+        self.time.unwrap_or_else(Instant::now)
+    }
+
+    /// I hold this now, or have just turned it.
+    pub fn show_hand(&mut self, hand: Hand, here: ChangeId) {
+        self.hand = Some((hand, here, self.now() + HOLDS_FOR));
+    }
+
+    /// What the others hold in the alternative that is open here. Of several at one number
+    /// everybody sees the same one, because the order is the same for all.
+    pub fn hands<'a>(&'a self, core: &'a Core) -> impl Iterator<Item = (Hand, &'a str)> {
+        let (project, here) = (core.editor.project(), core.editor.alternative());
+        self.others.iter().filter_map(move |(id, other)| {
+            let is_here = other.status.place().alternative == here;
+            let hand = other.status.hand.filter(|_| is_here)?;
+            let name = project.person(*id).map_or(&other.name, |it| &it.name);
+            Some((hand, name.as_str()))
+        })
+    }
+
     /// Tells the others what I am doing, if it is different.
     pub fn tell(&mut self, core: &Core, client: &Client, is_following: bool) {
-        let status = self.my_status(core, is_following);
+        let (now, status) = (self.now(), self.my_status(core, is_following));
         if let Some((at, told)) = &self.told
-            && (status.rest_after(told)).is_none_or(|rest| at.elapsed() < rest)
+            && (status.rest_after(told)).is_none_or(|rest| now.duration_since(*at) < rest)
         {
             return;
         }
@@ -255,11 +368,11 @@ impl People {
         let Ok(bytes) = postcard::to_stdvec(&status) else {
             return;
         };
-        // It ends before `elsewhere`, which is one byte in Main.
+        // It ends before `elsewhere` and `hand`, which are a byte each in Main.
         #[cfg(test)]
-        let bytes = bytes[..bytes.len() - usize::from(core.is_older)].to_vec();
+        let bytes = bytes[..bytes.len() - 2 * usize::from(core.is_older)].to_vec();
         if client.set_status(bytes).is_ok() {
-            self.told = Some((Instant::now(), status));
+            self.told = Some((now, status));
         }
     }
 
@@ -272,11 +385,16 @@ impl People {
             is_playing: core.transport.playing,
             playhead: core.shared_playhead(),
         };
-        let formats = moss_project_model::NEWEST_FORMAT;
+        let formats = moss_project_model::newest_format();
+        let hand = self.hand.filter(|&(_, alternative, until)| {
+            alternative == place.alternative && self.now() < until
+        });
+        let hand = hand.map(|(hand, ..)| hand);
         if place.alternative != ChangeId::MAIN {
             return Status {
                 formats,
                 elsewhere: Some(place),
+                hand,
                 ..Status::default()
             };
         }
@@ -290,6 +408,7 @@ impl People {
             also_recording: place.also_recording,
             formats,
             elsewhere: None,
+            hand,
         }
     }
 
@@ -323,6 +442,7 @@ impl People {
                     is_playing: place.is_some_and(|place| place.is_playing),
                     is_following: status.is_some_and(|status| status.is_following),
                     playhead: place.map(|place| place.playhead),
+                    hand: status.and_then(|status| status.hand),
                 }
             })
             .collect();
@@ -365,10 +485,13 @@ mod tests {
         4, // the newest changes that it reads
         // 0.2.10 to 0.2.14 end here, and 0.2.7 to 0.2.9 with a 3.
         0, // not elsewhere
+        // Some that were never published end here.
+        0, // no hand on anything
     ];
     const UP_TO_0_2_1: usize = 19;
     const UP_TO_0_2_6: usize = 22;
-    const UP_TO_0_2_13: usize = 23;
+    const UP_TO_0_2_14: usize = 23;
+    const UP_TO_ELSEWHERE: usize = 24;
 
     /// The same person in another alternative, all of it behind what 0.2.14 reads.
     const SENT_ELSEWHERE: &[u8] = &[
@@ -379,6 +502,14 @@ mod tests {
         1, 0, 9, // also recording
         1, // playing
         0, 0, 0, 0, 0, 0, 0x16, 0x40, // at tick 5.5
+        0,    // no hand on anything
+    ];
+
+    /// Instead of the last byte, with a hand on two numbers of a device.
+    const WITH_A_HAND: &[u8] = &[
+        1, 0, 6, // the device
+        1, 0xb8, 0x17, // the number 3000
+        1, 1, // and the number 1
     ];
 
     fn sent() -> Status {
@@ -392,6 +523,7 @@ mod tests {
             also_recording: Some(TrackId::from_raw(9)),
             formats: 4,
             elsewhere: None,
+            hand: None,
         }
     }
 
@@ -412,6 +544,27 @@ mod tests {
         }
     }
 
+    /// What is sent, and what it says.
+    fn all_sent() -> [(Vec<u8>, Status); 4] {
+        let with_a_hand = |(sent, status): (&[u8], Status)| {
+            let sent = [&sent[..sent.len() - 1], WITH_A_HAND].concat();
+            let hand = Hand {
+                device: SlotId::from_raw(6),
+                numbers: [Some(3000), Some(1)],
+            };
+            let hand = Some(hand);
+            (sent, Status { hand, ..status })
+        };
+        let there = (SENT, sent());
+        let elsewhere = (SENT_ELSEWHERE, sent_elsewhere());
+        [
+            (there.0.to_vec(), there.1),
+            (elsewhere.0.to_vec(), elsewhere.1),
+            with_a_hand(there),
+            with_a_hand(elsewhere),
+        ]
+    }
+
     fn ben(status: &[u8]) -> Vec<moss_sharing::Person> {
         vec![moss_sharing::Person {
             id: PersonId::from_raw(2).to_bytes(),
@@ -422,10 +575,11 @@ mod tests {
     }
 
     #[test]
-    fn a_status_of_0_2_13_is_no_old_version() {
-        let warns = |status| People::default().set(ben(status), PersonId::from_raw(1));
+    fn a_status_of_0_2_14_is_no_old_version() {
+        let now = Instant::now();
+        let warns = |status| People::default().set(ben(status), PersonId::from_raw(1), now);
         assert!(!warns(&[]));
-        assert!(!warns(&SENT[..UP_TO_0_2_13]));
+        assert!(!warns(&SENT[..UP_TO_0_2_14]));
         assert!(!warns(SENT) && !warns(SENT_ELSEWHERE));
         assert!(warns(&SENT[..UP_TO_0_2_6]) && warns(&SENT[..UP_TO_0_2_1]));
         let of_0_2_9 = [&SENT[..UP_TO_0_2_6], &[3]].concat();
@@ -435,7 +589,8 @@ mod tests {
     #[test]
     fn only_the_first_old_status_prompts_an_update() {
         let mut people = People::default();
-        let mut warns = |others| people.set(others, PersonId::from_raw(1));
+        let now = Instant::now();
+        let mut warns = |others| people.set(others, PersonId::from_raw(1), now);
         let old = ben(&SENT[..UP_TO_0_2_6]);
         assert!(!warns(ben(&[])));
         assert!(warns(old.clone()));
@@ -447,23 +602,110 @@ mod tests {
     #[test]
     fn nobody_is_there_only_when_the_server_has_said_so() {
         let mut people = People::default();
+        let now = Instant::now();
         let is_alone = |people: &People| {
             [
-                people.nobody_else_is_there(),
+                people.nobody_else_is_there(now),
                 people.nobody_else_is_online(),
             ]
         };
         assert_eq!(is_alone(&people), [false; 2]);
-        people.set(vec![], PersonId::from_raw(1));
+        people.set(vec![], PersonId::from_raw(1), now);
         assert_eq!(is_alone(&people), [true; 2]);
-        people.forget();
+        people.forget(now);
         assert_eq!(is_alone(&people), [false; 2]);
+    }
+
+    #[test]
+    fn a_returning_listener_counts_until_they_send_their_status() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let follows = Status {
+            is_following: true,
+            ..Status::default()
+        };
+        let now = Instant::now();
+        people.set(ben(&postcard::to_stdvec(&follows).unwrap()), me, now);
+        people.forget(now);
+        assert!(people.connected(now));
+        people.set(ben(&[]), me, now);
+        assert!(!people.nobody_else_is_there(now));
+
+        people.set(ben(SENT), me, now);
+        assert!(people.nobody_else_is_there(now));
+    }
+
+    #[test]
+    fn a_greeting_does_not_say_that_the_room_is_empty() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let now = Instant::now();
+        people.set(ben(&[]), me, now);
+        let later = now + 2 * COMING_BACK;
+        assert!(!people.nobody_else_is_there(later));
+
+        people.set(ben(&SENT[..UP_TO_0_2_14]), me, later);
+        assert!(people.nobody_else_is_there(later));
+    }
+
+    #[test]
+    fn an_expired_report_keeps_a_listener_distinct_from_one_at_rest() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let main = ChangeId::MAIN;
+        let now = Instant::now();
+        let mut status = Status {
+            is_following: true,
+            hand: Some(Hand {
+                device: SlotId::from_raw(6),
+                numbers: [Some(1), None],
+            }),
+            ..sent()
+        };
+        let playing = postcard::to_stdvec(&status).unwrap();
+        people.set(ben(&playing), me, now);
+        people.set(ben(&[]), me, now);
+        assert!(people.has_listener(main));
+        assert!(people.may_be_playing(main, now));
+        assert!(!people.somebody_follows(main));
+        let last = &people.others[&PersonId::from_raw(2)].status;
+        assert_eq!(last.playhead, status.playhead);
+        assert_eq!(last.hand, None);
+
+        status.is_playing = false;
+        people.set(ben(&postcard::to_stdvec(&status).unwrap()), me, now);
+        assert!(people.has_listener(main));
+        assert!(!people.may_be_playing(main, now));
+
+        people.set(ben(&playing), me, now);
+        assert!(people.somebody_follows(main));
+    }
+
+    #[test]
+    fn the_wait_for_missing_listeners_starts_at_the_new_connection() {
+        let mut people = People::default();
+        let me = PersonId::from_raw(1);
+        let follows = Status {
+            is_following: true,
+            ..Status::default()
+        };
+        let now = Instant::now();
+        people.set(ben(&postcard::to_stdvec(&follows).unwrap()), me, now);
+        people.forget(now);
+        people.forget(now + COMING_BACK);
+        let reconnected = now + 2 * COMING_BACK;
+        assert!(people.connected(reconnected));
+        people.set(vec![], me, reconnected);
+        let until = reconnected + COMING_BACK;
+        assert!(!people.nobody_else_is_there(until - Duration::from_millis(1)));
+        assert!(people.nobody_else_is_there(until));
     }
 
     #[test]
     fn each_press_counts_once_and_of_several_the_first() {
         let [me, anna, cleo] = [1, 2, 3].map(PersonId::from_raw);
         let mut people = People::default();
+        let now = Instant::now();
         let mut called_by = |presses: &[(PersonId, i64)]| {
             let others = presses.iter().map(|&(id, called_at)| {
                 let status = Status {
@@ -478,7 +720,7 @@ mod tests {
                     status: postcard::to_stdvec(&status).unwrap(),
                 }
             });
-            people.set(others.collect(), me);
+            people.set(others.collect(), me, now);
             people.called_by(ChangeId::MAIN)
         };
         assert_eq!(called_by(&[(anna, 9), (cleo, 7)]), Some(cleo));
@@ -492,10 +734,10 @@ mod tests {
 
     #[test]
     fn a_status_of_another_version_is_no_error() {
-        for (sent, status) in [(SENT, sent()), (SENT_ELSEWHERE, sent_elsewhere())] {
+        for (sent, status) in all_sent() {
             assert_eq!(postcard::to_stdvec(&status).unwrap(), sent);
-            assert_eq!(Status::read(sent), Some((status, false)));
-            let newer = [sent, &[1, 2, 3]].concat();
+            assert_eq!(Status::read(&sent), Some((status, false)));
+            let newer = [&sent[..], &[1, 2, 3]].concat();
             assert_eq!(Status::read(&newer), Some((status, false)));
         }
         assert_eq!(Status::read(&[9, 9, 9]), None);
@@ -508,20 +750,61 @@ mod tests {
         }
     }
 
+    /// Each server since 0.2.7 keeps 4096 bytes and refuses more.
+    #[test]
+    fn the_longest_status_is_short() {
+        let (track, most) = (Some(TrackId::from_raw(u128::MAX)), i64::MIN);
+        let place = Place {
+            alternative: ChangeId::from_bytes([u8::MAX; 16]),
+            selected: track,
+            recording: track,
+            also_recording: track,
+            is_playing: true,
+            playhead: f64::MAX,
+        };
+        let hand = Hand {
+            device: SlotId::from_raw(u128::MAX),
+            numbers: [Some(u32::MAX); 2],
+        };
+        let longest = Status {
+            called_at: most,
+            formats: u8::MAX,
+            elsewhere: Some(place),
+            hand: Some(hand),
+            ..sent()
+        };
+        let length = |status: &Status| postcard::to_stdvec(status).unwrap().len();
+        assert_eq!(
+            length(&longest)
+                - length(&Status {
+                    hand: None,
+                    ..longest
+                }),
+            32
+        );
+        assert!(length(&longest) < 200);
+    }
+
     /// Cut anywhere else, it is nothing that a Moss has sent, and must not say something wrong.
     #[test]
     fn each_status_cut_at_each_byte_is_read_or_ignored() {
-        for (sent, whole, [first, second, third]) in [
-            (SENT, sent(), [UP_TO_0_2_1, UP_TO_0_2_6, UP_TO_0_2_13]),
-            (SENT_ELSEWHERE, sent_elsewhere(), [13, 14, 15]),
-        ] {
-            let of_0_2_13 = Status {
-                elsewhere: None,
+        for (sent, whole) in all_sent() {
+            // Elsewhere, what older versions read is empty, and so one byte for each field.
+            let (ends, before_hand) = match whole.elsewhere {
+                None => ([UP_TO_0_2_1, UP_TO_0_2_6, UP_TO_0_2_14], UP_TO_ELSEWHERE),
+                Some(_) => ([13, 14, 15], SENT_ELSEWHERE.len() - 1),
+            };
+            let without_hand = Status {
+                hand: None,
                 ..whole
+            };
+            let of_0_2_14 = Status {
+                elsewhere: None,
+                ..without_hand
             };
             let of_0_2_6 = Status {
                 formats: 0,
-                ..of_0_2_13
+                ..of_0_2_14
             };
             let of_0_2_1 = Status {
                 also_recording: None,
@@ -530,9 +813,10 @@ mod tests {
             for length in 0..=sent.len() {
                 let expected = match length {
                     _ if length == sent.len() => Some((whole, false)),
-                    _ if length == third => Some((of_0_2_13, true)),
-                    _ if length == second => Some((of_0_2_6, true)),
-                    _ if length == first => Some((of_0_2_1, true)),
+                    _ if length == before_hand => Some((without_hand, false)),
+                    _ if length == ends[2] => Some((of_0_2_14, true)),
+                    _ if length == ends[1] => Some((of_0_2_6, true)),
+                    _ if length == ends[0] => Some((of_0_2_1, true)),
                     _ => None,
                 };
                 assert_eq!(Status::read(&sent[..length]), expected, "{length} bytes");
@@ -551,7 +835,7 @@ mod tests {
         let mut people = People::default();
         let mut seen_from = |alternative, status: &Status| {
             let bytes = postcard::to_stdvec(status).unwrap();
-            people.set(ben(&bytes), PersonId::from_raw(1));
+            people.set(ben(&bytes), PersonId::from_raw(1), Instant::now());
             let is_called = people.called_by(alternative).is_some();
             (people.somebody_follows(alternative), is_called)
         };
@@ -565,7 +849,7 @@ mod tests {
     fn a_recording_counts_in_any_alternative() {
         for status in [SENT, SENT_ELSEWHERE] {
             let mut people = People::default();
-            people.set(ben(status), PersonId::from_raw(1));
+            people.set(ben(status), PersonId::from_raw(1), Instant::now());
             assert!(people.is_recording(PersonId::from_raw(2)));
         }
     }
@@ -590,6 +874,20 @@ mod tests {
         assert_eq!(sent_elsewhere().rest_after(&sent()), Some(OFTEN));
     }
 
+    #[test]
+    fn a_player_on_together_sends_status_even_at_the_same_place() {
+        let status = Status {
+            is_following: true,
+            ..sent()
+        };
+        assert_eq!(status.rest_after(&status), Some(SOMETIMES));
+        let stopped = Status {
+            is_playing: false,
+            ..status
+        };
+        assert_eq!(stopped.rest_after(&stopped), None);
+    }
+
     /// The struct and how it is read are those of 0.2.7 to 0.2.14.
     #[test]
     fn an_older_moss_reads_the_new_status() {
@@ -604,7 +902,8 @@ mod tests {
             also_recording: Option<TrackId>,
             formats: u8,
         }
-        let read = |bytes| postcard::from_bytes::<Old>(bytes).unwrap();
+        let [main, elsewhere, hand_in_main, hand_elsewhere] =
+            all_sent().map(|(sent, _)| postcard::from_bytes::<Old>(&sent).unwrap());
         let there = Old {
             selected: Some(TrackId::from_raw(7)),
             recording: Some(TrackId::from_raw(8)),
@@ -615,12 +914,12 @@ mod tests {
             also_recording: Some(TrackId::from_raw(9)),
             formats: 4,
         };
-        assert_eq!(read(SENT), there);
+        assert_eq!([main, hand_in_main], [there; 2]);
         // It draws nothing, and warns of nothing: 4 is the newest that it knows.
         let nothing = Old {
             formats: 4,
             ..Old::default()
         };
-        assert_eq!(read(SENT_ELSEWHERE), nothing);
+        assert_eq!([elsewhere, hand_elsewhere], [nothing; 2]);
     }
 }

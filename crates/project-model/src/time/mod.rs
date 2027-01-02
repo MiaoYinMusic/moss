@@ -93,6 +93,37 @@ impl TimeSignature {
     pub fn bar_length(self) -> Ticks {
         self.beat_length() * Ticks::from(self.beats)
     }
+
+    /// How many beats belong together: three in 6/8, 9/8, 12/8 and the like, otherwise one.
+    pub fn beats_in_group(self) -> u8 {
+        let has_threes = self.unit >= 8 && self.beats > 3 && self.beats.is_multiple_of(3);
+        if has_threes { 3 } else { 1 }
+    }
+
+    pub fn group_length(self) -> Ticks {
+        self.beat_length() * Ticks::from(self.beats_in_group())
+    }
+
+    /// `beat` is counted from zero at the start of a bar. It may lie in another bar, before
+    /// or after that one.
+    pub fn weight(self, beat: i64) -> Weight {
+        match beat.rem_euclid(self.beats.into()) {
+            0 => Weight::Strong,
+            beat if beat % i64::from(self.beats_in_group()) == 0 => Weight::Medium,
+            _ => Weight::Weak,
+        }
+    }
+}
+
+/// How much a beat stands out. Those of 6/8 are strong, weak, weak, medium, weak, weak, and
+/// those of 4/4 strong and three times medium.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Weight {
+    /// It opens a bar.
+    Strong,
+    /// It opens a group, or there are no groups.
+    Medium,
+    Weak,
 }
 
 impl Default for TimeSignature {
@@ -145,5 +176,31 @@ mod tests {
         assert_eq!(TimeSignature::new(100, 4), None);
         assert_eq!(TimeSignature::new(4, 3), None);
         assert_eq!(TimeSignature::new(4, 0), None);
+    }
+
+    #[test]
+    fn eighths_and_shorter_beats_go_in_threes_if_there_are_more_than_three() {
+        let in_group =
+            |beats, unit| (TimeSignature::new(beats, unit)).map(TimeSignature::beats_in_group);
+        for (beats, unit) in [(6, 8), (9, 8), (12, 8), (15, 8), (6, 16), (12, 16), (6, 32)] {
+            assert_eq!(in_group(beats, unit), Some(3), "{beats}/{unit}");
+        }
+        for (beats, unit) in [
+            (4, 4),
+            (3, 4),
+            (6, 4),
+            (6, 2),
+            (3, 8),
+            (5, 8),
+            (7, 8),
+            (8, 8),
+        ] {
+            assert_eq!(in_group(beats, unit), Some(1), "{beats}/{unit}");
+        }
+        // A count-in counts the bars before the song backwards.
+        let six_eight = TimeSignature::new(6, 8).unwrap();
+        let before = [-6, -5, -4, -3, -2, -1].map(|beat| six_eight.weight(beat));
+        use Weight::{Medium, Strong, Weak};
+        assert_eq!(before, [Strong, Weak, Weak, Medium, Weak, Weak]);
     }
 }

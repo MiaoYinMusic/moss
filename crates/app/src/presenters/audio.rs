@@ -16,6 +16,7 @@ use crate::timeline::takes::piece;
 
 const STILL_LISTENING: Text =
     n!("Moss is still looking for the hits in this recording. Try again in a moment.");
+const DAMAGED_FILE: Text = n!("The audio file is damaged. Restore a complete copy.");
 /// Where Moss reads no audio files, the file may well be here.
 const NO_HITS: Text = match moss_media_files::CANNOT_READ {
     Some(reason) => Text(reason),
@@ -38,6 +39,7 @@ pub enum Cuts {
 pub struct Audio {
     track: Option<TrackId>,
     selected: Vec<ClipId>,
+    is_silent: bool,
 }
 
 /// The audio track that the editor shows. It is the selected one, unless regions
@@ -61,6 +63,10 @@ pub fn flex_track(w: &Workspace) -> Option<TrackId> {
     focused.or(first).or_else(|| track_of(w))
 }
 
+fn is_silent(w: &Workspace, track: Option<TrackId>) -> bool {
+    track.is_some_and(|track| w.session().silence(track).is_some())
+}
+
 fn audio_track(w: &Workspace, track: TrackId) -> Option<TrackId> {
     let track = w.project().track(track)?;
     (track.kind == TrackKind::Audio).then_some(track.id)
@@ -77,7 +83,9 @@ impl Audio {
     ) {
         let track = track_of(w);
         let selected = &w.selection().regions;
-        let is_same = self.track == track && self.selected == *selected;
+        let is_same = self.track == track
+            && self.selected == *selected
+            && self.is_silent == is_silent(w, track);
         // Of nothing, nothing can change.
         let is_quiet =
             changed.project.is_empty() && changed.files.is_empty() && !changed.region_gains;
@@ -92,6 +100,7 @@ impl Audio {
 
     pub fn refresh(&mut self, w: &Workspace, editor: &Entity<AudioEditor>, cx: &mut App) {
         self.track = track_of(w);
+        self.is_silent = is_silent(w, self.track);
         self.selected = w.selection().regions.clone();
         let content = self.track.and_then(|track| content(w, track));
         let selected = self.selected.clone();
@@ -109,6 +118,7 @@ impl Audio {
 
 fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
     let (project, session) = (w.project(), w.session());
+    let is_silent = is_silent(w, Some(track));
     let track = project.track(track)?;
     let region = |mut clip: Clip, take: Option<&Take>, period| {
         clip.gain_db = session.region_gain(&clip);
@@ -134,7 +144,7 @@ fn content(w: &Workspace, track: TrackId) -> Option<AudioContent> {
             peaks: w.peaks(recording.file),
             frames: session.frames(recording.file),
             name,
-            colors: colors(track.created, colour, clip.muted || track.muted),
+            colors: colors(track.created, colour, clip.muted || is_silent),
             clip,
             recording,
         })
@@ -256,21 +266,18 @@ fn turned_on(
             .and_then(|t| t.flex.or(t.flex_before));
         match before.map_or_else(|| suggested(session, id, selected), Ok) {
             Ok(mode) => modes.push((id, Some(mode))),
-            Err(error) => problem = Some(error),
+            Err(error) if problem != Some(DAMAGED_FILE) => problem = Some(error),
+            Err(_) => (),
         }
     }
     match problem {
-        Some(error) if modes.is_empty() => Err(error),
+        Some(error) if modes.is_empty() => Err(SessionError::Say(error.0.into())),
         _ => Ok(modes),
     }
 }
 
 /// Drums are cut into slices. Everything else is stretched.
-fn suggested(
-    session: &Session,
-    track: TrackId,
-    first: &[ClipId],
-) -> Result<FlexMode, SessionError> {
+fn suggested(session: &Session, track: TrackId, first: &[ClipId]) -> Result<FlexMode, Text> {
     let project = session.project();
     let mut clips: Vec<_> = project.clips_on(track).collect();
     clips.sort_by_key(|clip| (!first.contains(&clip.id), clip.start));
@@ -280,14 +287,14 @@ fn suggested(
     // The others would hear a guess, too.
     match clips.iter().any(|clip| is_listening(session, clip)) {
         _ if clips.is_empty() => Ok(FlexMode::Polyphonic),
-        true => Err(SessionError::Say(STILL_LISTENING.0.into())),
-        false => Err(SessionError::Say(NO_HITS.0.into())),
+        true => Err(STILL_LISTENING),
+        false => Err(no_hits(session, &clips)),
     }
 }
 
-fn hits(analysis: &Analysis) -> Vec<i64> {
-    let hits = analysis.transients.iter();
-    hits.map(|hit| hit.frame as i64).collect()
+fn hits(project: &Project, clip: &Clip, analysis: &Analysis) -> Vec<i64> {
+    let hits = analysis.hits_for(project, clip);
+    hits.map(|(frame, _)| frame).collect()
 }
 
 /// The audio regions among these, with the places where something is struck. Leaves
@@ -304,9 +311,19 @@ fn struck(session: &Session, clips: &[ClipId]) -> Result<Vec<(Clip, Arc<Analysis
         .filter_map(|clip| Some(((*clip).clone(), analysis(session, clip)?)))
         .collect();
     match known.is_empty() && !audio.is_empty() {
-        true => Err(SessionError::Edit(EditError::Impossible(NO_HITS.0))),
+        true => Err(SessionError::Edit(EditError::Impossible(
+            no_hits(session, &audio).0,
+        ))),
         false => Ok(known),
     }
+}
+
+fn no_hits(session: &Session, clips: &[&Clip]) -> Text {
+    let damaged = clips
+        .iter()
+        .filter_map(|clip| session.project().recording(clip.source))
+        .any(|recording| session.file_state(recording.file) == FileState::Damaged);
+    if damaged { DAMAGED_FILE } else { NO_HITS }
 }
 
 /// What quantizing the audio regions among these will do. It says now if that is
@@ -320,7 +337,8 @@ pub fn quantizing(
     let struck = struck(session, clips)?;
     Ok(move |e: &mut Editor| {
         at_least_one(&struck, |(clip, analysis)| {
-            e.quantize_recording_with(clip.id, &hits(analysis), grid, analysis.mode, options)
+            let hits = hits(e.project(), clip, analysis);
+            e.quantize_recording_with(clip.id, &hits, grid, analysis.mode, options)
                 .map(drop)
         })
     })
@@ -334,7 +352,7 @@ pub fn slice(
 ) -> Result<Vec<ClipId>, SessionError> {
     let struck = match cuts {
         Cuts::Transients => (struck(session, clips)?.into_iter())
-            .map(|(clip, analysis)| (clip.id, hits(&analysis)))
+            .map(|(clip, analysis)| (clip.id, hits(session.project(), &clip, &analysis)))
             .collect(),
         Cuts::FlexMarkers => flexed(session.project(), clips),
     };
@@ -409,23 +427,19 @@ fn at_least_one<T>(
     }
 }
 
-/// Linux and Windows read no audio files yet, so no hits ever come.
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
-    use moss_media_files::{Format, Store, write_wav};
+    use moss_media_files::Store;
+    #[cfg(not(target_os = "macos"))]
+    use moss_media_files::{Format, write_wav};
     use moss_project_model::{FileHash, NewRecording};
+    #[cfg(not(target_os = "macos"))]
     use moss_project_session::SAMPLE_RATE;
 
     use super::*;
     use crate::presenters::support::Rig;
 
-    #[test]
-    fn a_recording_that_is_here_is_not_called_absent() {
-        let mut rig = Rig::new("Anna");
-        let path = rig.folder().join("Take.wav");
-        write_wav(&path, &[0.25; 96_000], SAMPLE_RATE, 1, Format::Float32).unwrap();
-        let store = Store::open(rig.song().join("files")).unwrap();
-        let file = FileHash(store.put_file(&path).unwrap().0);
+    fn recording(rig: &mut Rig, file: FileHash) -> (TrackId, ClipId) {
         let recording = NewRecording {
             file,
             frames: 96_000,
@@ -436,7 +450,18 @@ mod tests {
         let track = rig.edit(|e| e.add_track(TrackKind::Audio, "Voice", None));
         let track = track.unwrap();
         let clip = rig.edit(|e| e.add_recording(track, recording, 0, 0, "Take"));
-        let clip = clip.unwrap();
+        (track, clip.unwrap())
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_recording_that_is_here_is_not_called_absent() {
+        let mut rig = Rig::new("Anna");
+        let path = rig.folder().join("Take.wav");
+        write_wav(&path, &[0.25; 96_000], SAMPLE_RATE, 1, Format::Float32).unwrap();
+        let store = Store::open(rig.song().join("files")).unwrap();
+        let file = FileHash(store.put_file(&path).unwrap().0);
+        let (track, clip) = recording(&mut rig, file);
         rig.until("Moss has tried to read it", |s| {
             matches!(s.file_state(file), FileState::Unsupported(_))
         });
@@ -444,6 +469,62 @@ mod tests {
         let flex = edit(&mut rig, track, &[], &AudioEvent::ToggleFlex);
         for why in [quantize.err().unwrap(), flex.unwrap_err()] {
             assert!(why.to_string().contains("can't be read"), "{why}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn damaged_recording() -> (Rig, TrackId, ClipId) {
+        let mut rig = Rig::new("Anna");
+        let store = Store::open(rig.song().join("files")).unwrap();
+        let file = FileHash(store.put_bytes(b"RIFF", "wav").unwrap().0);
+        let (track, clip) = recording(&mut rig, file);
+        rig.until("the failed read", |s| {
+            s.file_state(file) == FileState::Damaged
+        });
+        (rig, track, clip)
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn flex_says_when_the_recording_is_damaged() {
+        let (mut rig, track, clip) = damaged_recording();
+        let why = edit(&mut rig, track, &[clip], &AudioEvent::ToggleFlex).unwrap_err();
+        assert!(why.to_string().contains("is damaged"), "{why}");
+
+        let missing_file = FileHash([42; 32]);
+        let (other, missing) = recording(&mut rig, missing_file);
+        rig.until("the missing file", |s| {
+            s.file_state(missing_file) == FileState::Missing
+        });
+        rig.select_tracks(Some(track), &[track, other]);
+        let why = edit(&mut rig, track, &[clip, missing], &AudioEvent::ToggleFlex).unwrap_err();
+        assert!(why.to_string().contains("is damaged"), "{why}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quantize_says_when_a_recording_is_damaged() {
+        let (mut rig, _, damaged) = damaged_recording();
+        let missing_file = FileHash([42; 32]);
+        let (_, missing) = recording(&mut rig, missing_file);
+        rig.until("the missing file", |s| {
+            s.file_state(missing_file) == FileState::Missing
+        });
+        for clips in [&[damaged][..], &[missing, damaged][..]] {
+            let why = crate::presenters::mixing::quantize(&mut rig, clips, 960).unwrap_err();
+            assert!(why.to_string().contains("is damaged"), "{why}");
+        }
+    }
+
+    #[test]
+    fn flex_and_quantize_say_why_a_missing_recording_cannot_be_used() {
+        let mut rig = Rig::new("Anna");
+        let (track, clip) = recording(&mut rig, FileHash([42; 32]));
+        let quantize = crate::presenters::mixing::quantize(&mut rig, &[clip], 960);
+        let flex = edit(&mut rig, track, &[clip], &AudioEvent::ToggleFlex);
+        let expected = moss_media_files::CANNOT_READ.unwrap_or("is not on this Mac yet");
+        for why in [quantize.unwrap_err(), flex.unwrap_err()] {
+            assert!(why.to_string().contains(expected), "{why}");
         }
     }
 }

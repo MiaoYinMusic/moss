@@ -1,12 +1,13 @@
 use super::*;
+use crate::project_window::MidiFileGate;
 use crate::timeline::files::{Data, Preview};
-use gpui::{ExternalPaths, FileDropEvent};
+use gpui::{ExternalPaths, FileDropEvent, ScrollDelta, ScrollEvent};
 use moss_media_files::{
     Format,
     midi_file::{self, Note, Song, Track},
     write_wav,
 };
-use moss_project_model::{Bpm, Device, SAMPLE_RATE};
+use moss_project_model::{Bpm, Device, FileHash, SAMPLE_RATE, Zone};
 use moss_project_session::Instrument;
 use std::path::PathBuf;
 
@@ -146,6 +147,45 @@ fn unsnapped_audio_and_bar_aligned_midi_match_the_drop(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_transport_works_while_a_midi_drop_reads_the_file_again(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let position = r.at(3 * Q, 1);
+    let path = midi(&r, false);
+    r.enter_files(position, vec![path.clone()]);
+    r.file_plan(|p| {
+        assert_eq!(p.regions.len(), 2);
+        assert_eq!(p.regions[0].start, 4 * Q);
+        assert_eq!(p.regions[0].notes[0].key, 65);
+    });
+    let mut changed = midi_file::read(&path).unwrap();
+    changed.tracks[0].notes[0].key = 72;
+    midi_file::write(&path, &changed).unwrap();
+
+    let gate = MidiFileGate::install(r.cx);
+    r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
+    gate.assert_blocked();
+    assert!(r.timeline(|t| t.files.is_none()));
+    for playing in [true, false] {
+        r.cx.simulate_keystrokes("space");
+        assert_eq!(r.is_playing(), playing);
+        assert_eq!(r.project(|p| p.clips().len()), 0);
+    }
+    gate.release();
+    r.cx.run_until_parked();
+    r.project(|p| {
+        assert_eq!(p.clips().len(), 2);
+        let tracks = p.tracks_in_order();
+        assert_eq!(tracks.len(), 4);
+        for (track, key) in tracks[2..].iter().zip([72, 65]) {
+            let clip = p.clips_on(track.id).next().unwrap();
+            assert_eq!(clip.start, 4 * Q);
+            assert_eq!(p.notes(clip.source)[0].key, key);
+        }
+    });
+}
+
+#[gpui::test]
 fn moves_reuse_peaks_and_cancel_discards_every_row(cx: &mut TestAppContext) {
     let mut r = project(cx);
     let path = audio(&r);
@@ -238,16 +278,16 @@ fn sampler_headers_and_panel_follow_the_pointer_until_drop(cx: &mut TestAppConte
     assert_eq!(r.file_plan(|p| p.header), Some((1, "Add to Sampler")));
     let position = point(px(710.), px(279.));
     r.cx.simulate_event(FileDropEvent::Pending { position });
+    r.frames();
+    assert!(r.is_shown("landing"));
     panels.read_with(r.cx, |p, cx| {
-        let v = p.preview(cx).unwrap();
-        assert_eq!(v.name, "Loop.wav");
-        assert_eq!(v.seconds, Some(96001. / SAMPLE_RATE));
-        assert_eq!(v.columns.len(), 878);
-        assert!(v.columns[50].1 > 0.2);
+        assert_eq!(p.preview(cx).unwrap().name, "Loop.wav");
     });
     assert_eq!(r.project(|p| p.zones(slot).count()), 0);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
+    r.frames();
+    assert!(!r.is_shown("landing"));
     r.wait_import(|p| p.zones(slot).count() == 1);
     assert_eq!(r.project(|p| p.clips().len()), 0);
 }
@@ -396,6 +436,7 @@ fn only_the_first_midi_file_needs_a_usable_tempo(cx: &mut TestAppContext) {
         assert_eq!(p.regions[2].notes[0].key, 65);
     });
     r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
     assert_eq!(r.project(|p| p.clips().len()), 4);
 }
 
@@ -438,7 +479,16 @@ fn the_first_midi_files_meter_and_tempo_also_apply_to_queued_audio(cx: &mut Test
             .map(|r| (r.row, r.start, r.end.unwrap()))
             .collect::<Vec<_>>()
     });
+    let gate = MidiFileGate::install(r.cx);
     r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
+    gate.assert_blocked();
+    r.document.read_with(r.cx, |w, _| {
+        let jobs = w.session().jobs();
+        assert!(jobs.iter().all(|job| job.kind != JobKind::Importing));
+    });
+    assert_eq!(r.project(|p| p.clips().len()), 0);
+    gate.release();
     r.wait_import(|p| p.clips().len() == 3);
     r.project(|p| {
         let tracks = p.tracks_in_order();
@@ -487,7 +537,7 @@ fn a_file_lands_after_the_last_input_was_a_key(cx: &mut TestAppContext) {
 
     let slot = open_panel(&mut r, Instrument::Sampler);
     let position = point(px(710.), px(345.));
-    r.press("escape", false);
+    r.press("tab", false);
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
@@ -524,6 +574,38 @@ fn a_synth_hides_both_the_sampler_and_the_lane_preview(cx: &mut TestAppContext) 
     assert_eq!(r.project(|p| p.clips().len()), 1);
 }
 
+/// The drop would be refused, because nothing here can render it.
+#[gpui::test]
+fn a_region_whose_file_is_missing_is_not_offered_to_the_sampler(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    r.document.update(r.cx, |w, cx| {
+        w.edit(cx, |e| {
+            let track = e.project().tracks_in_order()[0].id;
+            let recording = moss_project_model::NewRecording {
+                file: FileHash([9; 32]),
+                frames: 96_000,
+                beat_zero: 0,
+                bpm: None,
+                follow_tempo: false,
+            };
+            e.add_recording(track, recording, 24 * Q, 0, "Voice")
+        })
+        .unwrap()
+    });
+    r.tick();
+    open_panel(&mut r, Instrument::Sampler);
+    let panels = r.shell(|s| s.effects.panels.clone());
+    let mut from = r.at(26 * Q, 0);
+    from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
+    r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
+    r.frames();
+    assert!(r.is_shown("landing"));
+    panels.read_with(r.cx, |p, cx| {
+        let preview = p.preview(cx).unwrap();
+        assert_eq!((preview.name.as_str(), preview.invalid), ("Voice", true));
+    });
+}
+
 #[gpui::test]
 fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppContext) {
     let mut r = project(cx);
@@ -538,10 +620,11 @@ fn dragging_an_imported_region_shows_the_same_sampler_overlay(cx: &mut TestAppCo
     let mut from = r.at(26 * Q, 0);
     from.y = r.timeline(|t| t.lane_bounds(0).top() + px(12.));
     r.drag_moves(from, point(px(710.), px(345.)), Modifiers::default());
+    r.frames();
+    assert!(r.is_shown("landing"));
     panels.read_with(r.cx, |p, cx| {
         let preview = p.preview(cx).unwrap();
         assert_eq!(preview.name, "Loop");
-        assert_eq!(preview.columns.len(), 878);
     });
     r.press("escape", false);
     assert!(panels.read_with(r.cx, |p, cx| p.preview(cx).is_none()));
@@ -638,6 +721,7 @@ fn a_midi_file_that_would_end_too_late_leaves_the_first_tempo_to_the_next_file(
         assert_eq!(p.tempo.bpm_at((4 * Q) as f64).get(), 100.);
     });
     r.cx.simulate_event(FileDropEvent::Submit { position });
+    r.cx.run_until_parked();
     assert_eq!(r.project(|p| p.clips().len()), 2);
 }
 
@@ -651,10 +735,10 @@ fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContex
     r.enter_files(position, vec![path]);
     r.cx.simulate_event(FileDropEvent::Submit { position });
     r.wait_import(|p| p.zones(slot).count() == 1);
-    r.click_and_draw("sampler-Slice");
+    r.click_and_draw("tab-2040-2");
     r.press("cmd-k", false);
     for (goes_back, key) in [(false, "a"), (true, "s")] {
-        r.click_and_draw("slice-learn");
+        r.click_and_draw("learn-key");
         if goes_back {
             r.open_alternative(moss_project_model::ChangeId::MAIN);
             assert_eq!(r.open_name(), "Main");
@@ -668,4 +752,31 @@ fn a_sampler_does_not_learn_a_key_for_another_alternative(cx: &mut TestAppContex
         r.tick();
         assert!(r.project(|p| *p == song), "{key}");
     }
+}
+
+/// The next step begins where the song is, and not where it was at the last tick.
+#[gpui::test]
+fn a_quick_step_back_is_written_too(cx: &mut TestAppContext) {
+    let mut r = project(cx);
+    let slot = open_panel(&mut r, Instrument::Sampler);
+    let zone = Zone::new(FileHash([7; 32]), 48_000);
+    r.document.update(r.cx, |w, cx| {
+        let added = w.with_session(cx, |s| s.edit(|e| e.add_zone(slot, zone)));
+        added.unwrap();
+    });
+    r.tick();
+    r.frames();
+    r.click_and_draw("Page-1");
+    let position = r.center("knob-60124");
+    let mut wheel = |by: f32| {
+        r.cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(by))),
+            ..Default::default()
+        });
+        r.project(|p| p.zones(slot).next().unwrap().1.gain_db)
+    };
+    let (once, twice) = (wheel(12.), wheel(12.));
+    assert!(once != 0. && once.abs() < twice.abs(), "{once} {twice}");
+    assert_eq!((wheel(-12.), wheel(-12.)), (once, 0.));
 }

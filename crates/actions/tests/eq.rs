@@ -119,15 +119,15 @@ fn an_agent_loads_a_preset_by_what_it_is_good_for() {
     let (mut d, mut s) = track_with_eq();
     for slot in ["EQ", "s1"] {
         let presets = read(&mut d, &mut s, json!({"kind":"presets","slot":slot}));
-        let names = presets["items"].as_array().unwrap();
-        assert_eq!(names.len(), Effect::Eq.presets().len());
-        for name in names {
-            let purpose = &presets["good_for"][name.as_str().unwrap()];
-            assert!(!purpose.as_str().unwrap().is_empty(), "{name}");
+        let presets = presets["items"].as_array().unwrap();
+        assert_eq!(presets.len(), Effect::Eq.presets().len());
+        for preset in presets {
+            assert!(!preset["good_for"].as_str().unwrap().is_empty(), "{preset}");
         }
     }
     let synth = read(&mut d, &mut s, json!({"kind":"presets","slot":"Synth"}));
-    assert_eq!(synth["good_for"], Value::Null);
+    let synth = synth["items"].as_array().unwrap();
+    assert!(synth.iter().all(|preset| preset["good_for"].is_null()));
 
     let answer = act(
         &mut d,
@@ -154,7 +154,8 @@ fn an_agent_loads_a_preset_by_what_it_is_good_for() {
     assert_eq!(summary["items"][0]["knobs"], json!({}));
     let none = json!([{"do":"add_effect","track":"t1","effect":"Gain","preset":"Loud"}]);
     let error = act(&mut d, &mut s, none).unwrap_err().text;
-    assert!(error.contains("Choose a preset from Headroom, "), "{error}");
+    assert!(error.contains("no preset named “Loud”"), "{error}");
+    assert!(error.contains("“Headroom”"), "{error}");
 }
 
 /// It listened for three seconds, and then the band had heard nothing or did not move.

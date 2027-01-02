@@ -116,9 +116,14 @@ pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// For a copy of the project.
-pub(crate) fn copy_all(from: &Path, to: &Path, editor: &Editor) -> io::Result<()> {
-    let mut all = editor.alternatives().into_iter();
-    all.try_for_each(|it| copy(&folder_in(from, it.id), &folder_in(to, it.id)))
+pub(crate) fn copy_all(
+    from: &Path,
+    to: &Path,
+    alternatives: impl IntoIterator<Item = ChangeId>,
+) -> io::Result<()> {
+    alternatives
+        .into_iter()
+        .try_for_each(|id| copy(&folder_in(from, id), &folder_in(to, id)))
 }
 
 /// Deletes what a crash has left, and the files of tracks that are gone, in the alternative

@@ -32,16 +32,7 @@ impl PianoRoll {
     pub(super) fn toggle_strip(&mut self, cx: &mut Context<Self>) {
         self.cancel(cx);
         self.leave_strip();
-        let old = f32::from(self.areas.lanes.size.height);
         self.strip.is_open = !self.strip.is_open;
-        let by = match self.strip.is_open {
-            true => -self.strip.height,
-            false => self.areas.strip.size.height.into(),
-        };
-        // What is in the middle stays there.
-        let mut extent = self.extent();
-        extent.height = old + by;
-        self.viewport.pan(0.0, by / 2.0, extent);
         cx.notify();
     }
 
@@ -134,19 +125,22 @@ impl PianoRoll {
         &mut self,
         kind: ControlKind,
         at: Pt,
+        pick: bool,
         cx: &mut Context<Self>,
     ) {
         self.cancel(cx);
         self.selected.clear();
         self.strip.is_active = true;
         // Beside the events, the selection stays: they are easy to miss.
-        let events = match self.under_strip(kind, at) {
-            Under::Event(event) => vec![event],
-            Under::Press(press, _) => press.events,
-            Under::Line | Under::Nothing => Vec::new(),
-        };
-        if !events.is_empty() && !events.iter().any(|c| self.strip.selected.contains(&c.id)) {
-            self.strip.selected = events.iter().map(|c| c.id).collect();
+        if pick {
+            let events = match self.under_strip(kind, at) {
+                Under::Event(event) => vec![event],
+                Under::Press(press, _) => press.events,
+                Under::Line | Under::Nothing => Vec::new(),
+            };
+            if !events.is_empty() && !events.iter().any(|c| self.strip.selected.contains(&c.id)) {
+                self.strip.selected = events.iter().map(|c| c.id).collect();
+            }
         }
         self.strip.menu = Some(Menu::Commands(at));
         cx.notify();
@@ -251,8 +245,7 @@ impl PianoRoll {
         let mut lines = Vec::new();
         if can_edit {
             lines.push(command("roll-cut", t!("Cut").into(), move |r, cx| {
-                r.copy_controls(kind, cx);
-                r.delete_controls(kind, n!("Cut"), cx);
+                r.cut_controls(kind, cx);
             }));
         }
         if has_selection {
@@ -267,7 +260,7 @@ impl PianoRoll {
         }
         if can_edit {
             lines.push(command("roll-delete", t!("Delete").into(), move |r, cx| {
-                r.delete_controls(kind, n!("Delete"), cx);
+                r.delete_controls(kind, cx);
             }));
         }
         lines.extend(self.lines_for_all());
@@ -299,6 +292,7 @@ impl PianoRoll {
         kind: ControlKind,
         p: Pt,
         m: Modifiers,
+        cx: &App,
     ) -> Option<CursorStyle> {
         let drag = match self.gesture.as_ref().map(|g| &g.drag) {
             Some(Drag::Strip(drag)) => Some(drag),
@@ -318,12 +312,14 @@ impl PianoRoll {
         if !self.editable() {
             return None;
         }
-        match self.under_strip(kind, p) {
-            _ if kind != PEDAL && self.draws(m) => Some(CursorStyle::Crosshair),
+        let under = self.under_strip(kind, p);
+        let draws = self.draws_in_strip(&under, m, cx);
+        match under {
+            _ if kind != PEDAL && draws => Some(CursorStyle::Crosshair),
             Under::Press(_, Some(_)) => Some(CursorStyle::ResizeLeftRight),
             Under::Press(_, None) | Under::Event(_) => Some(CursorStyle::OpenHand),
             Under::Line => Some(CursorStyle::PointingHand),
-            Under::Nothing if self.draws(m) => Some(CursorStyle::Crosshair),
+            Under::Nothing if draws => Some(CursorStyle::Crosshair),
             Under::Nothing => None,
         }
     }

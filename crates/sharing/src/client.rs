@@ -269,14 +269,27 @@ pub enum Event {
     FileMissing {
         hash: Hash,
     },
+    /// The download remains queued without taking a transfer slot in the session.
+    DownloadDeferred {
+        hash: Hash,
+    },
+    /// The upload remains queued without taking a transfer slot in the session.
+    UploadDeferred {
+        hash: Hash,
+    },
     FileError {
         hash: Hash,
+        uploading: bool,
         reason: String,
     },
     Uploaded {
         hash: Hash,
     },
     Room(PlaybackCommand),
+    /// This connection can restore the last Play if the room is still empty.
+    RoomEmpty {
+        generation: u64,
+    },
     /// One entry per person, using the last connection to join or update status.
     People(Vec<Person>),
     /// Current server state, including the initial snapshot on each connection.
@@ -291,6 +304,12 @@ enum Command {
     Send(Change),
     Status,
     File(Job),
+}
+
+enum RoomRequest {
+    Set(PlaybackCommand),
+    Probe,
+    Restore(PlaybackCommand),
 }
 
 type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -406,7 +425,7 @@ const AFTER_TALKING: i64 = 2_000_000;
 pub struct Client {
     remote: bool,
     config: ClientConfig,
-    rooms: mpsc::Sender<(u64, PlaybackCommand)>,
+    rooms: mpsc::Sender<(u64, RoomRequest)>,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<Event>,
     shared: Arc<Shared>,
@@ -535,6 +554,21 @@ impl Client {
             return Err(invalid("Check the beat, tempo and cycle range."));
         }
         let generation = self.shared.generation.load(Ordering::Acquire);
+        self.send_room(generation, RoomRequest::Set(room))
+    }
+
+    /// Ask whether this server can restore a Play into its empty room.
+    pub fn probe_room(&self) {
+        let generation = self.shared.generation.load(Ordering::Acquire);
+        let _ = self.send_room(generation, RoomRequest::Probe);
+    }
+
+    /// Offer the Play still in effect when [`Event::RoomEmpty`] is handled.
+    pub fn restore_room(&self, generation: u64, room: PlaybackCommand) {
+        let _ = self.send_room(generation, RoomRequest::Restore(room));
+    }
+
+    fn send_room(&self, generation: u64, request: RoomRequest) -> io::Result<()> {
         if generation.is_multiple_of(2) {
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
@@ -542,7 +576,7 @@ impl Client {
             ));
         }
         self.rooms
-            .send((generation, room))
+            .send((generation, request))
             .map_err(|_| io::Error::other("Connection closed. Check the invite and reconnect."))?;
         self.worker.thread().unpark();
         Ok(())
@@ -652,7 +686,7 @@ impl Client {
         Ok(())
     }
 
-    /// Microseconds, using the local estimate until the first ping returns.
+    /// Microseconds, using the local estimate until an answer is usable.
     pub fn server_time_us(&self) -> i64 {
         #[cfg(feature = "test-relay")]
         if let Some(now) = crate::test_relay::CLOCK.get() {
@@ -661,6 +695,8 @@ impl Client {
         let offset = self.shared.offset.load(Ordering::Relaxed);
         #[cfg(feature = "test-relay")]
         crate::test_relay::OFFSET.set(self.clock_correction().map(|_| offset));
+        #[cfg(feature = "test-relay")]
+        let now = || (crate::test_relay::NOW.get()).map_or_else(now, |it| it / 1_000);
         now().saturating_add(offset)
     }
 
@@ -700,9 +736,46 @@ struct Clock {
     hold_until: Option<Instant>,
     busy_through: i64,
     samples: VecDeque<(i64, i64)>,
+    // The clock can use a busy answer even when transfers still need a clean measurement.
+    provisional_rtt: Option<i64>,
+    starting: Option<ClockStart>,
+}
+
+struct ClockStart {
+    round_trip: Duration,
+    retry: Option<(Instant, ClockAnswer)>,
+}
+
+impl ClockStart {
+    fn new(round_trip: Duration) -> Self {
+        Self {
+            round_trip,
+            retry: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ClockAnswer {
+    sent: i64,
+    server: i64,
+    received: i64,
+    was_ahead: i64,
+}
+
+impl ClockAnswer {
+    fn round_trip(self) -> Duration {
+        Duration::from_micros(self.received.saturating_sub(self.sent).max(0) as u64)
+    }
+
+    fn matches_clock(self, ahead: i64) -> bool {
+        (ahead - self.was_ahead).abs() < 1_000 * ClockCorrection::TOLERANCE_MS
+    }
 }
 
 impl Clock {
+    const SAMPLES: usize = 16;
+
     fn ping(&mut self, probe: bool, busy: bool) -> io::Result<Request> {
         let t0 = now();
         track_ping(&mut self.outstanding, (t0, wire::ahead()))?;
@@ -739,19 +812,88 @@ impl Clock {
         };
         let (_, was_ahead) = self.outstanding[index];
         self.outstanding.drain(..=index);
+
+        let answer = ClockAnswer {
+            sent: t0,
+            server: time,
+            received,
+            was_ahead,
+        };
+        let ahead = wire::ahead();
+        if !answer.matches_clock(ahead) {
+            // A ping from before a sleep did not measure the time since then.
+            return true;
+        }
+        if let Some(start) = &mut self.starting
+            && answer.round_trip() > start.round_trip + Duration::from_millis(25)
+        {
+            // An older reply can hold up every answer behind it. Give a fresh ping one
+            // round trip to come back, then use the best answer that made it through.
+            let wait = (start.round_trip + Duration::from_millis(100)).min(2 * PING);
+            let (_, best) = start.retry.get_or_insert((Instant::now() + wait, answer));
+            if answer.round_trip() < best.round_trip() || !best.matches_clock(ahead) {
+                *best = answer;
+            }
+            return true;
+        }
+        self.starting = None;
+        self.apply_answer(answer, ahead, transfers, shared);
+        true
+    }
+
+    fn retry_at(&self) -> Option<Instant> {
+        self.starting.as_ref()?.retry.map(|(until, _)| until)
+    }
+
+    fn finish_starting(&mut self, at: Instant, transfers: &mut Transfers, shared: &Shared) {
+        if let Some(start) = &mut self.starting
+            && let Some((until, best)) = start.retry
+            && at >= until
+        {
+            start.retry = None;
+            let ahead = wire::ahead();
+            if best.matches_clock(ahead) {
+                self.starting = None;
+                self.apply_answer(best, ahead, transfers, shared);
+            }
+        }
+    }
+
+    fn apply_answer(
+        &mut self,
+        answer: ClockAnswer,
+        ahead: i64,
+        transfers: &mut Transfers,
+        shared: &Shared,
+    ) {
+        let ClockAnswer {
+            sent: t0,
+            server: time,
+            received,
+            ..
+        } = answer;
         // The server read the ping somewhere between send and receipt.
         // Sleep can invalidate even the fastest previous sample. That one is known to half of
         // its own round trip.
-        let doubt = shared.rtt.load(Ordering::Relaxed) / 2;
+        let doubt = self
+            .provisional_rtt
+            .unwrap_or_else(|| shared.rtt.load(Ordering::Relaxed))
+            / 2;
         let earliest = time.saturating_sub(received).saturating_sub(doubt);
         let latest = time.saturating_sub(t0).saturating_add(doubt);
         if !(earliest..=latest).contains(&shared.offset.load(Ordering::Relaxed)) {
             self.samples.clear();
+            self.provisional_rtt = None;
         }
         if t0 > self.busy_through && transfers.outstanding() == 0 {
             self.hold_until = None;
             let (rtt, offset) = self.sample(t0, time, received);
-            shared.offset.store(offset, Ordering::Relaxed);
+            if self.provisional_rtt.is_none_or(|best| rtt <= best)
+                || self.samples.len() == Self::SAMPLES
+            {
+                self.provisional_rtt = None;
+                shared.offset.store(offset, Ordering::Relaxed);
+            }
             shared.rtt.store(rtt, Ordering::Relaxed);
             if self.short_supported {
                 transfers.enable_short_chunks(rtt as u64);
@@ -760,13 +902,14 @@ impl Clock {
                 transfers.set_round_trip(rtt as u64);
             }
         } else if self.samples.is_empty() {
-            // Use a provisional offset now, but never use a queued Pong to
-            // measure bandwidth. Drain the window for a clean heartbeat.
-            let midpoint = t0 + (received - t0) / 2;
-            shared
-                .offset
-                .store(time.saturating_sub(midpoint), Ordering::Relaxed);
-            shared.rtt.store(0, Ordering::Relaxed);
+            // Keep the best provisional clock without using queued replies to measure bandwidth.
+            let rtt = received - t0;
+            if self.provisional_rtt.is_none_or(|best| rtt < best) {
+                self.provisional_rtt = Some(rtt);
+                let offset = time.saturating_sub(t0 + rtt / 2);
+                shared.offset.store(offset, Ordering::Relaxed);
+                shared.rtt.store(0, Ordering::Relaxed);
+            }
             // A continuous stream of edits must still let files through
             // between attempts to get a clean sample.
             let at = Instant::now();
@@ -774,21 +917,15 @@ impl Clock {
                 self.hold_until = Some(at + 2 * PING);
             }
         }
-        // If the computer has slept since the ping, `now` does not know for how long. Without
-        // a network, no other answer would put that right.
-        let ahead = wire::ahead();
-        if (ahead - was_ahead).abs() < 1_000 * ClockCorrection::TOLERANCE_MS {
-            let offset = shared.offset.load(Ordering::Relaxed);
-            let correction = ClockCorrection::new(offset.saturating_sub(ahead) / 1_000);
-            *shared.correction.lock().expect("clock") = Some(correction);
-            shared.has_told_time.store(true, Ordering::Release);
-        }
-        true
+        let offset = shared.offset.load(Ordering::Relaxed);
+        let correction = ClockCorrection::new(offset.saturating_sub(ahead) / 1_000);
+        *shared.correction.lock().expect("clock") = Some(correction);
+        shared.has_told_time.store(true, Ordering::Release);
     }
 
     fn sample(&mut self, t0: i64, server: i64, t1: i64) -> (i64, i64) {
         let rtt = t1 - t0;
-        if self.samples.len() == 16 {
+        if self.samples.len() == Self::SAMPLES {
             self.samples.pop_front();
         }
         self.samples
@@ -806,7 +943,7 @@ struct Worker {
     resolver: Resolver,
     config: ClientConfig,
     input: mpsc::Receiver<Command>,
-    room_input: mpsc::Receiver<(u64, PlaybackCommand)>,
+    room_input: mpsc::Receiver<(u64, RoomRequest)>,
     output: mpsc::SyncSender<Event>,
     shared: Arc<Shared>,
     pending: VecDeque<Change>,
@@ -986,7 +1123,7 @@ impl Worker {
         }
         let config = &self.config;
         let start = now();
-        let welcome = wire::greet(
+        let (welcome, round_trip) = wire::greet_timed(
             socket,
             &Hello {
                 project: config.project,
@@ -1039,7 +1176,7 @@ impl Worker {
                     }
                 }
             })?;
-            let result = self.pump(socket, rx, delay);
+            let result = self.pump(socket, rx, delay, round_trip);
             self.shared
                 .generation
                 .update(Ordering::Release, Ordering::Relaxed, |n| {
@@ -1143,6 +1280,7 @@ impl Worker {
         socket: &Connection,
         rx: mpsc::Receiver<(io::Result<Reply>, i64)>,
         delay: &mut Duration,
+        round_trip: Duration,
     ) -> io::Result<()> {
         let connected = Instant::now();
         self.transfers.reconnect();
@@ -1151,6 +1289,7 @@ impl Worker {
         let remote = matches!(self.config.address, Address::Tls { .. });
         let mut awaiting_room = None;
         let mut room_number = 0;
+        let mut can_restore = false;
         let generation = self.shared.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.shared.wake();
         self.emit(Event::Connected);
@@ -1162,6 +1301,7 @@ impl Worker {
         let mut clock = Clock {
             remote,
             hold_until: remote.then_some(connected + 2 * PING),
+            starting: remote.then(|| ClockStart::new(round_trip)),
             ..Clock::default()
         };
         while !self.stopped() {
@@ -1214,13 +1354,23 @@ impl Worker {
                         self.emit(Event::Refused { reason });
                         return Ok(());
                     }
+                    Reply::Pong { t0, .. } if t0.saturating_abs() == wire::RESTORE_ROOM_PING => {
+                        if t0 < 0 && room_number == 0 && awaiting_room.is_none() {
+                            can_restore = true;
+                            self.emit(Event::RoomEmpty { generation });
+                        }
+                    }
                     Reply::Pong { t0, time } => {
+                        let retrying = clock.retry_at().is_some();
                         // A relay that repeatedly welcomes and then drops us
                         // must not trigger a tight reconnect loop.
                         if clock.pong(t0, time, received, &mut self.transfers, &self.shared)
                             && connected.elapsed() >= 5 * PING
                         {
                             *delay = BACKOFF;
+                        }
+                        if !retrying && clock.retry_at().is_some() {
+                            ping = Instant::now();
                         }
                     }
                     reply => {
@@ -1245,7 +1395,9 @@ impl Worker {
                     }
                 }
             }
-            if Instant::now() >= ping {
+            let at = Instant::now();
+            clock.finish_starting(at, &mut self.transfers, &self.shared);
+            if at >= ping {
                 let request = clock.ping(ping == connected, self.transfers.outstanding() > 0)?;
                 wire::write(socket, &request)?;
                 ping = Instant::now() + PING;
@@ -1264,10 +1416,35 @@ impl Worker {
                 }
             }
             // A transport command can pass the whole backlog of edits and files.
-            if let Ok((when, room)) = self.room_input.try_recv() {
-                if when == generation {
-                    awaiting_room = Some(Instant::now() + Duration::from_secs(2));
-                    wire::write(socket, &Request::Room(room))?;
+            if let Ok((when, request)) = self.room_input.try_recv() {
+                if when != generation {
+                    continue;
+                }
+                match request {
+                    RoomRequest::Set(mut room) => {
+                        can_restore = false;
+                        awaiting_room = Some(Instant::now() + Duration::from_secs(2));
+                        room.number = 0;
+                        wire::write(socket, &Request::Room(room))?;
+                    }
+                    RoomRequest::Probe if room_number == 0 && awaiting_room.is_none() => {
+                        wire::write(
+                            socket,
+                            &Request::Ping {
+                                t0: wire::RESTORE_ROOM_PING,
+                            },
+                        )?;
+                    }
+                    RoomRequest::Restore(mut room)
+                        if can_restore
+                            && room_number == 0
+                            && (1..wire::RESTORE_ROOM).contains(&room.number) =>
+                    {
+                        can_restore = false;
+                        room.number |= wire::RESTORE_ROOM;
+                        wire::write(socket, &Request::Room(room))?;
+                    }
+                    _ => {}
                 }
                 continue;
             }
@@ -1296,8 +1473,8 @@ impl Worker {
                 awaiting_room = None;
             }
             let in_room = awaiting_room.is_some() || self.shared.in_room.load(Ordering::Relaxed);
-            self.transfers.set_room(in_room);
-            self.transfers.set_call(self.shared.is_talking());
+            self.transfers
+                .set_realtime(in_room || self.shared.is_talking());
             if (!remote || clock.hold_until.is_none_or(|until| Instant::now() >= until))
                 && let Some(request) = self.transfers.request()
             {
@@ -1312,7 +1489,8 @@ impl Worker {
                 }
             }
             if idle {
-                thread::park_timeout(ping.saturating_duration_since(Instant::now()));
+                let wake = clock.retry_at().map_or(ping, |until| ping.min(until));
+                thread::park_timeout(wake.saturating_duration_since(Instant::now()));
             }
         }
         Ok(())
@@ -1437,6 +1615,142 @@ mod tests {
     }
 
     #[test]
+    fn a_late_first_answer_waits_for_a_faster_one() {
+        let mut clock = Clock {
+            starting: Some(ClockStart::new(Duration::from_millis(40))),
+            ..Clock::default()
+        };
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 140_000, &mut transfers, &shared));
+        assert!(!shared.has_told_time.load(Ordering::Acquire));
+        let Request::Ping { t0 } = clock.ping(false, true).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 40_000, &mut transfers, &shared));
+        assert!(shared.has_told_time.load(Ordering::Acquire));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), 0);
+        assert_eq!(shared.rtt.load(Ordering::Relaxed), 0, "busy connection");
+
+        let Request::Ping { t0 } = clock.ping(false, true).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 180_000, &mut transfers, &shared));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_slow_clean_answer_does_not_displace_a_faster_startup_clock() {
+        let mut clock = Clock {
+            starting: Some(ClockStart::new(Duration::from_millis(40))),
+            ..Clock::default()
+        };
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        let Request::Ping { t0 } = clock.ping(false, true).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 40_000, &mut transfers, &shared));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), 0);
+        assert_eq!(shared.rtt.load(Ordering::Relaxed), 0);
+
+        let sent = t0 + 1_000_000;
+        clock.outstanding.push_back((sent, wire::ahead()));
+        assert!(clock.pong(sent, sent + 20_000, sent + 180_000, &mut transfers, &shared));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), 0);
+        assert_eq!(shared.rtt.load(Ordering::Relaxed), 180_000);
+
+        let sent = sent + 1_000_000;
+        clock.outstanding.push_back((sent, wire::ahead()));
+        assert!(clock.pong(sent, sent + 18_000, sent + 38_000, &mut transfers, &shared));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), -1_000);
+        assert_eq!(shared.rtt.load(Ordering::Relaxed), 38_000);
+    }
+
+    #[test]
+    fn a_busy_startup_answer_ages_out_after_sixteen_clean_answers() {
+        let mut clock = Clock::default();
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        let Request::Ping { t0 } = clock.ping(false, true).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 40_000, &mut transfers, &shared));
+        for n in 1..=16 {
+            let sent = t0 + n * 1_000_000;
+            clock.outstanding.push_back((sent, wire::ahead()));
+            assert!(clock.pong(sent, sent + 20_000, sent + 180_000, &mut transfers, &shared));
+            let expected = if n < 16 { 0 } else { -70_000 };
+            assert_eq!(shared.offset.load(Ordering::Relaxed), expected);
+        }
+    }
+
+    #[test]
+    fn the_best_answer_counts_when_the_clock_retry_ends() {
+        let mut clock = Clock {
+            starting: Some(ClockStart::new(Duration::from_millis(40))),
+            ..Clock::default()
+        };
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        let mut until = None;
+        for (there, back) in [(20_000, 280_000), (90_000, 110_000), (20_000, 380_000)] {
+            let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+                panic!()
+            };
+            assert!(clock.pong(t0, t0 + there, t0 + there + back, &mut transfers, &shared));
+            let next = clock.retry_at().unwrap();
+            let first = until.get_or_insert(next);
+            assert_eq!(*first, next);
+        }
+        let until = until.unwrap();
+        clock.finish_starting(until - Duration::from_micros(1), &mut transfers, &shared);
+        assert!(!shared.has_told_time.load(Ordering::Acquire));
+        clock.finish_starting(until, &mut transfers, &shared);
+        assert!(shared.has_told_time.load(Ordering::Acquire));
+        assert_eq!(shared.offset.load(Ordering::Relaxed), -10_000);
+        assert_eq!(shared.rtt.load(Ordering::Relaxed), 200_000);
+    }
+
+    #[test]
+    fn a_held_answer_from_before_sleep_cannot_finish_startup() {
+        let mut clock = Clock {
+            starting: Some(ClockStart::new(Duration::from_millis(40))),
+            ..Clock::default()
+        };
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 140_000, &mut transfers, &shared));
+        let (until, answer) = clock.starting.as_mut().unwrap().retry.as_mut().unwrap();
+        answer.was_ahead -= 8 * 3600 * 1_000_000;
+        let expired = *until;
+        clock.finish_starting(expired, &mut transfers, &shared);
+        assert!(!shared.has_told_time.load(Ordering::Acquire));
+        let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 20_000, t0 + 140_000, &mut transfers, &shared));
+        assert!(!shared.has_told_time.load(Ordering::Acquire));
+        assert!(clock.retry_at().is_some());
+    }
+
+    #[test]
+    fn an_answer_as_fast_as_the_greeting_puts_the_clock_in_step_at_once() {
+        let mut clock = Clock {
+            starting: Some(ClockStart::new(Duration::from_millis(400))),
+            ..Clock::default()
+        };
+        let (mut transfers, shared) = (Transfers::default(), Shared::default());
+        let Request::Ping { t0 } = clock.ping(false, false).unwrap() else {
+            panic!()
+        };
+        assert!(clock.pong(t0, t0 + 200_000, t0 + 400_000, &mut transfers, &shared));
+        assert!(shared.has_told_time.load(Ordering::Acquire));
+        assert!(clock.retry_at().is_none());
+    }
+
+    #[test]
     fn old_server_echo_keeps_original_v2_requests() {
         let mut clock = Clock {
             remote: true,
@@ -1452,7 +1766,7 @@ mod tests {
         assert!(clock.pong(t0, time, time, &mut transfers, &shared));
         assert!(clock.outstanding.is_empty());
         assert!(clock.probe.is_none());
-        transfers.set_room(true);
+        transfers.set_realtime(true);
         transfers.push(Job {
             hash: [0; 32],
             path: PathBuf::new(),

@@ -152,6 +152,80 @@ impl Extensions {
     }
 }
 
+/// The chords that get a name from their pitches, each kind with what usually comes with it.
+const USUAL: &[(ChordKind, &[&[Extension]])] = &[
+    (
+        Major,
+        &[
+            &[],
+            &[Sixth],
+            &[Sixth, Ninth],
+            &[Ninth],
+            &[Eleventh],
+            &[Seventh],
+            &[Seventh, Ninth],
+            &[Seventh, Eleventh],
+            &[Seventh, Ninth, Eleventh],
+            &[Seventh, Thirteenth],
+            &[Seventh, Ninth, Thirteenth],
+            &[Seventh, FlatFifth],
+            &[Seventh, SharpFifth],
+            &[Seventh, FlatNinth],
+            &[Seventh, SharpNinth],
+            &[Seventh, SharpEleventh],
+            &[Seventh, Ninth, SharpEleventh],
+            &[Seventh, FlatThirteenth],
+            &[MajorSeventh],
+            &[MajorSeventh, Ninth],
+            &[MajorSeventh, Thirteenth],
+            &[MajorSeventh, Ninth, Thirteenth],
+            &[MajorSeventh, SharpFifth],
+            &[MajorSeventh, SharpEleventh],
+            &[MajorSeventh, Ninth, SharpEleventh],
+        ],
+    ),
+    (
+        Minor,
+        &[
+            &[],
+            &[Sixth],
+            &[Sixth, Ninth],
+            &[Ninth],
+            &[Eleventh],
+            &[Seventh],
+            &[Seventh, FlatFifth],
+            &[Seventh, Ninth],
+            &[Seventh, Eleventh],
+            &[Seventh, Ninth, Eleventh],
+            &[Seventh, Thirteenth],
+            &[Seventh, Ninth, Thirteenth],
+            &[MajorSeventh],
+            &[MajorSeventh, Ninth],
+        ],
+    ),
+    (Augmented, &[&[]]),
+    (Diminished, &[&[], &[Seventh]]),
+    (
+        Sus4,
+        &[
+            &[],
+            &[Seventh],
+            &[Seventh, Ninth],
+            &[Seventh, Thirteenth],
+            &[Seventh, Ninth, Thirteenth],
+        ],
+    ),
+    (Sus2, &[&[], &[Seventh], &[MajorSeventh]]),
+    (Power, &[&[]]),
+];
+
+/// As the menus of Moss write a tone that belongs to no key.
+fn spelled(pitch_class: u8) -> NoteName {
+    let is_flat = matches!(pitch_class, 3 | 8 | 10);
+    let key = KeySignature::new(if is_flat { -3 } else { 0 }, false);
+    key.unwrap_or_default().spell(pitch_class)
+}
+
 impl Chord {
     pub(crate) fn with_unknown_bits_from(mut self, other: Self) -> Self {
         let known = (1 << Extension::ALL.len()) - 1;
@@ -242,6 +316,35 @@ impl Chord {
             }
         }
         pitches
+    }
+
+    /// The name of these pitches, in any order and any octave. `None` if no usual chord has
+    /// exactly these tones; its fifth has to be there, too. The lowest pitch is the root if it can
+    /// be, or else the bass. For the names in a key see [`Self::transposed`].
+    pub fn of_pitches(pitches: &[u8]) -> Option<Self> {
+        let mut pitches = pitches.to_vec();
+        pitches.sort_unstable();
+        let set = |classes: &[u8]| {
+            classes
+                .iter()
+                .fold(0u16, |set, class| set | 1 << (class % 12))
+        };
+        let (lowest, all) = (*pitches.first()? % 12, set(&pitches));
+        pitches.iter().find_map(|root| {
+            let root = root % 12;
+            let bass = (root != lowest).then(|| spelled(lowest));
+            let chords = USUAL.iter().flat_map(|(kind, extensions)| {
+                extensions.iter().map(|extensions| Self {
+                    root: spelled(root),
+                    kind: *kind,
+                    extensions: { extensions.iter() }
+                        .fold(Extensions::default(), |all, extension| all.with(*extension)),
+                    bass,
+                })
+            });
+            let fitting = chords.filter(|chord| set(&chord.pitch_classes()) == all);
+            fitting.min_by_key(|chord| chord.symbol().chars().count())
+        })
     }
 
     /// Close voicing above a low bass, for preview.

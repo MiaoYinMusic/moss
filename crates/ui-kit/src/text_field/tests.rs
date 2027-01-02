@@ -3,11 +3,12 @@
 use super::*;
 use gpui::{Entity, Keystroke, TestAppContext, VisualTestContext, size};
 
-/// These Mac keys, or those in their place on Linux.
+/// These Mac keys, or those in their place on a PC.
 fn pressed(mac: &str) -> String {
-    match cfg!(target_os = "linux") {
-        true => mac.replace("cmd-", "ctrl-"),
-        false => mac.to_owned(),
+    if cfg!(target_os = "macos") {
+        mac.to_owned()
+    } else {
+        mac.replace("cmd-", "ctrl-")
     }
 }
 
@@ -45,10 +46,10 @@ fn editing_keeps_whole_graphemes_and_selection_direction(cx: &mut TestAppContext
     check(cx, &field, "你好", 3..3);
     cx.simulate_keystrokes("home backspace end delete");
     check(cx, &field, "你好", 6..6);
-    cx.simulate_keystrokes(if cfg!(target_os = "linux") {
-        "home"
-    } else {
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-left"
+    } else {
+        "home"
     });
     cx.simulate_keystrokes("shift-right shift-left shift-right x");
     check(cx, &field, "x好", 1..1);
@@ -57,19 +58,22 @@ fn editing_keeps_whole_graphemes_and_selection_direction(cx: &mut TestAppContext
 #[gpui::test]
 fn words_and_ends(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Big blue sky");
-    // Ctrl+A selects all on Linux, as everywhere there.
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     cx.simulate_keystrokes("ctrl-a alt-right shift-alt-right");
-    #[cfg(target_os = "linux")]
+    #[cfg(not(target_os = "macos"))]
     cx.simulate_keystrokes("home alt-right shift-alt-right");
     check(cx, &field, "Big blue sky", 3..8);
     cx.simulate_keystrokes("right shift-alt-left");
     check(cx, &field, "Big blue sky", 4..8);
-    cx.simulate_keystrokes("ctrl-e alt-backspace");
-    check(cx, &field, "Big blue ", 9..9);
-    if cfg!(target_os = "linux") {
+    if !cfg!(target_os = "macos") {
+        cx.simulate_keystrokes(&pressed("cmd-e"));
+        check(cx, &field, "Big blue sky", 4..8);
+        cx.simulate_keystrokes("end alt-backspace");
+        check(cx, &field, "Big blue ", 9..9);
         return;
     }
+    cx.simulate_keystrokes("ctrl-e alt-backspace");
+    check(cx, &field, "Big blue ", 9..9);
     cx.simulate_keystrokes("alt-left cmd-backspace");
     check(cx, &field, "blue ", 0..0);
     cx.simulate_keystrokes("cmd-shift-right");
@@ -79,17 +83,17 @@ fn words_and_ends(cx: &mut TestAppContext) {
 }
 
 /// Home and End do what Command does with an arrow on a Mac.
-#[cfg(target_os = "linux")]
+#[cfg(not(target_os = "macos"))]
 #[gpui::test]
 fn control_moves_by_words_and_super_does_nothing_of_its_own(cx: &mut TestAppContext) {
     let (field, cx) = field(cx, "Big blue sky");
-    cx.simulate_keystrokes("end ctrl-left");
+    cx.simulate_keystrokes(&pressed("end cmd-left"));
     check(cx, &field, "Big blue sky", 9..9);
-    cx.simulate_keystrokes("ctrl-shift-left");
+    cx.simulate_keystrokes(&pressed("cmd-shift-left"));
     check(cx, &field, "Big blue sky", 4..9);
-    cx.simulate_keystrokes("ctrl-right ctrl-backspace");
+    cx.simulate_keystrokes(&pressed("cmd-right cmd-backspace"));
     check(cx, &field, "Big  sky", 4..4);
-    cx.simulate_keystrokes("ctrl-delete");
+    cx.simulate_keystrokes(&pressed("cmd-delete"));
     check(cx, &field, "Big ", 4..4);
     cx.simulate_keystrokes("super-left");
     check(cx, &field, "Big ", 3..3);
@@ -114,6 +118,167 @@ fn edit_keys_reach_a_focused_field(cx: &mut TestAppContext) {
     check(cx, &field, "One twoOne two", 11..14);
     cx.simulate_keystrokes(&pressed("cmd-shift-z"));
     check(cx, &field, "One twoOne ", 0..0);
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn control_y_redoes_an_edit(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "One");
+    cx.simulate_keystrokes(&pressed("end x cmd-z"));
+    check(cx, &field, "One", 3..3);
+    cx.simulate_keystrokes(&pressed("cmd-y"));
+    check(cx, &field, "Onex", 4..4);
+}
+
+pub(super) struct WindowsKeys;
+impl Global for WindowsKeys {}
+
+fn windows_field(cx: &mut TestAppContext) -> (Entity<TextField>, &mut VisualTestContext) {
+    let (field, cx) = field(cx, "");
+    cx.update(|_, cx| cx.set_global(WindowsKeys));
+    (field, cx)
+}
+
+fn windows_key(cx: &mut VisualTestContext, key: &'static str, text: &str, prefers_text: bool) {
+    let mut keystroke = Keystroke::parse(key).unwrap();
+    keystroke.key_char = Some(text.into());
+    cx.simulate_event(KeyDownEvent {
+        keystroke,
+        is_held: false,
+        prefer_character_input: prefers_text,
+    });
+}
+
+#[gpui::test]
+fn altgr_types_its_sign_and_single_modifiers_do_not(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    let mut events = cx.events(&field);
+    windows_key(cx, "ctrl-alt-enter", "\r", false);
+    assert!(events.try_recv().is_err());
+    windows_key(cx, "alt-a", "a", false);
+    windows_key(cx, "ctrl-e", "e", false);
+    windows_key(cx, "ctrl-alt-a", "ą", true);
+    windows_key(cx, "ctrl-alt-e", "€", true);
+    windows_key(cx, "ctrl-alt-q", "@", true);
+    windows_key(cx, "ctrl-alt-shift-7", "{", true);
+    windows_key(cx, "ctrl-alt-shift-0", "}", true);
+    check(cx, &field, "ą€@{}", 8..8);
+}
+
+#[gpui::test]
+fn a_windows_dead_key_marks_its_sign_and_makes_one_letter(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    windows_key(cx, "'", "´", true);
+    check(cx, &field, "´", 2..2);
+    assert!(cx.read(|cx| field.read(cx).is_composing()));
+    windows_key(cx, "e", "e", false);
+    check(cx, &field, "é", 2..2);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+    cx.simulate_keystrokes(&pressed("cmd-z"));
+    check(cx, &field, "", 0..0);
+}
+
+#[gpui::test]
+fn an_unmarked_apostrophe_is_an_ordinary_character(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    windows_key(cx, "'", "'", false);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+    windows_key(cx, "e", "e", false);
+    windows_key(cx, "'", "'", true);
+    windows_key(cx, "e", "e", false);
+    check(cx, &field, "'eé", 4..4);
+}
+
+#[gpui::test]
+fn an_incompatible_letter_and_a_repeated_dead_key_keep_both_signs(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    windows_key(cx, "'", "´", true);
+    windows_key(cx, "x", "x", false);
+    check(cx, &field, "´x", 3..3);
+    windows_key(cx, "'", "´", true);
+    windows_key(cx, "'", "´", true);
+    check(cx, &field, "´x´´", 7..7);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+}
+
+#[gpui::test]
+fn a_different_dead_key_commits_the_first_sign_and_marks_the_next(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    windows_key(cx, "'", "´", true);
+    windows_key(cx, "`", "~", true);
+    check(cx, &field, "´~", 3..3);
+    assert!(cx.read(|cx| field.read(cx).is_composing()));
+    windows_key(cx, "n", "n", false);
+    check(cx, &field, "´ñ", 4..4);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+}
+
+#[gpui::test]
+fn space_commits_a_dead_key_and_backspace_erases_it(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    windows_key(cx, "'", "´", true);
+    windows_key(cx, "space", " ", false);
+    check(cx, &field, "´", 2..2);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes("backspace");
+    check(cx, &field, "´", 2..2);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+}
+
+#[gpui::test]
+fn an_arrow_commits_a_dead_key_and_moves(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    for sign in ["o", "n", "e"] {
+        windows_key(cx, sign, sign, false);
+    }
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes("left");
+    check(cx, &field, "one´", 3..3);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes("home");
+    check(cx, &field, "one´´", 0..0);
+    windows_key(cx, "'", "´", true);
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "alt-right"
+    } else {
+        "ctrl-right"
+    });
+    check(cx, &field, "´one´´", 5..5);
+}
+
+#[gpui::test]
+fn enter_and_escape_end_a_dead_key_before_they_end_the_field(cx: &mut TestAppContext) {
+    for (key, end) in [
+        ("enter", TextFieldEvent::Confirmed),
+        ("escape", TextFieldEvent::Cancelled),
+    ] {
+        let (field, cx) = windows_field(cx);
+        let mut events = cx.events(&field);
+        windows_key(cx, "'", "´", true);
+        cx.simulate_keystrokes(key);
+        check(cx, &field, "´", 2..2);
+        assert!(!cx.read(|cx| field.read(cx).is_composing()));
+        assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Changed)));
+        assert!(events.try_recv().is_err());
+        windows_key(cx, "e", "e", false);
+        check(cx, &field, "´e", 3..3);
+        assert!(matches!(events.try_recv(), Ok(TextFieldEvent::Changed)));
+        cx.simulate_keystrokes(key);
+        let last = events.try_recv().unwrap();
+        assert_eq!(std::mem::discriminant(&last), std::mem::discriminant(&end));
+    }
+}
+
+#[gpui::test]
+fn leaving_the_field_commits_a_dead_key(cx: &mut TestAppContext) {
+    let (field, cx) = windows_field(cx);
+    windows_key(cx, "'", "´", true);
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    check(cx, &field, "´", 2..2);
+    assert!(!cx.read(|cx| field.read(cx).is_composing()));
 }
 
 /// Without an input method, GPUI on Linux marks a dead key and sends the letter that it makes with
@@ -238,6 +403,25 @@ fn click_shift_click_double_click_and_drag(cx: &mut TestAppContext) {
     check(cx, &field, "Bx", 2..2);
 }
 
+/// The window of an input method opens there, and nobody else can convert the place for it.
+#[gpui::test]
+fn an_input_method_hears_places_in_points_of_the_system(cx: &mut TestAppContext) {
+    let size = crate::interface_size::InterfaceSize::default();
+    cx.update(|cx| cx.set_global(size.clone()));
+    let (field, cx) = field(cx, "你好 Moss");
+    field.update_in(cx, |f, w, cx| {
+        let bounds = f.layout.as_ref().unwrap().bounds;
+        let usual = f.bounds_for_range(2..4, bounds, w, cx).unwrap();
+        assert!(usual.left() > px(0.) && usual.size.width > px(0.));
+        size.set(1.5);
+        let larger = f.bounds_for_range(2..4, bounds, w, cx).unwrap();
+        assert_eq!(larger, usual.map(|v| size.to_system(v)));
+        assert!(larger.left() > usual.left() * 1.4);
+        let start = f.bounds_for_range(3..3, bounds, w, cx).unwrap().center();
+        assert_eq!(f.character_index_for_point(start, w, cx), Some(3));
+    });
+}
+
 #[gpui::test]
 fn caret_scrolls_blinks_and_returns_input_to_the_window(cx: &mut TestAppContext) {
     let title = "An unusually long name for a narrow field";
@@ -313,6 +497,38 @@ fn both_private_fields_are_redacted_but_only_masking_blocks_copy(cx: &mut TestAp
     });
     cx.simulate_keystrokes(&pressed("cmd-c"));
     assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "invite");
+}
+
+#[gpui::test]
+fn a_field_waits_for_a_fresh_typing_key_before_repeating(cx: &mut TestAppContext) {
+    let (field, cx) = field(cx, "Voice");
+    let down = |cx: &mut VisualTestContext, is_held| {
+        cx.simulate_event(KeyDownEvent {
+            keystroke: Keystroke {
+                key_char: Some("a".into()),
+                ..Keystroke::parse("a").unwrap()
+            },
+            is_held,
+            prefer_character_input: false,
+        });
+    };
+    down(cx, true);
+    check(cx, &field, "Voice", 0..5);
+    down(cx, false);
+    down(cx, true);
+    check(cx, &field, "aa", 2..2);
+
+    cx.update(|window, cx| window.blur(cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    field.update_in(cx, |f, window, cx| f.focus.focus(window, cx));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    down(cx, true);
+    check(cx, &field, "aa", 2..2);
+    down(cx, false);
+    down(cx, true);
+    check(cx, &field, "aaaa", 4..4);
 }
 
 #[gpui::test]

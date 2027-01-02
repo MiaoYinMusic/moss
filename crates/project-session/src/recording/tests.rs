@@ -4,16 +4,18 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use moss_audio_engine::{AudioProcessor, NoteEvent, TestSynth, Transport, host_time_from_nanos};
+use moss_audio_engine::{
+    AudioProcessor, NoteEvent, TakeStatus, TestSynth, Transport, host_time_from_nanos,
+};
 use moss_media_files::{Sound, Store};
 use moss_midi_input::Message;
 use moss_project_model::{ChangeId, TICKS_PER_QUARTER as BEAT, Ticks, TrackKind};
 
 use super::capture_tests::send;
 use super::*;
-use crate::MidiEvent;
 use crate::support::{Rig, TICK, peak};
 use crate::test_server::TestServer;
+use crate::{Effect, FactoryDevice, MidiEvent};
 
 const BAR: Ticks = 4 * BEAT;
 /// At 120 bpm.
@@ -848,30 +850,171 @@ fn the_buffer_size_can_change_while_the_input_is_away() {
     rig.core.is_offline = false;
     rig.recording.input_is_fed = false;
     microphone.disconnect();
-    rig.tick();
-    assert!(rig.recording.input.is_none());
-    let smaller = Preferences {
-        buffer_frames: 32,
-        ..rig.preferences().clone()
-    };
-    let result = rig
-        .set_preferences(smaller)
-        .map_err(|error| error.to_string());
-    assert_eq!((result, rig.preferences().buffer_frames), (Ok(()), 32));
+    // Before Moss has looked, and after.
+    for buffer_frames in [32, 64] {
+        let smaller = Preferences {
+            buffer_frames,
+            ..rig.preferences().clone()
+        };
+        let result = rig
+            .set_preferences(smaller)
+            .map_err(|error| error.to_string());
+        let size = rig.preferences().buffer_frames;
+        assert_eq!((result, size), (Ok(()), buffer_frames));
+        rig.tick();
+        assert!(rig.recording.input.is_none());
+    }
 }
 
 /// The system can use another input by now, such as headphones that came later.
 #[test]
 fn another_buffer_size_is_no_choice_of_another_input() {
-    let (mut rig, ..) = singer();
-    let open = rig.recording.input.as_ref().unwrap().info().id.clone();
-    let mut old = rig.preferences().clone();
+    let old = Preferences::default();
     assert_eq!(old.input, None);
-    rig.core.preferences.buffer_frames = 32;
-    let to_open = |rig: &Rig, old: &_| rig.recording.input_to_open(&rig.core, old);
-    assert_eq!(to_open(&rig, &old), Some(Some(open)));
-    old.input = Some("Moss: the interface".into());
-    assert_eq!(to_open(&rig, &old), Some(None));
+    let new = Preferences {
+        input: Some("Moss: the interface".into()),
+        ..old.clone()
+    };
+    let open = Some("Moss: the open one");
+    assert_eq!(input_to_open(&old, &old, open), Some(open));
+    assert_eq!(input_to_open(&new, &old, open), Some(new.input.as_deref()));
+    assert_eq!(input_to_open(&old, &new, open), Some(None));
+    assert_eq!(input_to_open(&old, &old, None), None);
+}
+
+#[test]
+fn a_short_dropout_is_told() {
+    let (mut rig, _, mut microphone) = singer();
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    // Buffers of less than 3 ms, and one of them is missing.
+    let start = rig.host_time();
+    let buffers = rig.let_pass(Duration::from_millis(80)).len() as u64 / 2 / 128;
+    for number in 0..buffers {
+        match number {
+            10 => microphone.overload(),
+            _ => microphone.feed(
+                &[0.2; 128],
+                start + host_time_from_nanos(number * 128 * 1_000_000_000 / 48_000),
+            ),
+        }
+    }
+    rig.stop();
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    let told = "0.01 seconds of the recording are silent";
+    assert!(rig.notices()[0].starts_with(told), "{:?}", rig.notices());
+}
+
+/// From here on as with a device. The engine is offline, so it can open none.
+fn as_with_a_device(rig: &mut Rig) {
+    rig.core.is_offline = false;
+    rig.recording.input_is_fed = false;
+}
+
+fn with_buffer(rig: &Rig, buffer_frames: u32) -> Preferences {
+    Preferences {
+        buffer_frames,
+        ..rig.preferences().clone()
+    }
+}
+
+/// Moss stood still for good if the callback of an open input saw a buffer of another size.
+#[test]
+fn another_buffer_size_closes_the_input_before_the_output_opens() {
+    let (mut rig, track, _microphone) = singer();
+    as_with_a_device(&mut rig);
+    let before = rig.preferences().buffer_frames;
+    let input = rig.recording.input.as_mut().unwrap();
+    let id = input.info().id.clone();
+    let take = input.start_takes(&[InputChannels::default()]).unwrap();
+    let open = take[0].handle();
+    let mut opened = Vec::new();
+    let new = with_buffer(&rig, 32);
+    let result = rig.change_preferences(new, |_, preferences| {
+        opened.push((preferences.buffer_frames, open.status()));
+        Ok(())
+    });
+    assert!(rig.recording.input.is_none());
+    assert!(rig.core.mix.armed.contains(&track));
+    if HAS_INPUTS {
+        // This engine opens no input. So the old size is back, and Moss looks for the input
+        // that was open. The system can use another one by now, and nobody has chosen that.
+        let closed = TakeStatus::Stopped;
+        assert_eq!(opened, [(32, closed), (before, closed)]);
+        assert!(result.is_err());
+        assert_eq!(rig.preferences().buffer_frames, before);
+        assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
+        assert_eq!(rig.core.changed.notices[0].text, DISCONNECTED);
+    } else {
+        assert_eq!(opened, [(32, TakeStatus::Stopped)]);
+        assert_eq!(rig.preferences().buffer_frames, 32);
+    }
+}
+
+#[test]
+fn a_refused_buffer_size_keeps_the_input() {
+    let (mut rig, track, _microphone) = singer();
+    as_with_a_device(&mut rig);
+    let before = rig.preferences().clone();
+    let id = rig.recording.input.as_ref().unwrap().info().id.clone();
+    let new = with_buffer(&rig, 32);
+    let result = rig.change_preferences(new, |_, _| {
+        Err(moss_audio_engine::EngineError::NoOutputDevice)
+    });
+    assert!(result.unwrap_err().to_string().contains("audio output"));
+    assert_eq!(*rig.preferences(), before);
+    assert!(rig.core.mix.armed.contains(&track));
+    // It was closed, and is the only one that Moss opens again. Here it is away, and Moss says so.
+    assert_eq!(rig.recording.lost.as_ref().unwrap().id, id);
+    assert_eq!(rig.core.changed.notices[0].text, DISCONNECTED);
+}
+
+#[test]
+fn another_output_of_the_same_buffer_size_leaves_the_input_open() {
+    let (mut rig, _, mut microphone) = singer();
+    as_with_a_device(&mut rig);
+    let other = Preferences {
+        output: Some("Moss: other speakers".into()),
+        ..rig.preferences().clone()
+    };
+    rig.change_preferences(other, |_, _| Ok(())).unwrap();
+    microphone.feed(&[0.5; 256], rig.host_time());
+    let input = rig.recording.input.as_ref().unwrap();
+    assert_eq!(input.buffers(), 1);
+    assert!(rig.recording.lost.is_none());
+}
+
+#[test]
+fn the_buffer_size_waits_for_the_end_of_a_recording() {
+    let (mut rig, track, mut microphone) = singer();
+    let mut preferences = rig.preferences().clone();
+    preferences.count_in_bars = 0;
+    rig.set_preferences(preferences).unwrap();
+    let before = rig.preferences().buffer_frames;
+    rig.record().unwrap();
+    sing(&mut rig, &mut microphone, BAR_TIME);
+    let change = |rig: &mut Rig| {
+        let new = with_buffer(rig, 32);
+        rig.set_preferences(new).map_err(|error| error.to_string())
+    };
+    let refused = "Stop recording first, and then choose another buffer size.";
+    assert_eq!(change(&mut rig), Err(refused.to_owned()));
+    assert!(rig.transport().recording);
+    assert_ne!(rig.preferences().buffer_frames, 32);
+    rig.stop();
+    assert!(rig.recording.is_finishing());
+    assert_eq!(change(&mut rig), Err(refused.to_owned()));
+    assert_eq!(rig.preferences().buffer_frames, before);
+    sing(&mut rig, &mut microphone, Duration::from_millis(50));
+    rig.until("it is complete", |session| {
+        !session.recording.is_finishing()
+    });
+    assert_eq!(rig.project().clips_on(track).count(), 1);
+    assert_eq!(change(&mut rig), Ok(()));
+    assert_eq!(rig.preferences().buffer_frames, 32);
 }
 
 /// "Ok" would mean that it uses what the system uses now.
@@ -882,6 +1025,121 @@ fn a_recording_keeps_its_input_and_says_so_if_the_same_is_chosen_again() {
     let said = rig.choose_input_again().map_err(|error| error.to_string());
     assert_eq!(said, Err(STOP_FIRST.to_owned()));
     assert!(rig.transport().recording);
+}
+
+#[cfg(target_os = "linux")]
+mod output {
+    use moss_audio_engine::test_host::{self, DeviceDirection, Installed};
+
+    use super::*;
+    use crate::support::{attempts, instrument};
+    use crate::{Output, Session};
+
+    const SPEAKERS: (&str, DeviceDirection) = ("alsa_output.speakers", DeviceDirection::Duplex);
+    const INTERFACE: (&str, DeviceDirection) = ("alsa_output.interface", DeviceDirection::Duplex);
+    const DEFAULT: &str = "output_default";
+    const BUFFER_FRAMES: u32 = 256;
+
+    fn on_the_default(rig: &Rig) -> Session {
+        let mut setup = rig.setup();
+        setup.output = Output::Device { muted: true };
+        setup.preferences.output = Some(INTERFACE.0.to_owned());
+        setup.preferences.count_in_bars = 0;
+        setup.preferences.buffer_frames = BUFFER_FRAMES;
+        let session = Session::create(&rig.song(), setup).unwrap();
+        assert_eq!(session.output().id, DEFAULT);
+        assert_eq!(session.output_problem(), None);
+        session
+    }
+
+    fn reconnect(host: &mut Installed, session: &mut Session) {
+        host.set_nodes(&[SPEAKERS, INTERFACE]);
+        session.core.engine.make_output_retry_due();
+    }
+
+    #[test]
+    fn a_returning_output_waits_until_the_midi_recording_ends() {
+        let mut host = test_host::install(&[SPEAKERS]);
+        let rig = Rig::without_project("Anna");
+        let mut session = on_the_default(&rig);
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+            .unwrap();
+        session.insert_plugin(track, instrument(), None).unwrap();
+        session.select_track(Some(track));
+        session.record().unwrap();
+        let start = session.host_time().saturating_sub(10_000_000);
+        test_host::play_a_buffer(start, 0);
+        let on = Message::NoteOn {
+            key: 60,
+            velocity: 90,
+        };
+        let off = Message::NoteOff {
+            key: 60,
+            velocity: 0,
+        };
+        send(&rig, 1, start, on);
+        send(&rig, 1, start + 4_000_000, off);
+
+        reconnect(&mut host, &mut session);
+        session.tick();
+        assert!(session.transport().recording);
+        assert_eq!(session.output().id, DEFAULT);
+
+        session.stop();
+        assert!(session.tick().devices);
+        assert_eq!(session.output().id, INTERFACE.0);
+        let notes = session.project().performance(track).notes;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].key, 60);
+    }
+
+    #[test]
+    fn a_returning_output_waits_for_the_last_samples_after_stop() {
+        let mut host = test_host::install(&[SPEAKERS]);
+        let rig = Rig::without_project("Ben");
+        let mut session = on_the_default(&rig);
+        let track = session
+            .edit(|e| e.add_track(TrackKind::Audio, "Voice", None))
+            .unwrap();
+        let mut microphone = session.use_offline_input(1);
+        session.arm_track(track, true);
+        session.record().unwrap();
+        let samples = [0.25; BUFFER_FRAMES as usize];
+        let buffer_nanos = (samples.len() as f64 / SAMPLE_RATE * 1e9) as u64;
+        let first = session.host_time().saturating_sub(2 * buffer_nanos);
+        let last = first + buffer_nanos;
+        test_host::play_a_buffer(first, 0);
+        test_host::play_a_buffer(last, 0);
+        microphone.feed(&samples, first);
+
+        reconnect(&mut host, &mut session);
+        session.tick();
+        assert!(session.transport().recording);
+        assert_eq!(session.output().id, DEFAULT);
+
+        session.stop();
+        assert!(!session.transport().recording);
+        session.tick();
+        assert!(session.has_pending_recording());
+        assert_eq!(session.output().id, DEFAULT);
+
+        microphone.feed(&samples, last);
+        for () in attempts() {
+            let changed = session.tick();
+            if !session.has_pending_recording() {
+                assert!(changed.devices);
+                assert_eq!(session.output().id, INTERFACE.0);
+                let project = session.project();
+                let clip = project.clips_on(track).next().unwrap();
+                let recording = project.recording(clip.source).unwrap();
+                assert_eq!(recording.frames, 2 * samples.len() as u64);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("waited for the recording to finish");
+    }
 }
 
 /// As Settings does it with each key that somebody types into Recording Delay.
@@ -1155,6 +1413,7 @@ fn refused() -> (Rig, TrackId, TrackId, OfflineInput) {
     let (mut rig, voice, mut mic) = singer();
     let (keys, _) = rig.add_instrument("Keys");
     rig.arm_track(keys, true);
+    rig.edit(|e| e.rename_track(voice, "Lead")).unwrap();
     rig.record().unwrap();
     sing(&mut rig, &mut mic, BAR_TIME);
     rig.play_live(LiveEvent::NoteOn {
@@ -1167,6 +1426,109 @@ fn refused() -> (Rig, TrackId, TrackId, OfflineInput) {
     sing(&mut rig, &mut mic, 4 * TICK);
     rig.until("disk refused the edit", |s| s.recording.is_refused());
     (rig, voice, keys, mic)
+}
+
+#[test]
+fn redo_brings_back_a_rename_and_then_a_refused_take() {
+    let (mut rig, voice, keys, _mic) = refused();
+    let scope = UndoScope::Edits;
+    let name = |rig: &Rig| rig.project().track(voice).unwrap().name.clone();
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+
+    // The step before it has to wait. The take could not come back after that one.
+    let refused = rig.undo(scope).unwrap_err().to_string();
+    assert!(refused.contains("The disk is full"), "{refused}");
+    assert_eq!(name(&rig), "Lead");
+    assert_eq!(rig.redo(scope).unwrap(), "Record");
+    assert_eq!(rig.recording().len(), 2);
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+
+    rig.recording.disk_is_full = false;
+    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    assert_eq!(name(&rig), "Voice");
+    assert_eq!(rig.project().clips().len(), 0);
+    assert_eq!(rig.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(name(&rig), "Lead");
+    assert_eq!(rig.redo(scope).unwrap(), "Record");
+    assert_eq!(rig.project().clips_on(voice).count(), 1);
+    assert_eq!(rig.project().performance(keys).notes.len(), 1);
+}
+
+/// The next Undo after that of a recording. A slow disk makes Moss ask for another try.
+fn undo_again(rig: &mut Rig) -> Result<String, EditError> {
+    (0..40)
+        .map(|_| rig.undo(UndoScope::Edits))
+        .find(|undone| !matches!(undone, Err(EditError::Impossible(why)) if *why == STILL_WRITING))
+        .expect("the recording is written")
+}
+
+/// A voice alone is not tried again, so the second Undo is the last that can say it.
+#[test]
+fn a_second_undo_leaves_the_step_before_a_refused_voice_alone() {
+    let (mut rig, voice, mut mic) = singer();
+    let scope = UndoScope::Edits;
+    let name = |rig: &Rig| rig.project().track(voice).unwrap().name.clone();
+    rig.edit(|e| e.rename_track(voice, "Lead")).unwrap();
+    rig.record().unwrap();
+    // The first bar is the count-in.
+    sing(&mut rig, &mut mic, 2 * BAR_TIME);
+    rig.recording.disk_is_full = true;
+    rig.stop();
+    // The last samples arrive, and nothing has looked at them yet.
+    let at = rig.host_time();
+    let heard = rig.let_pass(4 * TICK);
+    mic.feed(&vec![0.2; heard.len() / 2], at);
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+
+    let refused = undo_again(&mut rig).unwrap_err().to_string();
+    assert!(refused.contains("nothing more was undone"), "{refused}");
+    assert_eq!(name(&rig), "Lead");
+    assert_eq!(rig.interrupted_recordings().len(), 1);
+    assert_eq!(rig.undo(scope).unwrap(), "Rename Track");
+    assert_eq!(name(&rig), "Voice");
+}
+
+/// It is no step, so it neither ends Redo nor comes between the two.
+#[test]
+fn a_preset_on_trial_leaves_undo_and_redo_of_a_recording_alone() {
+    let (mut rig, voice, mut mic) = singer();
+    let scope = UndoScope::Edits;
+    let name = |rig: &Rig| rig.project().track(voice).unwrap().name.clone();
+    let gain = rig.insert_effect(voice, Effect::Gain, None).unwrap();
+    let device = FactoryDevice::Fx(Effect::Gain);
+    rig.turn_knobs(gain, &[(0, Some(-24.))]).unwrap();
+    rig.save_instrument_preset(gain, "Quiet", "", None, false)
+        .unwrap();
+    let quiet = rig.instrument_presets().named(device, "Quiet").unwrap();
+    rig.turn_knobs(gain, &[(0, None)]).unwrap();
+    rig.edit(|e| e.rename_track(voice, "Lead")).unwrap();
+    rig.record().unwrap();
+    sing(&mut rig, &mut mic, 2 * BAR_TIME);
+    rig.stop();
+    let at = rig.host_time();
+    let heard = rig.let_pass(4 * TICK);
+    mic.feed(&vec![0.2; heard.len() / 2], at);
+
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
+    rig.try_preset(gain, Some(&quiet)).unwrap();
+    assert_eq!(undo_again(&mut rig).unwrap(), "Rename Track");
+    rig.tick();
+    assert_eq!(
+        (name(&rig), rig.project().clips().len()),
+        ("Voice".into(), 0)
+    );
+    assert_eq!(rig.slot_tried(), Some(gain));
+    assert_eq!(rig.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(rig.redo(scope).unwrap(), "Record");
+    rig.tick();
+    assert_eq!(
+        (name(&rig), rig.project().clips().len()),
+        ("Lead".into(), 1)
+    );
+    assert_eq!(rig.knob(gain, 0), Some(-24.));
+    rig.keep_tried().unwrap();
+    assert_eq!(rig.undo(scope).unwrap(), "Load Preset");
+    assert_eq!(rig.undo(scope).unwrap(), "Record");
 }
 
 #[test]
@@ -1318,7 +1680,7 @@ fn muting_a_call_leaves_recording_monitoring_and_the_input_test_alone() {
     rig.until("recorded", |s| !s.recording.is_finishing());
     assert_eq!(rig.project().clips_on(track).count(), 1);
     rig.disarm_tracks();
-    assert!(rig.recording.has_monitors());
+    assert!(rig.track_state(track).monitoring);
     rig.set_monitoring(track, false).unwrap();
     assert!(rig.recording.is_testing);
     rig.test_input(false).unwrap();

@@ -33,9 +33,11 @@ Solo, take auditions, headphone volume, audio device and record enable affect on
 
 ## While you wait for a new sound
 
-If the instrument can run locally, you can hear it directly. Otherwise Moss plays the previous render and shows Older sound before the region name. With no earlier version, Moss shows Waiting for sound and the region stays silent. If part of the effects chain is missing, you hear the sound without that part, marked Without effects. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
+If the instrument can run locally, you can hear it directly. Otherwise Moss plays the previous render and shows Older sound before the region name. If there is no earlier version, the region stays silent and shows Waiting for sound while the file is on its way. If a region has to play a damaged recording or render, it shows Damaged sound. Restore a complete copy. If part of the effects chain is missing, you hear the sound without that part, marked Without effects. See [Mixing](mixing.md#how-collaborators-hear-third-party-effects).
 
 When the owner is offline, a collaborator with the same plug-in version can render for them. Ownership stays the same. Third-party plug-ins on buses and Stereo Out require a local installation.
+
+In Main, **People** names the instruments and effects that can sound different on a collaborator’s older Moss. The warning is under their name while they are online and the affected devices are in use. Ask them to update Moss so you can compare the same sound.
 
 ## When two people edit at once
 
@@ -57,6 +59,8 @@ Splitting one region at different positions leaves both cuts. Two cuts at the sa
 
 If someone else has already built on that work, both operations stand. Moss tells you where to check. Recordings always survive. See the [simultaneous edits table](../development/project-model.md#when-two-people-edit-at-once) for more cases.
 
+When Moss reports crossed edits together, it shows up to three details across the alternatives. Identical messages show how often they occurred, and **Use Mine** then sets all of these values. If there are more than three reports before grouping, a final message gives the total number of affected edits and points to Undo History.
+
 ### A step is not taken back yet
 
 Only the Moss of the person who made an operation can roll it back, and only while it is connected and not recording. If that person has another [alternative](../guide/key-commands.md#project-alternatives) open, it takes a few seconds more. Up to 0.2.14, Moss does it only in Main. Until then, everybody else has both operations. A region can be in the wrong place, or music can play twice. If that lasts longer than five seconds, Moss tells you once, and an orange line appears below that person in People.
@@ -65,9 +69,11 @@ You don’t have to do anything. The line goes when their Moss has taken the ste
 
 ## Undo and history
 
-⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If both people delete the same region, both must undo before it returns.
+⌘Z undoes your last step and ⇧⌘Z redoes it. If your collaborator trims the first half after you split a region, undoing the split would affect their work. Moss keeps the whole step and explains why. If you press ⌘Z again and the same step is still blocked in this alternative, Moss leaves it in place and tries to undo your preceding step. Moss remembers the skip when you reopen the project or return to the alternative. If both people delete the same region, both must undo before it returns.
 
-⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler and Load Preset. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
+⌘Z skips static mixer volume, pan and mute changes and plug-in edits, including adding and removing plug-ins. ⌘Z does undo Take Over, sample changes in Sampler, Match Loudness of the Compressor, Load Preset, a sound chosen, pasted or reset for a pad of Drums, steps drawn in the Arpeggiator, and a chord built on the keys of the Chord. The preset of an effect sets all knobs, so those that you turned after it go back too. It also undoes instrument replacement if either instrument is built in. Press ⌃⌥⌘Z to open Undo History, filter by author, hover over the step and click Undo.
+
+While you still pull a knob or a grip, or draw in the window of one of Moss’s own devices, ⌘Z gives back what was there before, as Esc does, and takes back no other step.
 
 An agent counts as a separate author. ⌘Z skips its edits. In History you can undo a specific step by you or an agent you authorized. Moss also undoes your later changes that depend on it. If another member has edited that work, Moss refuses.
 
@@ -84,15 +90,31 @@ If a shared project has [alternatives](../guide/key-commands.md#project-alternat
 
 If somebody deletes the alternative that you have open, Moss tells you who it was. You stay in it and can go on. **Restore** in that message brings it back for all of you.
 
+## See whose hand is on a knob
+
+While somebody else turns a knob of one of Moss's own instruments or effects, the knob is violet in your window of that device, with their name. It stays until they let go, and up to half a second longer. If the knob is on a tile or a page that you have closed, a violet dot says that somebody is in there.
+
+- You see it only if you are both in the same alternative.
+- Nothing is locked. If you take the same knob, your own hand counts in your window, and no name stands there.
+- What an agent turns has no name.
+- Plug-ins from other makers, and the faders and pan knobs of the mixer, do not show it.
+- Both of you need a version of Moss after 0.2.14.
+
 ## Listen together
 
 A shared project has two halves in the control bar, **Alone** and **Together**. The one that is lit is what happens now or, while you record, what comes afterwards. With Alone, you listen on your own. With Together, anyone who has chosen it can play, stop, jump or set the cycle, and does so for everyone else there. Each computer plays its own audio. Only playback commands travel over the network for this feature, which is called Play Together. Playback starts a moment later, so everyone starts at the same time. It works only in Main, not in another [alternative](../guide/key-commands.md#project-alternatives). There, both halves are gray and say why when you rest the pointer on them.
 
-When somebody chooses Together, idle collaborators join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
+When somebody chooses Together, idle collaborators in Main join automatically, including people who open the project later. Anyone already listening alone keeps playing. Anyone recording joins afterward. If everyone else online is outside Main, you can still turn on Together. Its tip says that nobody else is in Main. If somebody else has brought you in, a bubble below Together says who turned on Play Together and what Space does now. Its Play Alone button takes you out again.
 
 You can choose Together at the same moment as your collaborator, or one after the other: a click on the half that is lit changes nothing, so you both end up together. Others join automatically only when someone chooses Together. If you choose Alone, you stay out until somebody chooses Together again.
 
 While you record, you always listen on your own. What you choose meanwhile counts after the recording, and choosing Together then brings nobody else in. Ending a recording with R never starts the others. If they play, you join them. If they stand still, you play on alone, and nobody else hears it. Together stays lit meanwhile, and you are back in it as soon as you stop or somebody else in Together plays. If you stop while the others are already playing, you join them at the next start.
+
+If you start recording while following the room, the take starts with the room’s Cycle. Choose Alone to get your own Cycle range and on/off setting back. If you choose Alone during the take, they return when you finish or cancel it. If you change Cycle yourself during the take, Moss keeps your new setting.
+
+While you wait for the next start, a jump moves only your playhead. Once everyone in Together has stopped, a jump moves all their playheads.
+
+If you were alone in Together, your playback goes with you when you return after recording. The next person to join hears it. If another listener drops out, Moss gives them six seconds to return. If you lose your connection while others are in Together or still coming back, you keep listening alone after you reconnect. You return to Together when you stop or someone else plays there.
 
 The faces in Together are the other people who are online. Those who play together are bright, and the others are dimmed. A green ring around some of them means that they play together without you. Three dots mean that nobody else is here yet. In a narrow window, a number can stand for the faces. People has the same two halves.
 
@@ -106,7 +128,7 @@ Calls need a project shared through a server. A project shared with **This Mac o
 
 A green ring in People shows who is speaking. Adjust each person’s volume here or turn off Hear the call. Master volume leaves calls alone. Call audio stays out of recordings, meters and bounce files. Uploads and downloads give speech priority.
 
-Choose Call Input in Settings → Audio. Calls and recording share an input device but can use different channels. When listening through Bluetooth headphones, choose a separate microphone to avoid a drop in sound quality and volume.
+Choose Call Input in Settings → Audio. Calls and recording usually share an input device and can use different channels. If the device selected through System Setting goes away, the call microphone button can open the current system input while no audio track is armed, monitored or recording. That input is only for the call. An input test can keep waiting for the original device. When listening through Bluetooth headphones, choose a separate microphone to avoid a drop in sound quality and volume.
 
 **Only you can turn on your microphone.** It starts off whenever you open a project. Moss forgets its previous state. If the computer sleeps, the connection drops for more than 10 seconds or you unplug the microphone, Moss turns it off and explains why.
 

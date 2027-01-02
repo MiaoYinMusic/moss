@@ -3,9 +3,11 @@
 
 mod banks;
 mod find_loop;
+mod losses;
 mod map;
 mod moves;
 mod parameters;
+mod picture;
 mod presets;
 mod read;
 mod shown;
@@ -13,15 +15,20 @@ mod tone;
 mod voice;
 mod wear;
 
+pub use crate::wave::lfo::note_rate;
 pub use find_loop::{Loop, find_loop, steady_part};
 pub(crate) use map::Changes;
 pub use map::layer_gain;
+/// For [`stage_level`].
+pub use moss_sound_kit::Stage;
+pub use moves::{level_from, source_range};
 pub(crate) use parameters::KNOBS;
+pub use picture::worn;
 pub(crate) use presets::{good_for, knobs as preset_knobs, names as preset_names};
 pub use read::{loop_gains, room_for_fade};
-pub use shown::{Seen, View};
+pub use shown::{Seen, Swing, View};
 pub use tone::filter_response;
-pub use voice::stage_level;
+pub use voice::{stage_level, velocity_gain};
 
 use crate::{
     Controls, Sample,
@@ -39,6 +46,7 @@ use moss_sound_kit::{Half, Manual, clean, sample_rate_or_default, scatter, settl
 use moves::Amounts;
 use parameters::{Knobs, Smooth, Way};
 use std::{
+    collections::VecDeque,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering::Release},
@@ -51,7 +59,8 @@ use wear::Wear;
 /// 64 can play. The others fade beside them after they were replaced.
 const ROOM: usize = 80;
 
-pub(crate) fn create(
+/// Plays samples in a Sampler and gives its parameter and voice readings.
+pub fn create(
     rate: f64,
     values: &[(u16, f64)],
     samples: Vec<Sample>,
@@ -83,6 +92,7 @@ pub fn preview(
             late: FRAMES as u32,
         };
         player.begin(&note, 0, 1.);
+        player.start_pending();
         player.preview = Some(playing.clone());
     }
     (Box::new(player), playing)
@@ -100,6 +110,12 @@ struct Press {
     velocity: f64,
 }
 
+struct Start {
+    note: Note,
+    take: usize,
+    gain: f64,
+}
+
 struct Player {
     preview: Option<Arc<AtomicBool>>,
     controls: Controls,
@@ -112,6 +128,8 @@ struct Player {
     wheel: Way,
     pressure: Way,
     voices: Vec<Voice>,
+    /// The newest voices, still waiting for their first frame.
+    pending: VecDeque<Start>,
     halves: [Half; 2],
     /// Of the whole sound.
     level: Ramp,
@@ -182,6 +200,7 @@ impl Player {
             wheel: Way::default(),
             pressure: Way::default(),
             voices: Vec::with_capacity(ROOM),
+            pending: VecDeque::with_capacity(ROOM),
             halves: Default::default(),
             level: Ramp::still(knobs.goal(2014) as f32),
             tail: [0.; 2],
@@ -248,7 +267,9 @@ impl Player {
     }
 
     fn is_silent(&self) -> bool {
-        self.voices.is_empty() && self.halves.iter().all(|half| *half == Half::default())
+        self.voices.is_empty()
+            && self.pending.is_empty()
+            && self.halves.iter().all(|half| *half == Half::default())
     }
 
     /// Nobody hears anything, so everything can be where it is going at once.
@@ -338,6 +359,9 @@ impl Player {
     }
 
     fn event(&mut self, event: &NoteEvent, transport: &Transport) {
+        if !matches!(event.kind, NoteKind::On { velocity } if velocity > 0.) {
+            self.start_pending();
+        }
         let key = event.key.min(127);
         self.is_settled = false;
         self.place = if transport.playing {
@@ -405,10 +429,10 @@ impl Player {
         if (0..self.maps.now.takes.len()).all(|i| self.gain(i, key, velocity) == 0.) {
             return;
         }
-        let is_joined = self.voices.iter().any(|voice| self.is_joined(voice));
         self.play_mode = self.patch.knobs.goal(2041);
-        let is_legato = self.play_mode == LEGATO;
-        if !(is_legato && is_joined && self.go_to(key, velocity)) {
+        let is_joined =
+            self.play_mode == LEGATO && self.voices.iter().any(|voice| self.is_joined(voice));
+        if !(is_joined && self.go_to(key, velocity)) {
             self.play(key, velocity, is_joined);
         }
         self.notes += 1;
@@ -507,38 +531,100 @@ impl Player {
                 }
                 !is_choked || voice.has_sounded()
             });
+            self.pending.retain(|start| {
+                start.note.number == note.number
+                    || maps.now.takes[start.take].sample.0.zone.choke != group
+            });
+        }
+        if self
+            .pending
+            .back()
+            .is_some_and(|start| start.note.number > note.number)
+        {
+            self.start_pending();
         }
         self.make_room(self.patch.knobs.goal(2015).round() as usize);
+        let can_splice = self.patch.rises_at_once();
+        if self.play_mode == POLY && !(can_splice && self.can_take_over(note, take, gain)) {
+            self.pending.push_back(Start {
+                note: *note,
+                take,
+                gain,
+            });
+            return;
+        }
+
+        // A splice can remove a sounding voice even if its successor is stolen in this frame.
+        self.start_pending();
         let new = &self.maps.now.takes[take];
         let mut voice = Voice::new(note, take, new, gain, &self.patch);
-        let before = self.voices.iter_mut().position(|old| {
-            old.note != voice.note
-                && voice.takes_over(new, old, self.maps.take(old.is_old, old.take))
-        });
-        if let Some(before) = before {
+        if can_splice
+            && let Some(before) = self.voices.iter_mut().position(|old| {
+                old.note != voice.note
+                    && voice.takes_over(new, old, self.maps.take(old.is_old, old.take))
+            })
+        {
             self.voices.remove(before);
         }
         self.voices.push(voice);
     }
 
+    fn can_take_over(&self, note: &Note, take: usize, gain: f64) -> bool {
+        let patch = &self.patch;
+        let new = &self.maps.now.takes[take];
+        let mut start = None;
+        self.voices.iter().any(|old| {
+            old.note != note.number
+                && old
+                    .handoff(
+                        self.maps.take(old.is_old, old.take),
+                        new,
+                        || *start.get_or_insert_with(|| note.reader_and_speed(new, patch)),
+                        (note.velocity, gain),
+                    )
+                    .is_some()
+        })
+    }
+
+    fn start_pending(&mut self) {
+        while let Some(Start { note, take, gain }) = self.pending.pop_front() {
+            let new = &self.maps.now.takes[take];
+            self.voices
+                .push(Voice::new(&note, take, new, gain, &self.patch));
+        }
+    }
+
     /// For one more, when at most so many may play.
     fn make_room(&mut self, most: usize) {
+        if self.pending.len() == most {
+            // Every playing voice is still pending.
+            self.pending.pop_front();
+            return;
+        }
         loop {
             let playing = self.voices.iter().enumerate();
             let playing = playing.filter(|(_, voice)| !voice.is_going());
-            if playing.clone().count() < most {
+            if playing.clone().count() + self.pending.len() < most {
                 break;
             }
             // The oldest, but one that nobody holds first.
             let first = playing.min_by_key(|(_, voice)| (voice.is_kept(), voice.note));
-            let (i, _) = first.expect("one of them plays");
-            if self.voices[i].has_sounded() {
-                self.voices[i].end();
+            if let Some((i, voice)) = first
+                && self
+                    .pending
+                    .front()
+                    .is_none_or(|start| (voice.is_kept(), voice.note) <= (true, start.note.number))
+            {
+                if self.voices[i].has_sounded() {
+                    self.voices[i].end();
+                } else {
+                    self.voices.remove(i);
+                }
             } else {
-                self.voices.remove(i);
+                self.pending.pop_front();
             }
         }
-        if self.voices.len() == ROOM {
+        if self.voices.len() + self.pending.len() == ROOM {
             // The one that has faded longest. Those that play are at most 64.
             let going = (self.voices.iter().enumerate()).filter(|(_, voice)| voice.is_going());
             let (i, _) = (going.max_by_key(|(_, voice)| voice.gone())).expect("there are many");
@@ -614,7 +700,7 @@ impl Player {
         }
         view.count = playing().count();
         if let Some(voice) = playing().next() {
-            (view.envelopes, view.lfos) = voice.passing();
+            (view.envelopes, view.lfos) = voice.passing(&self.patch);
         }
         shown.write(&view);
     }
@@ -710,6 +796,7 @@ impl AudioProcessor for Player {
                     }
                 }
             }
+            self.start_pending();
             if self.done == FRAMES {
                 self.done = 0;
                 self.step(&transport, at as i64);
@@ -729,6 +816,76 @@ impl AudioProcessor for Player {
             && self.voices.is_empty()
         {
             playing.store(false, Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use moss_project_model::{FileHash, Sound, Zone, ZoneId};
+
+    #[test]
+    fn a_dense_chord_builds_only_the_voices_that_sound() {
+        let samples = |same_file| {
+            (1_u8..=8)
+                .map(|layer| {
+                    let file = if same_file { 1 } else { layer };
+                    let zone = Zone::new(FileHash([file; 32]), 4096);
+                    let sound = Sound::new(ZoneId::from_raw(layer.into()), zone);
+                    (sound, vec![0.01; 8192].into())
+                })
+                .collect()
+        };
+        let cases = [(64_u8, false, false), (63, true, false), (64, true, true)];
+        for (most, held, same_file) in cases {
+            let velocity = if same_file { 0.5 } else { 1. };
+            let on = |key| NoteEvent {
+                offset: 0,
+                key,
+                kind: NoteKind::On { velocity },
+            };
+            let chord: Vec<_> = (0..768).map(|i| on((i % 128) as u8)).collect();
+            let values = [
+                (2015, f64::from(most)),
+                (7044, if same_file { -20. } else { 0. }),
+            ];
+            let (maps, _) = map::connect(samples(same_file));
+            let mut player = Player::new(48000., &values, maps);
+            let mut transport = Transport {
+                playing: true,
+                bpm: 120.,
+                position_beats: 0.,
+                time_signature: (4, 4),
+                bar_start_beats: 0.,
+                bar: 0,
+                position_samples: 0,
+                continuous_samples: 0,
+                loop_beats: None,
+            };
+            let (mut left, mut right) = ([0.; 64], [0.; 64]);
+            if held {
+                let keys: [_; 8] = std::array::from_fn(|i| on(52 + i as u8));
+                player.process(&transport, &keys, Instant::now(), &mut left, &mut right);
+                transport.position_samples = 64;
+                transport.continuous_samples = 64;
+                transport.position_beats = 64. / 24000.;
+            }
+            voice::BUILT.set(0);
+            player.process(&transport, &chord, Instant::now(), &mut left, &mut right);
+
+            let playing: Vec<_> = player
+                .voices
+                .iter()
+                .filter(|voice| !voice.is_going())
+                .map(|voice| (voice.key, voice.take))
+                .collect();
+            let expected: Vec<_> = (120..128_u8)
+                .flat_map(|key| (0..8_usize).map(move |take| (key, take)))
+                .skip(64 - usize::from(most))
+                .collect();
+            assert_eq!(playing, expected);
+            assert_eq!(voice::BUILT.get(), usize::from(most), "{most}, {same_file}");
         }
     }
 }

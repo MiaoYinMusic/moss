@@ -3,7 +3,7 @@
 //! units and limits.
 
 mod automation;
-mod drums;
+pub(crate) mod drums;
 pub(crate) mod effects;
 mod eq;
 mod events;
@@ -126,6 +126,7 @@ pub fn all() -> &'static [Action] {
         effects::ACTIONS,
         eq::ACTIONS,
         drums::ACTIONS,
+        presets::ACTIONS,
         automation::ACTIONS,
         crate::jobs::ACTIONS,
         wave_synth::ACTIONS,

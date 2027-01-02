@@ -1,4 +1,4 @@
-//! Tells macOS by when the audio thread of a plug-in has to be done with each block.
+//! Tells macOS when a plug-in's audio thread needs to finish an active block.
 //!
 //! An urgent thread stays on the slow cores until it has very much to do, unless macOS knows
 //! its deadline. Moss's own audio thread is in the audio workgroup of the sound card, which
@@ -113,12 +113,12 @@ impl Membership<'_> {
         let left = time_to_tell(deadline, Instant::now());
         let start = host_time();
         let deadline = start + host_time_from_nanos(left.as_nanos() as u64);
-        #[cfg(test)]
-        TOLD.set(deadline - start);
         // SAFETY: this thread is in the group, or macOS would end the process.
         check(unsafe {
             os_workgroup_interval_start(self.group.0, start, deadline, ptr::null_mut())
         })?;
+        #[cfg(test)]
+        TOLD.set(deadline - start);
         Ok(OpenBlock(self))
     }
 }
@@ -139,6 +139,8 @@ impl Drop for OpenBlock<'_> {
         // SAFETY: this thread is in the group and has begun the block. Without a block it
         // would only be refused.
         unsafe { os_workgroup_interval_finish(self.0.group.0, ptr::null_mut()) };
+        #[cfg(test)]
+        TOLD.set(u64::MAX);
     }
 }
 
@@ -161,8 +163,7 @@ thread_local! {
     static TOLD: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
 }
 
-/// How much time macOS believes that the newest block of the calling thread has, in the units
-/// of [`host_time`].
+/// The current interval's duration in [`host_time`] units, or `u64::MAX` between intervals.
 #[cfg(test)]
 pub fn told() -> u64 {
     TOLD.get()

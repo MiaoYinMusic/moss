@@ -8,9 +8,9 @@ extern crate moss_project_session;
 extern crate moss_ui_kit;
 
 pub(crate) mod agents;
-#[cfg(target_os = "linux")]
-#[path = "menus/app_menu_linux.rs"]
-mod app_menu_linux;
+#[cfg(not(target_os = "macos"))]
+#[path = "menus/app_menu.rs"]
+mod app_menu;
 
 mod application;
 mod args;
@@ -22,6 +22,7 @@ mod drive;
 pub mod effect_panel;
 mod favorites;
 mod file_dialogs;
+mod interface_size;
 mod issue_report;
 #[cfg(test)]
 #[path = "../../test-support/links.rs"]
@@ -56,6 +57,7 @@ use gpui::QuitMode;
 
 use crate::application::{OpenRequests, Parts};
 use crate::args::Args;
+use crate::interface_size::InterfaceSize;
 
 /// Reports allocations made on the audio thread. Debug builds only.
 #[cfg(debug_assertions)]
@@ -69,6 +71,11 @@ fn main() -> ExitCode {
     // The Wave Synth is not finished. Who tries it with a song must keep to this version.
     if std::env::var_os("MOSS_WAVE_SYNTH").is_some_and(|value| value == "1") {
         moss_project_session::offer_wave_synth();
+    }
+
+    // Regions on a main track are not finished either, and the same holds for them.
+    if std::env::var_os("MOSS_STACK_MIDI").is_some_and(|value| value == "1") {
+        moss_project_model::offer_stack_regions();
     }
 
     if std::env::args_os().nth(1).is_some_and(|a| a == "mcp") {
@@ -135,6 +142,10 @@ fn main() -> ExitCode {
         if show == "wave-synth" {
             return effect_panel::measure_wave_synth();
         }
+        #[cfg(feature = "offscreen")]
+        if let Some(result) = effect_panel::measure(&show) {
+            return result;
+        }
         if show == "controls" {
             return widgets::capture_controls(&args);
         }
@@ -193,26 +204,29 @@ fn main() -> ExitCode {
     if !is_told {
         settings::start_language(settings::of_computer(), folder.as_deref().ok());
     }
+    let size = folder.as_deref().ok().and_then(settings::interface_size);
     let parts = folder.and_then(|folder| Parts::open(&args, &folder));
     let (parts, notice) = match parts {
         Ok(parts) => parts,
         Err(error) => {
             eprintln!("{error}");
-            application::explain(error);
+            application::explain(error, size.unwrap_or(interface_size::USUAL));
             return ExitCode::FAILURE;
         }
     };
     let requests = OpenRequests::default();
-    let app = gpui_platform::application().with_quit_mode(QuitMode::Explicit);
+    let size = InterfaceSize::default();
+    let app = interface_size::application(&size).with_quit_mode(QuitMode::Explicit);
     app.on_open_urls({
         let requests = requests.clone();
         move |urls| requests.add(urls)
     });
     app.run(move |cx| {
+        cx.set_global(size);
         let profile = parts.store.profile.clone();
         file_dialogs::install(cx);
         application::follow_reduce_motion(macos::reduces_motion, cx);
-        macos::hear_keys_that_come_up_under_command();
+        macos::install_key_monitor();
         application::install(args, parts, cx);
         updates::install(&profile, cx);
         application::start(requests, notice, cx);

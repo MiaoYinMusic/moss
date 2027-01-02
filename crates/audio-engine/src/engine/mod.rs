@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-use cpal::Stream;
+#[cfg(not(target_os = "macos"))]
 use cpal::traits::StreamTrait;
 use moss_project_model::{Bars, Curve, MAX_TIME, SAMPLE_RATE, Ticks};
 use rtrb::{Consumer, Producer, PushError, RingBuffer};
@@ -25,6 +25,7 @@ use crate::engine::playback_plan::{same_clips, same_curve};
 use crate::engine::playhead::Heard;
 use crate::processor::AudioProcessor;
 use crate::renderer::live_input::{Destinations, LiveInput, LiveReader};
+use crate::renderer::mixer::DelayLine;
 use crate::renderer::track::{PeakMeter, Track};
 use crate::renderer::{Garbage, Message, Renderer, count_in_start};
 use crate::voice_chat::{self, VoiceOut};
@@ -82,6 +83,7 @@ struct KnownTrack {
     meter: Arc<PeakMeter>,
     midi_lights: Arc<moss_project_model::MidiLights>,
     is_in_plan: bool,
+    has_detector_history: bool,
     /// Those of the last plan.
     clips: Arc<[PlanClip]>,
     midi_fx: Option<Arc<moss_project_model::MidiScore>>,
@@ -104,7 +106,7 @@ fn share_curve(old: &mut Option<Curve>, curve: &mut Option<Curve>) {
 /// What asks for audio.
 enum Driver {
     Device {
-        stream: Stream,
+        stream: output::OutputStream,
         renderer: Arc<RendererCell>,
     },
     /// Nothing does, because there is no device.
@@ -378,6 +380,13 @@ impl Engine {
         true
     }
 
+    /// Lets the next tick check for a returning output without waiting for the retry timer.
+    #[cfg(all(target_os = "linux", feature = "test-host"))]
+    #[doc(hidden)]
+    pub fn make_output_retry_due(&mut self) {
+        self.retry_at = Instant::now();
+    }
+
     /// For somebody who chooses the same output once more. Nothing happens if it plays, because
     /// that would only be a gap in the sound.
     pub fn choose_output_again(&mut self) -> Result<(), EngineError> {
@@ -580,6 +589,7 @@ impl Engine {
                     meter,
                     midi_lights,
                     is_in_plan: false,
+                    has_detector_history: false,
                     clips: [].into(),
                     midi_fx: None,
                     controls: [].into(),
@@ -678,13 +688,19 @@ impl Engine {
         source: Option<(&AudioInput, moss_project_model::InputChannels)>,
         stopped_only: bool,
     ) {
-        self.know_track(track);
+        let known = self.know_track(track);
+        let history = if source.is_some() && !known.has_detector_history {
+            known.has_detector_history = true;
+            Some(DelayLine::new())
+        } else {
+            None
+        };
         let selection = source.map(|(input, channels)| crate::devices::monitor::Selection {
             channels,
             stopped_only,
             since: input.monitor.written.load(Relaxed),
         });
-        self.send(Message::Monitor(track, selection));
+        self.send(Message::Monitor(track, selection, history));
     }
 
     // ---- recording --------------------------------------------------------
@@ -768,7 +784,11 @@ impl Engine {
     #[must_use = "the processors are dropped otherwise"]
     pub fn poll(&mut self) -> Vec<Box<dyn AudioProcessor>> {
         self.flush();
-        if self.shared.failed.swap(false, Relaxed) {
+        // Elsewhere, cpal moves the stream itself.
+        let has_moved = cfg!(target_os = "macos")
+            && self.shared.device_changed.swap(false, Relaxed)
+            && output::default_id().as_deref() != Some(&self.output.id);
+        if self.shared.failed.swap(false, Relaxed) || has_moved {
             self.send(Message::ResetInput);
             self.close_output();
             self.open_output();
@@ -781,7 +801,9 @@ impl Engine {
                 self.open_output();
             }
         }
-        if self.shared.device_changed.swap(false, Relaxed)
+        // On a Mac, this is a change since the stream was opened, and the next call sees to it.
+        if !cfg!(target_os = "macos")
+            && self.shared.device_changed.swap(false, Relaxed)
             && let Driver::Device { stream, .. } = &self.driver
         {
             output::follow_default(stream, &mut self.output, &self.shared);

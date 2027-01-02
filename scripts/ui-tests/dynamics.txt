@@ -1,0 +1,158 @@
+# scripts/ui-tests/run-one-window.sh target/dynamics scripts/ui-tests/dynamics.txt --demo --clips 8
+# Also with MOSS_DRIVE_LANGUAGE=zh-Hans, for the pictures.
+window main
+size 1440,928
+wait-idle
+
+# The notes on the first track get a synth, and Stereo Out gets a Limiter.
+click #instrument-slot
+type Synth
+key enter
+wait-for #effect-close
+click #effect-close
+wait-gone #effect-close
+key x
+wait-for #effect-slot
+click #effect-slot
+type Limiter
+key enter
+wait-for #limiter-0
+shot limiter-new.png
+drag #limiter-0 #limiter-0+0,-40
+wait-state "Input Gain"
+key space
+wait 2
+shot limiter-playing.png
+# A pull that is given up changes nothing.
+down #limiter-1
+move #limiter-1+0,40
+move #limiter-1+0,60
+wait-idle
+shot limiter-pull.png
+key escape
+up #limiter-1
+wait-idle
+wait-state 0 "Ceiling"
+# The notice ends Delta for everybody.
+click #knob-28
+wait-for #monitor-notice
+shot limiter-delta.png
+click #monitor-notice
+wait-gone #monitor-notice
+key space
+wait 0.5
+shot limiter-stopped.png
+# The song stands, and what somebody plays is the moment of now.
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot limiter-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot limiter-silent.png
+click #effect-close
+wait-gone #effect-close
+
+# In the slot below comes a Gate.
+click 167,254
+type Gate
+key enter
+wait-for #gate-0
+key space
+wait 1.5
+drag #gate-0 #gate-0+0,-20
+wait-state "Threshold"
+shot gate-playing.png
+drag #gate-4 #gate-4+12,0
+wait-state "Release"
+key space
+wait 0.5
+shot gate-stopped.png
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot gate-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot gate-silent.png
+click #effect-close
+wait-gone #effect-close
+
+# A Compressor behind it, only for what somebody plays.
+click 167,275
+type Compressor
+key enter
+wait-for #knob-0
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot compressor-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot compressor-silent.png
+click #effect-close
+wait-gone #effect-close
+
+# And a Gain, whose fan is pulled shut and open again in one go.
+click 167,296
+type Gain
+key enter
+wait-for #gain-balance
+key space
+wait 1.5
+shot gain-playing.png
+drag #gain-balance #gain-balance+-30,0
+wait-state "Balance"
+shot gain-pull-before.png
+down #gain-width-right
+move #gain-width-right+-90,0
+wait-idle
+wait-gone #gain-width-left
+shot gain-shut.png
+move #gain-width-right+20,0
+wait-idle
+shot gain-pull.png
+up #gain-width-right
+wait-state "Stereo Width"
+shot gain-pull-after.png
+click #knob-3
+wait-gone #gain-width-right
+shot gain-mono.png
+click #knob-3
+wait-for #gain-width-right
+key space
+wait 0.5
+shot gain-stopped.png
+midi 48 127
+midi 55 127
+midi 60 127
+midi 64 127
+wait 0.4
+shot gain-live.png
+midi 48 0
+midi 55 0
+midi 60 0
+midi 64 0
+wait 2
+shot gain-silent.png
+size 1120,620
+wait-idle
+shot low.png
+click #effect-close
+wait-gone #effect-close
+quit

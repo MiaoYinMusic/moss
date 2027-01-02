@@ -11,8 +11,8 @@ use crate::project::value::{Birth, RecordingBirth};
 use crate::{
     AudioSpan, Automated, Bend, Bpm, ChangeKind, Clip, ClipId, EditError, Editor, FadeType, Field,
     FileHash, Loop, MAX_CLIP_GAIN_DB, MAX_FADE_MS, MAX_TIME, NewControl, NewNote, NoteId, ObjectId,
-    Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK, Ticks,
-    TrackId, TrackKind, Value, VersionId,
+    Placed, Placement, SourceId, SourceKind, Standing, TICKS_PER_QUARTER, TICKS_PER_SHOWN_TICK,
+    Ticks, TrackId, TrackKind, Value, VersionId,
 };
 
 /// Where a clip should go.
@@ -75,7 +75,7 @@ impl Editor {
     ) -> Result<ClipId, EditError> {
         check_range(start, length)?;
         let found = self.find_track(track)?;
-        check_kind(found, TrackKind::Instrument)?;
+        self.check_notes_track(found)?;
         if let Some(slot) = self.project.instrument(sound_from)
             && self.is_foreign(slot)
         {
@@ -309,7 +309,7 @@ impl Editor {
         end: Ticks,
     ) -> Result<Clip, EditError> {
         let mut clip = self.find_clip(clip)?;
-        check_kind(self.find_track(clip.track)?, TrackKind::Instrument)?;
+        self.check_notes_track(self.find_track(clip.track)?)?;
         self.check_notes(clip.source)?;
         if clip.looped == Loop::Off && end > clip.end() {
             check_range(clip.start, end - clip.start)?;
@@ -582,17 +582,50 @@ impl Editor {
         }
         let mut moved = self.find_clips(ids)?;
         moved.sort_by_key(|c| (c.start, c.id));
+        let moved_ids: BTreeSet<_> = ids.iter().copied().collect();
+        let mut by_track: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        if mode == crate::DragMode::XFade {
+            for clip in moved.iter().filter(|c| !c.muted) {
+                by_track.entry(clip.track).or_default().push(clip);
+            }
+        }
+        // Inner edges are decided by the drop, even after a crossfade moves one.
+        let audible: BTreeMap<_, _> = by_track
+            .into_iter()
+            .map(|(track, clips)| (track, Placed::in_time(clips)))
+            .collect();
+        let gives_way = |c: &&Placed| !moved_ids.contains(&c.id) && !waiting.contains(&c.id);
+        // A stack of dropped regions would otherwise turn up in every search.
+        let mut before_cut = (moved.len() > 1).then(BTreeMap::new);
         for clip in &moved {
-            let others: Vec<_> = (self.project.clips_on(clip.track))
-                .filter(|c| {
-                    !moved.iter().any(|m| m.id == c.id)
-                        && !waiting.contains(&c.id)
-                        && c.start < clip.repeats_until
-                        && c.repeats_until > clip.start
-                })
-                .cloned()
-                .collect();
-            self.trim_overlaps(clip, &moved, others, mode, crossings)?;
+            let lane = self.project.placed_on(clip.track);
+            let lane = match &mut before_cut {
+                Some(lanes) => lanes
+                    .entry(clip.track)
+                    .or_insert_with(|| {
+                        let mut through = 0;
+                        Placed::between(lane, 0, MAX_TIME)
+                            .filter(gives_way)
+                            .map(|placed| {
+                                through = through.max(placed.end);
+                                Placed { through, ..*placed }
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .as_slice(),
+                None => lane,
+            };
+            let others = Placed::between(lane, clip.start, clip.repeats_until)
+                .filter(gives_way)
+                .map(|c| self.find_clip(c.id))
+                .collect::<Result<Vec<_>, _>>()?;
+            if others.is_empty() {
+                continue;
+            }
+            // A cut can leave new pieces or change where loops end, even on another track.
+            before_cut = None;
+            let moving = audible.get(&clip.track).map_or(&[][..], Vec::as_slice);
+            self.trim_overlaps(clip, moving, others, mode, crossings)?;
         }
         Ok(())
     }
@@ -600,7 +633,7 @@ impl Editor {
     fn trim_overlaps(
         &mut self,
         moved: &Clip,
-        moving: &[Clip],
+        moving: &[Placed],
         mut others: Vec<Clip>,
         mode: crate::DragMode,
         crossings: &BTreeMap<ClipId, f64>,
@@ -609,7 +642,7 @@ impl Editor {
         // recording. Choose both partners before cutting either edge.
         let partner = |tick| {
             let covers = |c: &Clip| !c.muted && c.start <= tick && tick < c.repeats_until;
-            if moving.iter().any(|m| m.track == moved.track && covers(m)) {
+            if Placed::between(moving, tick, tick + 1).next().is_some() {
                 return None;
             }
             others
@@ -685,7 +718,10 @@ impl Editor {
         (layer, layer_offset): (i64, Ticks),
     ) -> Result<(), EditError> {
         let destination = self.find_track(target.track)?;
-        check_kind(destination, clip.kind)?;
+        match clip.kind {
+            TrackKind::Instrument => self.check_notes_track(destination)?,
+            kind => check_kind(destination, kind)?,
+        }
         let reversed = clip.reverse
             && clip.chosen.is_none()
             && crate::FlexMode::allows_reverse(destination.flex);
@@ -697,10 +733,14 @@ impl Editor {
             ..clip.placement_for(reversed)
         };
         self.put(to, Field::PLACEMENT, placement);
-        if clip.pinned.is_some()
+        let changes_instrument = clip.pinned.is_some()
             && sound_from != clip.sound_from
-            && self.project.instrument(sound_from).is_some()
-        {
+            && self.project.instrument(sound_from).is_some();
+        // A main track has no version, and does not show one that a friend has chosen meanwhile.
+        // It must not come back on another instrument.
+        let is_on_main = self.is_main_track(target.track) || self.is_main_track(clip.track);
+        let is_kept = || self.document.value(to.0, Field::VERSION) != &Value::Unset;
+        if changes_instrument || is_on_main && is_kept() {
             self.put(to, Field::VERSION, Value::Unset);
         }
         let layer_offset = (layer_offset != 0).then_some(layer_offset);
@@ -734,7 +774,10 @@ impl Editor {
         track: TrackId,
         aliases: Option<&BTreeMap<SourceId, TrackId>>,
     ) -> TrackId {
-        if clip.kind != TrackKind::Instrument {
+        // No instrument goes with a region to a main track or from there, whoever plays another
+        // alias of its notes.
+        let is_on_main = self.is_main_track(track) || self.is_main_track(clip.track);
+        if clip.kind != TrackKind::Instrument || is_on_main {
             return track;
         }
         let instrument = self.project.instrument(track);
@@ -1460,15 +1503,51 @@ impl Editor {
 
     /// Gives each region its own loop, as a drag of the loop edge does.
     pub fn loop_each(&mut self, label: &str, clips: &[(ClipId, Loop)]) -> Result<(), EditError> {
+        self.set_clip_settings(
+            label,
+            clips.iter().map(|&(id, looped)| (id, Some(looped))),
+            None,
+            None,
+            None,
+        )
+    }
+
+    /// Applies simple settings together. Each region can have its own loop setting.
+    pub fn set_clip_settings(
+        &mut self,
+        label: &str,
+        clips: impl IntoIterator<Item = (ClipId, Option<Loop>)>,
+        name: Option<&str>,
+        muted: Option<bool>,
+        gain_db: Option<f64>,
+    ) -> Result<(), EditError> {
+        if let Some(db) = gain_db {
+            finite(db)?;
+        }
         self.edit(ChangeKind::Edit, label, |editor| {
-            for &(id, looped) in clips {
+            for (id, looped) in clips {
                 let clip = editor.find_clip(id)?;
-                // A loop of another track that makes the song longer is no edit of a frozen one,
-                // on which a region can loop until that end.
-                if editor.is_to_note(clip.track) {
+                // Let earlier edits change the song end before taking the freeze key of this
+                // track, or of an instrument that plays the region of a main track.
+                if editor.is_to_note(clip.track) || editor.has_player_to_note(clip.track) {
                     editor.settle();
                 }
-                editor.write_loop(&clip, looped);
+                if let Some(name) = name {
+                    editor.put(id, Field::NAME, name);
+                }
+                if let Some(muted) = muted {
+                    editor.put(id, Field::MUTED, muted);
+                }
+                if let Some(looped) = looped {
+                    editor.write_loop(&clip, looped);
+                }
+                if let Some(db) = gain_db {
+                    editor.put(
+                        id,
+                        Field::GAIN,
+                        db.clamp(-MAX_CLIP_GAIN_DB, MAX_CLIP_GAIN_DB),
+                    );
+                }
             }
             Ok(())
         })
@@ -1854,6 +1933,11 @@ impl Editor {
             return Err(EditError::Impossible("there is no such version"));
         }
         let value = Value::from(version.map(|version| Value::Object(version.0)));
+        if version.is_some() && self.is_main_track(self.find_clip(clip)?.track) {
+            return Err(EditError::WrongKind(
+                "move the region to an instrument track before choosing a version",
+            ));
+        }
         self.change_clips("Change Version", &[clip], |_| {
             (Field::VERSION, value.clone())
         })

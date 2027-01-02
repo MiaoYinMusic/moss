@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
 use moss_project_model::{FileHash, NewRecording, TrackKind, UndoScope, Zone};
-use moss_project_session::{Format, Instrument, SAMPLE_RATE};
+use moss_project_session::{FileState, Format, Instrument, SAMPLE_RATE};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -210,6 +210,45 @@ fn an_agent_lets_recordings_take_turns() {
 }
 
 #[test]
+fn mapping_keeps_key_order_with_tied_roots() {
+    let mut band = start();
+    act(
+        &mut band,
+        json!([
+            {"do":"add_zone","slot":"s1","region":"r2"},
+            {"do":"add_zone","slot":"s1","region":"r1"},
+            {"do":"set_zone","zone":"z2","root":"B2","keys":["A2","B2"]},
+            {"do":"set_zone","zone":"z3","root":"B2","keys":["G2","B2"]}
+        ]),
+    )
+    .unwrap();
+    refused(
+        &mut band,
+        json!({"do":"map_zones","slot":"s1","first":126}),
+        &["room for all zones"],
+    );
+    let mapped = act(
+        &mut band,
+        json!([{"do":"map_zones","slot":"s1","first":125}]),
+    )
+    .unwrap();
+    assert_eq!(
+        mapped["done"][0]["zones"],
+        json!([["z1", "G8"], ["z2", "F8"], ["z3", "F#8"]])
+    );
+}
+
+#[test]
+fn mapping_without_samples_is_refused() {
+    let mut band = sampler();
+    refused(
+        &mut band,
+        json!({"do":"map_zones","slot":"s1","first":"C1"}),
+        &["Load samples"],
+    );
+}
+
+#[test]
 fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
     let mut band = listened(&[57.]);
     let before = zones(&mut band);
@@ -223,6 +262,26 @@ fn a_file_that_takes_turns_comes_and_goes_in_one_step() {
     let (d, s) = &mut band;
     d.undo(s, step).unwrap();
     assert_eq!(zones(&mut band), before);
+}
+
+#[test]
+fn a_missing_sample_fails_in_the_job() {
+    let mut band = start();
+    let path = band.1.folder().join("Missing.wav");
+    let before = band.1.editor().document().clone();
+    for action in [
+        json!({"do":"add_zone","slot":"s1","path":path}),
+        json!({"do":"add_round_robin","zone":"z1","path":path}),
+    ] {
+        let done = job(&mut band, action);
+        let error = done["error"].as_str().unwrap();
+        assert!(
+            error.contains(&format!("File not found at {}.", path.display())),
+            "{done}"
+        );
+        assert!(done["result"].is_null(), "{done}");
+        assert_eq!(&before, band.1.editor().document());
+    }
 }
 
 #[test]
@@ -352,6 +411,56 @@ fn an_agent_spreads_samples_by_their_pitch() {
 }
 
 #[test]
+fn an_agent_learns_which_samples_were_left_out() {
+    let mut band = listened(&[48., 51., 55.]);
+    // Another recording of the last one, which would get out of tune alone.
+    let path = tone(&band.1, "Again.wav", 55.3);
+    let more = json!({"do":"add_round_robin","zone":"z3","path":path});
+    job(&mut band, more);
+    // Moss loads its files again only for notes.
+    let notes = json!([["1", "1/4", "C3", 100]]);
+    let line =
+        json!([{"do":"add_region","track":"Samples","at":"1","length":"1 bar","notes":notes}]);
+    act(&mut band, line).unwrap();
+    let map = json!({"do":"map_by_pitch","slot":"s1"});
+    let done = job(&mut band, map.clone());
+    assert_eq!(done["result"].get("left_out"), None, "{done}");
+
+    let (_, s) = &mut band;
+    let track = s.project().strips_in_order()[0].id;
+    let slot = s.project().instrument(track).unwrap().id;
+    let files: Vec<_> = s.project().sounds_in_order(slot).collect();
+    let damaged = [1, 3].map(|n| files[n].zone.file);
+    s.close();
+    for file in damaged {
+        let stored = s.song().join("files").join(format!("{file}.wav"));
+        std::fs::write(stored, b"RIFF").unwrap();
+    }
+    s.open();
+    s.until("the files have been checked", |s| {
+        files.iter().all(|sound| {
+            let wanted = match damaged.contains(&sound.zone.file) {
+                true => FileState::Damaged,
+                false => FileState::Ready,
+            };
+            s.file_state(sound.zone.file) == wanted
+        })
+    });
+    let all = zones(&mut band);
+    let done = job(&mut band, map);
+    let wanted = [
+        (1, "Its file is damaged."),
+        (
+            2,
+            "Its file, or one that takes turns with it, could not be read.",
+        ),
+        (3, "Its file is damaged."),
+    ];
+    let wanted = wanted.map(|(n, reason)| json!({"zone":all[n]["id"],"reason":reason}));
+    assert_eq!(done["result"]["left_out"], json!(wanted), "{done}");
+}
+
+#[test]
 fn a_search_that_is_stopped_changes_nothing() {
     let mut band = listened(&[57.]);
     let before = zones(&mut band);
@@ -461,15 +570,18 @@ fn a_new_loop_has_room_for_the_most_that_the_answer_names() {
 fn a_preset_of_the_sampler_is_told_by_what_differs() {
     let mut band = sampler();
     let all = read(&mut band, json!({"kind":"presets","slot":"s1"}));
-    assert_eq!(all["items"], json!(Instrument::Sampler.presets()));
-    let good_for = all["good_for"].as_object().unwrap();
-    assert_eq!(good_for.len(), Instrument::Sampler.presets().len());
-    assert_eq!(good_for["Telephone"], "Voices from a small speaker");
+    let rows = all["items"].as_array().unwrap();
+    let names: Vec<_> = rows.iter().map(|row| row["name"].clone()).collect();
+    assert_eq!(json!(names), json!(Instrument::Sampler.presets()));
+    assert!(rows.iter().all(|row| row["good_for"].is_string()));
+    let phone = { rows.iter() }.find(|row| row["name"] == "Telephone");
+    assert_eq!(phone.unwrap()["good_for"], "Voices on a small speaker");
     // Also before one is inserted, and a Synth says nothing.
     let same = read(&mut band, json!({"kind":"presets","slot":"Sampler"}));
     assert_eq!(same, all);
     let synth = read(&mut band, json!({"kind":"presets","slot":"Synth"}));
-    assert!(synth.get("good_for").is_none());
+    let mut synth = synth["items"].as_array().unwrap().iter();
+    assert!(synth.all(|row| row.get("good_for").is_none()));
 
     let load = json!([{"do":"set_effect","slot":"s1","preset":"Telephone","knobs":{"Voices":64}}]);
     let done = act(&mut band, load).unwrap()["done"][0].clone();

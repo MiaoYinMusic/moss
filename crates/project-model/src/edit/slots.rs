@@ -3,8 +3,8 @@
 use super::keys_between;
 use crate::project::value::Birth;
 use crate::{
-    Automated, ChangeKind, Device, EditError, Editor, Field, FileHash, MidiEffect, PersonId, Slot,
-    SlotId, TrackId, TrackKind, Value,
+    Automated, ChangeId, ChangeKind, Device, EditError, Editor, Field, FileHash, MidiEffect,
+    PersonId, Slot, SlotId, TrackId, TrackKind, Value,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -200,7 +200,9 @@ impl Editor {
     /// Whether I can change these events without changing another instrument.
     fn check_region_parameters(&self, source: crate::SourceId) -> Result<(), EditError> {
         self.check_notes(source)?;
-        let clips = self.project.clips().filter(|c| c.source == source);
+        // On a main track they rest and belong to no instrument.
+        let clips = self.project.clips();
+        let clips = clips.filter(|c| c.source == source && !self.is_main_track(c.track));
         if clips.map(|c| c.sound_from).collect::<BTreeSet<_>>().len() > 1 {
             return Err(EditError::Impossible(
                 "make aliases on other instruments independent before changing these plug-ins",
@@ -437,6 +439,13 @@ impl Editor {
         })
     }
 
+    /// The last write to the slot's state, including undo and redo.
+    pub fn slot_state_revision(&self, slot: SlotId) -> Option<ChangeId> {
+        self.document
+            .entry(slot.0, Field::STATE)
+            .map(|entry| entry.stamp)
+    }
+
     /// The settings have changed and are now in the file `state`. Call it only
     /// when the plug-in reported a change or its window was closed: some give
     /// different bytes every time they are asked.
@@ -665,16 +674,56 @@ impl Editor {
         })
     }
 
-    /// Remembers which sound a Wave Synth has. Cmd-Z leaves that alone, except as a part of a
-    /// larger edit such as loading the sound.
-    pub fn name_preset(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
-        self.edit(ChangeKind::Plugin, "Name Preset", |editor| {
-            let old = editor.find_slot(slot)?;
-            if !is_wave_synth(&old) {
-                return Err(EditError::WrongKind("choose a Wave Synth"));
+    /// Writes all four names even when they match, so they go with the knobs of a concurrent load.
+    pub fn set_macro_names(&mut self, slot: SlotId, names: &[String; 4]) -> Result<(), EditError> {
+        self.edit(ChangeKind::Edit, "Name Macro", |editor| {
+            if !is_wave_synth(&editor.find_slot(slot)?) {
+                return Err(EditError::OutOfRange("there is no such macro"));
             }
+            for (field, name) in Field::MACRO_NAMES.into_iter().zip(names) {
+                let name = super::clean_name(name);
+                editor.put_again(slot.into(), field, name.as_str().into());
+            }
+            Ok(())
+        })
+    }
+
+    /// Remembers which preset a device has. Cmd-Z leaves the name alone unless it is part
+    /// of a larger edit, such as loading the preset.
+    pub fn name_preset(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
+        self.change_preset_name(slot, name, false)
+    }
+
+    /// Writes the name even when it matches, so it goes with the knobs of a concurrent load.
+    pub fn set_preset_name(&mut self, slot: SlotId, name: &str) -> Result<(), EditError> {
+        self.change_preset_name(slot, name, true)
+    }
+
+    /// Check before saving a preset file, since a failed song edit cannot undo that write.
+    pub fn check_preset_slot(&self, slot: SlotId) -> Result<(), EditError> {
+        let old = self.find_slot(slot)?;
+        if !old.device.has_knobs() {
+            return Err(EditError::WrongKind(
+                "choose an instrument or an effect of Moss",
+            ));
+        }
+        self.check_slot(&old)?;
+        self.check_not_frozen([old.track])
+    }
+
+    fn change_preset_name(
+        &mut self,
+        slot: SlotId,
+        name: &str,
+        is_whole: bool,
+    ) -> Result<(), EditError> {
+        self.check_preset_slot(slot)?;
+        let old = self.find_slot(slot)?;
+        self.edit(ChangeKind::Plugin, "Name Preset", |editor| {
             let name = super::clean_name(name);
-            if name != old.preset {
+            if is_whole {
+                editor.put_again(slot.into(), Field::PRESET, name.as_str().into());
+            } else if name != old.preset {
                 editor.put(slot, Field::PRESET, name.as_str());
             }
             Ok(())

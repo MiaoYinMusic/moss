@@ -199,7 +199,7 @@ fn settling_a_closed_alternative_leaves_undo_where_it_was() {
     e.rename_track(track, "Lead").unwrap();
     let slow = e.new_alternative("Slow").unwrap();
     e.open_alternative(ChangeId::MAIN).unwrap();
-    e.skip_undo(UndoScope::Edits);
+    e.skip_undo(UndoScope::Edits).unwrap();
     let before = e.history.undo_and_redo();
     settle_beside(e, slow).unwrap();
     assert_eq!(e.history.undo_and_redo(), before);

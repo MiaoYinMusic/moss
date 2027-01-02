@@ -2,11 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use super::*;
+#[cfg(target_os = "macos")]
+use crate::file_sync::with_full_sync_error;
+#[cfg(target_os = "macos")]
+use crate::project_file;
 use crate::project_file::{REFUSED, links::symlink};
+use crate::project_folder::REFUSED_LOCAL_READ;
 use crate::{EditError, FolderError, InputChannels, ProjectFolder, Snapshot, UndoScope};
 
 /// A folder of its own for each test, removed at the end.
@@ -66,6 +72,26 @@ fn open(path: &Path) -> Editor {
     editor
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_safety_copy_is_synced_when_the_disk_needs_an_ordinary_flush() {
+    let scratch = Scratch::new("safety-copy");
+    let path = scratch.0.join("voice.caf");
+    fs::write(&path, b"voice").unwrap();
+    with_full_sync_error(ErrorKind::Unsupported, || project_file::sync(&path)).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"voice");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_is_synced_when_the_disk_needs_an_ordinary_flush() {
+    let scratch = Scratch::new("sync-names");
+    with_full_sync_error(ErrorKind::Unsupported, || {
+        project_file::sync_folder(&scratch.0)
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_project_is_there_again_with_its_undo_history() {
     let scratch = Scratch::new("reopen");
@@ -98,6 +124,58 @@ fn a_project_is_there_again_with_its_undo_history() {
     assert_eq!(e.undo(UndoScope::Edits).unwrap(), "Rename Region");
     assert_eq!(e.project().clip(clip).unwrap().name, "Chords");
     check(&e);
+}
+
+#[test]
+fn save_as_keeps_a_skip_and_a_later_redo_in_order() {
+    let scratch = Scratch::new("save-as-undo-skip");
+    let scope = UndoScope::Edits;
+    let mut e = editor(0);
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+    let renamed = e.next_undo(scope).unwrap();
+    e.skip_undo(scope).unwrap();
+
+    let path = scratch.project();
+    e.save_as(&path).unwrap();
+    drop(e);
+    let mut e = open(&path);
+    assert_eq!(e.next_undo(scope), Some(added));
+    e.undo_changes(&[renamed]).unwrap();
+    assert_eq!(e.redo(scope).unwrap(), "Rename Track");
+    assert_eq!(e.next_undo(scope), Some(renamed));
+    e.rename_track(track, "Solo").unwrap();
+    e.skip_undo(scope).unwrap();
+
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    drop(e);
+    assert_eq!(open(&copy).next_undo(scope), Some(renamed));
+}
+
+#[test]
+fn a_skip_makes_a_pending_save_as_stale() {
+    let scratch = Scratch::new("save-as-stale-undo");
+    let original = scratch.project();
+    let mut e = Editor::create(&original, person(0)).unwrap();
+    let scope = UndoScope::Edits;
+    let track = e.audio_track();
+    let added = e.next_undo(scope).unwrap();
+    e.rename_track(track, "Lead").unwrap();
+
+    let path = scratch.0.join("Copy.moss");
+    let pending = e.prepare_copy(&path).unwrap();
+    e.skip_undo(scope).unwrap();
+    let mut copy = pending.write(false, |_| Ok::<_, FolderError>(())).unwrap();
+
+    assert!(e.keep_copy(&mut copy).is_err());
+    assert_eq!(e.folder().unwrap().path(), original);
+    assert_eq!(e.next_undo(scope), Some(added));
+    drop(copy);
+    e.save_as(&path).unwrap();
+    drop(e);
+    assert_eq!(open(&path).next_undo(scope), Some(added));
 }
 
 #[test]
@@ -166,6 +244,189 @@ fn one_folder_is_open_only_once() {
     ));
 }
 
+#[cfg(unix)]
+fn long_destination(scratch: &Scratch, room: usize) -> PathBuf {
+    let limit = if cfg!(target_os = "macos") {
+        1024
+    } else {
+        4096
+    };
+    let mut parent = scratch.0.canonicalize().unwrap();
+    let length = limit - 1 - room;
+    while parent.as_os_str().len() + 220 < length {
+        parent.push("a".repeat(199));
+        fs::create_dir(&parent).unwrap();
+    }
+    let name = "b".repeat(length - parent.as_os_str().len() - "/.moss".len());
+    parent.join(format!("{name}.moss"))
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_folder_setup_leaves_the_name_free() {
+    for (room, child) in [
+        (0, "lock"),
+        ("/files".len(), "changes.log"),
+        ("/changes.log".len(), ".moss-00000000000000000000000000.tmp"),
+    ] {
+        let scratch = Scratch::new("long-project");
+        let path = long_destination(&scratch, room);
+        fs::create_dir(&path).unwrap();
+        let too_long = fs::File::create(path.join(child)).unwrap_err();
+        fs::remove_dir(&path).unwrap();
+
+        let Err(FolderError::Io(_, error)) = Editor::create(&path, person(0)) else {
+            panic!("expected an I/O error creating {child}");
+        };
+        assert_eq!(error.raw_os_error(), too_long.raw_os_error());
+        assert_eq!(
+            path.symlink_metadata().unwrap_err().kind(),
+            ErrorKind::NotFound
+        );
+    }
+}
+
+#[test]
+fn a_failed_creation_keeps_the_folder_that_was_there_before() {
+    let scratch = Scratch::new("occupied");
+    let path = scratch.project();
+    fs::create_dir(&path).unwrap();
+    let kept = path.join("Keep");
+    fs::write(&kept, b"before").unwrap();
+
+    assert!(matches!(
+        Editor::create(&path, person(0)),
+        Err(FolderError::AlreadyExists(there)) if there == path
+    ));
+    assert_eq!(fs::read(kept).unwrap(), b"before");
+}
+
+#[test]
+fn a_failed_introduction_leaves_the_name_free() {
+    use crate::project_folder::REFUSED;
+
+    let scratch = Scratch::new("failed-introduction");
+    let path = scratch.project();
+    REFUSED.set(Some(0));
+    let result = Editor::create(&path, person(0));
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    drop(Editor::create(&path, person(0)).unwrap());
+}
+
+#[test]
+fn a_failed_initial_rename_leaves_the_name_free() {
+    use crate::project_folder::REFUSED;
+
+    let scratch = Scratch::new("failed-project-name");
+    let path = scratch.project();
+    let editor = Editor::create(&path, person(0)).unwrap();
+    REFUSED.set(Some(0));
+    let result = editor.finish_creation(|mut editor| editor.rename_project("Named"));
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(EditError::Disk(error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    drop(Editor::create(&path, person(0)).unwrap());
+}
+
+#[test]
+fn a_failed_creation_keeps_its_lock_until_the_log_can_no_longer_be_opened() {
+    let scratch = Scratch::new("failed-creation-lock");
+    let path = scratch.project();
+    let editor = Editor::create(&path, person(0)).unwrap();
+
+    let result = editor.finish_creation(|editor| {
+        drop(editor);
+        assert!(matches!(
+            Editor::open(&path, person(1)),
+            Err(FolderError::InUse(_))
+        ));
+        Err::<(), _>(())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_failed_creation_leaves_the_name_free_when_its_log_is_missing() {
+    let scratch = Scratch::new("failed-creation-missing-log");
+    let path = scratch.project();
+    let editor = Editor::create(&path, person(0)).unwrap();
+
+    let result = editor.finish_creation(|editor| {
+        drop(editor);
+        fs::remove_file(path.join("changes.log")).unwrap();
+        Err::<(), _>(())
+    });
+    assert!(result.is_err());
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_creation_keeps_a_replacement_folder_with_the_same_log() {
+    let scratch = Scratch::new("failed-creation-replaced-folder");
+    let path = scratch.project();
+    let moved = scratch.0.join("Moved.moss");
+    let replacement = scratch.0.join("Replacement.moss");
+    fs::create_dir(&replacement).unwrap();
+    fs::write(replacement.join("Keep"), b"before").unwrap();
+    let editor = Editor::create(&path, person(0)).unwrap();
+
+    let result = editor.finish_creation(|editor| {
+        drop(editor);
+        fs::rename(&path, &moved).unwrap();
+        for name in ["changes.log", "lock"] {
+            fs::rename(moved.join(name), replacement.join(name)).unwrap();
+        }
+        fs::rename(&replacement, &path).unwrap();
+        Err::<(), _>(())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(path.join("Keep")).unwrap(), b"before");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_introduction_leaves_a_replaced_log_in_place() {
+    use crate::project_folder::{REFUSED, REPLACE_LOG_ON_REFUSAL};
+
+    let scratch = Scratch::new("introduction-replaced-log");
+    let path = scratch.project();
+    let replacement = scratch.0.join("Replacement.log");
+    fs::write(&replacement, b"before").unwrap();
+    let log = path.join("changes.log");
+    REPLACE_LOG_ON_REFUSAL.set(Some((replacement, log.clone())));
+    REFUSED.set(Some(0));
+
+    let result = Editor::create(&path, person(0));
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(fs::read(log).unwrap(), b"before");
+}
+
 #[test]
 fn a_damaged_end_is_cut_off_and_kept() {
     let scratch = Scratch::new("damage");
@@ -212,6 +473,40 @@ fn a_damaged_end_is_cut_off_and_kept() {
         drop(e);
         assert_eq!(open(&path).project().name(), "D");
     }
+}
+
+/// Otherwise a power cut could take the only copy of it.
+#[test]
+fn the_log_keeps_its_damaged_end_until_the_disk_has_the_copy() {
+    let scratch = Scratch::new("damage-and-the-disk");
+    let path = scratch.project();
+    let log = path.join("changes.log");
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("A").unwrap();
+    let good = fs::metadata(&log).unwrap().len() as usize;
+    e.rename_project("B").unwrap();
+    drop(e);
+    let mut damaged = fs::read(&log).unwrap();
+    damaged[good + 9] ^= 1;
+    fs::write(&log, &damaged).unwrap();
+    let copies = || {
+        let names = fs::read_dir(&path).unwrap();
+        let names = names.map(|it| it.unwrap().file_name().into_string().unwrap());
+        names.filter(|it| it.contains("damaged")).count()
+    };
+
+    // The copy, and on systems that can do it, its name.
+    for nth in 1..=if cfg!(windows) { 1 } else { 2 } {
+        REFUSED.set(Some(nth));
+        let opened = Editor::open(&path, person(0));
+        REFUSED.set(None);
+        assert!(matches!(opened, Err(FolderError::Io(..))), "{nth}");
+        assert_eq!(fs::read(&log).unwrap(), damaged, "{nth}");
+        assert_eq!(copies(), 0, "{nth}");
+    }
+    let (e, repaired) = Editor::open(&path, person(0)).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!((e.project().name(), copies()), ("A", 1));
 }
 
 /// Anna's log ends with a track that Ben has added. Returns the log, where that part begins, and
@@ -438,6 +733,14 @@ fn a_glance_leaves_a_project_as_it_is() {
         "nothing is written, not even a lock"
     );
 
+    let local = path.join("local");
+    let bytes = fs::read(&local).unwrap();
+    REFUSED_LOCAL_READ.set(Some(ErrorKind::PermissionDenied));
+    let glance = ProjectFolder::glance(&path).unwrap();
+    assert_eq!(glance.project, project);
+    assert!(glance.local.is_none() && !glance.is_damaged);
+    assert_eq!(fs::read(&local).unwrap(), bytes);
+
     // As after a crash. What comes before it is what opening it would keep.
     let log = path.join("changes.log");
     let whole = fs::read(&log).unwrap();
@@ -470,17 +773,104 @@ fn a_glance_leaves_a_project_as_it_is() {
 }
 
 #[test]
+fn a_failed_local_read_leaves_the_settings_for_the_next_open() {
+    let scratch = Scratch::new("local-read");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.folder_mut()
+        .unwrap()
+        .update_local(|local| {
+            local.window = vec![1, 2, 3];
+            local.invite = Some("the way to the others".to_owned());
+        })
+        .unwrap();
+    let mut expected = e.folder().unwrap().local().clone();
+    drop(e);
+
+    let local = path.join("local");
+    let bytes = fs::read(&local).unwrap();
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::NotFound] {
+        REFUSED_LOCAL_READ.set(Some(kind));
+        let opened = Editor::open(&path, person(1)).map(drop);
+        assert_eq!(fs::read(&local).unwrap(), bytes, "{kind:?}");
+        assert!(
+            matches!(&opened, Err(FolderError::Io(found, error))
+                if found == &local && error.kind() == kind),
+            "{opened:?}"
+        );
+    }
+
+    let e = open(&path);
+    assert_eq!(e.me(), person(0).id);
+    expected.sessions += 1;
+    assert_eq!(e.folder().unwrap().local(), &expected);
+}
+
+#[test]
+fn a_failed_local_read_leaves_log_repair_for_the_next_open() {
+    let scratch = Scratch::new("local-read-damaged-log");
+    let path = scratch.project();
+    drop(Editor::create(&path, person(0)).unwrap());
+    let log = path.join("changes.log");
+    let backup = path.join("changes.damaged-1");
+    let whole = fs::read(&log).unwrap();
+    let damaged = [whole.as_slice(), b"tail"].concat();
+    fs::write(&log, &damaged).unwrap();
+
+    REFUSED_LOCAL_READ.set(Some(ErrorKind::PermissionDenied));
+    let opened = Editor::open(&path, person(1)).map(drop);
+    assert_eq!(fs::read(&log).unwrap(), damaged);
+    assert!(!backup.exists());
+    assert!(matches!(
+        opened,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::PermissionDenied
+    ));
+
+    let (_, repaired) = Editor::open(&path, person(1)).unwrap();
+    assert!(repaired.is_some());
+    assert_eq!(fs::read(&log).unwrap(), whole);
+    assert_eq!(fs::read(&backup).unwrap(), b"tail");
+}
+
+#[test]
+fn missing_local_settings_use_the_person_who_opens_the_song() {
+    let scratch = Scratch::new("no-local");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.folder_mut()
+        .unwrap()
+        .update_local(|local| local.window_extra.push(1))
+        .unwrap();
+    drop(e);
+    let local = path.join("local");
+    fs::remove_file(&local).unwrap();
+
+    let e = open(&path);
+    assert_eq!(e.me(), person(1).id);
+    let settings = e.folder().unwrap().local();
+    assert_eq!(settings.sessions, 1);
+    assert!(settings.window.is_empty() && settings.invite.is_none());
+    assert_eq!(settings.window_extra, [1]);
+    assert!(local.is_file());
+}
+
+#[test]
 fn damaged_local_settings_do_not_lock_anybody_out() {
     let scratch = Scratch::new("local");
     let path = scratch.project();
     let mut e = Editor::create(&path, person(0)).unwrap();
     e.rename_project("Song").unwrap();
     drop(e);
-    fs::write(path.join("local"), b"nonsense").unwrap();
-    let e = open(&path);
-    assert_eq!(e.me(), person(1).id);
-    assert_eq!(e.project().name(), "Song");
-    assert_eq!(e.project().people().len(), 2);
+    for bytes in [b"nonsense".as_slice(), b"MOSSLOC\x01"] {
+        fs::write(path.join("local"), bytes).unwrap();
+        let e = open(&path);
+        assert_eq!(e.me(), person(1).id);
+        assert_eq!(e.project().name(), "Song");
+        assert_eq!(e.project().people().len(), 2);
+        let settings = e.folder().unwrap().local();
+        assert_eq!(settings.sessions, 1);
+        assert!(settings.window.is_empty() && settings.invite.is_none());
+    }
 }
 
 #[test]
@@ -840,6 +1230,127 @@ fn what_cannot_be_written_does_not_happen() {
     assert_eq!(*open(&path).project(), project);
 }
 
+/// As a cloud drive or a backup does it. Windows lets nobody replace a file that is open.
+#[cfg(unix)]
+#[test]
+fn a_song_whose_log_was_replaced_asks_for_save_as() {
+    let scratch = Scratch::new("replaced");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    e.rename_project("Older").unwrap();
+    e.save().unwrap();
+    let older = scratch.0.join("older.log");
+    fs::copy(path.join("changes.log"), &older).unwrap();
+    e.rename_project("Newer").unwrap();
+    fs::rename(&older, path.join("changes.log")).unwrap();
+
+    let error = e.save().unwrap_err();
+    assert!(matches!(error, EditError::Unreadable(_)), "{error}");
+    assert!(e.folder().unwrap().has_lost());
+    assert_eq!(e.project().name(), "Newer");
+    let copy = scratch.0.join("Copy.moss");
+    e.save_as(&copy).unwrap();
+    e.rename_project("After").unwrap();
+    e.save().unwrap();
+    drop(e);
+    assert_eq!(open(&copy).project().name(), "After");
+    assert_eq!(open(&path).project().name(), "Older");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_as_setup_leaves_the_name_free() {
+    let scratch = Scratch::new("long-save-as");
+    let original = scratch.project();
+    let mut editor = Editor::create(&original, person(0)).unwrap();
+    let copy = long_destination(&scratch, 0);
+    fs::create_dir(&copy).unwrap();
+    let too_long = fs::File::create(copy.join("lock")).unwrap_err();
+    fs::remove_dir(&copy).unwrap();
+
+    let Err(FolderError::Io(there, error)) = editor.save_as(&copy) else {
+        panic!("expected an I/O error creating the copy's lock");
+    };
+    assert_eq!(there, copy);
+    assert_eq!(error.raw_os_error(), too_long.raw_os_error());
+    assert_eq!(
+        copy.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert_eq!(editor.folder().unwrap().path(), original);
+}
+
+#[test]
+fn a_failed_first_save_leaves_the_name_free() {
+    use crate::project_folder::REFUSED;
+
+    let scratch = Scratch::new("failed-first-save");
+    let path = scratch.project();
+    let mut editor = Editor::in_memory(person(0));
+    let track = editor.audio_track();
+    REFUSED.set(Some(0));
+    let result = editor.save_as(&path);
+    REFUSED.set(None);
+
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(
+        path.symlink_metadata().unwrap_err().kind(),
+        ErrorKind::NotFound
+    );
+    assert!(editor.folder().is_none());
+    editor.save_as(&path).unwrap();
+    drop(editor);
+    assert!(open(&path).project().track(track).is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_save_as_leaves_a_replaced_log_in_place() {
+    use crate::project_folder::{REFUSED, REPLACE_LOG_ON_REFUSAL};
+
+    let scratch = Scratch::new("save-as-replaced-log");
+    let path = scratch.project();
+    let mut e = Editor::create(&path, person(0)).unwrap();
+    let track = e.audio_track();
+    e.rename_track(track, "Before").unwrap();
+    e.save().unwrap();
+    let earlier = fs::read(path.join("changes.log")).unwrap();
+    e.rename_track(track, "Kept").unwrap();
+
+    let copy = scratch.0.join("Copy.moss");
+    let log = copy.join("changes.log");
+    let replacement = scratch.0.join("Replacement.log");
+    fs::write(&replacement, &earlier).unwrap();
+    REPLACE_LOG_ON_REFUSAL.set(Some((replacement, log.clone())));
+    REFUSED.set(Some(0));
+
+    let result = e.save_as(&copy);
+    REFUSED.set(None);
+    assert!(matches!(
+        result,
+        Err(FolderError::Io(_, error)) if error.kind() == ErrorKind::StorageFull
+    ));
+    assert_eq!(fs::read(&log).unwrap(), earlier);
+    assert_eq!(e.folder().unwrap().path(), path);
+    assert_eq!(e.project().track(track).unwrap().name, "Kept");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_song_whose_folder_was_renamed_is_still_saved() {
+    let scratch = Scratch::new("renamed");
+    let mut e = Editor::create(&scratch.project(), person(0)).unwrap();
+    let new = scratch.0.join("New.moss");
+    fs::rename(scratch.project(), &new).unwrap();
+    e.rename_project("Kept").unwrap();
+    e.save().unwrap();
+    drop(e);
+    assert_eq!(open(&new).project().name(), "Kept");
+}
+
 /// After an error, the system can have thrown away what it could not write, and the next flush
 /// says nothing about that.
 #[test]
@@ -957,12 +1468,11 @@ fn a_remote_clock_at_the_limit_cannot_make_the_next_edit_unreadable() {
     last.id.time = 1 << 62;
     let incoming = Change::from_bytes(&last.to_bytes()).unwrap();
     e.receive([(1, incoming)]).unwrap();
-    let edited = e.set_pan(TrackId::OUTPUT, 0.5);
+    e.set_pan(TrackId::OUTPUT, 0.5).unwrap();
     let before = e.project().clone();
     drop(e);
     let e = open(&path);
     assert_eq!(e.project(), &before);
-    assert!(edited.is_err());
 }
 
 #[test]

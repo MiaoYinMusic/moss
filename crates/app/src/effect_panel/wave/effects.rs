@@ -1,12 +1,15 @@
 //! The seven effects after the voices: a tile for each, in the order in which the sound goes through
 //! them, and all of the open one. The tiles change places by hand and with the keys.
 
-use super::super::layout::beats;
-use super::stage::{Live, Shape, below, curve, dot, straight};
 use super::*;
 use crate::widgets::editor_paint::label;
 use gpui::PathBuilder;
 use moss_effects::{EqChannels, EqCurve, compressor_curve};
+
+/// How many beats a note of a synced delay lasts, by its place in the menu.
+fn beats(note: usize) -> f64 {
+    (1 << (note / 3)) as f64 / 16. * [2. / 3., 1., 1.5][note % 3]
+}
 
 /// An effect as the window has it. Its switch is `id`, and its place among the others `id + 1`.
 struct Shown {
@@ -285,8 +288,16 @@ impl Panel {
             .cursor_pointer()
             .child(area(9., 12., 7., 12.).child(modulation::dots(theme::text_dim())))
             .child(area(23., 10., 84., 16.).child(heading(name).truncate().text_color(color)));
+        let is_behind = |held: u16| held != id && held / 100 == id / 100;
+        let has_hand = !is_open && self.hands_of_others().any(is_behind);
+        let dot = div()
+            .absolute()
+            .top(px(3.))
+            .right(px(3.))
+            .child(look::hand_dot());
+        let face = face.children(has_hand.then_some(dot));
         let text = format!("wave-effect-{id}");
-        let button = named(face, text, name)
+        let button = look::say_hand(named(face, text, name), has_hand)
             .role(gpui::Role::Tab)
             .aria_selected(is_open)
             .hover(lit_softly)
@@ -343,6 +354,11 @@ fn hertz(x: f32) -> f64 {
     20. * 1000_f64.powf(x.into())
 }
 
+/// Where [`hertz`] has a frequency.
+fn across(hertz: f64) -> f32 {
+    ((hertz / 20.).log10() / 3.) as f32
+}
+
 /// One cycle from 0 to 1.
 fn sine(x: f32) -> f32 {
     (std::f32::consts::TAU * x).sin()
@@ -378,10 +394,7 @@ impl Live {
             live.effect_shapes(effect, is_on, is_large, b)
         });
         if effect == EQ {
-            let ids = [(6502, 6503), (6504, 6505), (6506, 6507)];
-            for (at, gain) in ids {
-                let x = parameter(at).to_unit(self.heard(at)) as f32;
-                let y = down(self.heard(gain), 26., -26.);
+            for (x, y) in self.eq_dots() {
                 let at = b.origin + point(b.size.width * x, b.size.height * y);
                 let color = if is_on {
                     theme::accent()
@@ -399,6 +412,12 @@ impl Live {
         }
     }
 
+    /// Where the shelves and the bell of the EQ stand in its picture.
+    pub(super) fn eq_dots(&self) -> [(f32, f32); 3] {
+        [(6502, 6503), (6504, 6505), (6506, 6507)]
+            .map(|(at, gain)| (across(self.heard(at)), down(self.heard(gain), 26., -26.)))
+    }
+
     /// Below the large picture.
     fn marks(&self, effect: usize) -> Vec<(f32, String)> {
         let said = |id| value_of(parameter(id), self.heard(id));
@@ -411,8 +430,7 @@ impl Live {
                 (5000., "5k"),
             ];
             let all = all.into_iter().chain([(10000., "10k")]);
-            let place = |hz: f64| ((hz / 20.).log10() / 3.) as f32;
-            all.map(|(hz, text)| (place(hz), text.into())).collect()
+            all.map(|(hz, text)| (across(hz), text.into())).collect()
         };
         match effect {
             PHASER | EQ => frequencies(),

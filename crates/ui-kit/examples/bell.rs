@@ -3,8 +3,8 @@ use gpui::{
     Context, Entity, Modifiers, MouseButton, TestAppContext, Window, div, point, prelude::*, px,
     size,
 };
-use moss_sound_kit::{Mode, Patch, envelope_level};
-use moss_ui_kit::parameters::{Edit, EnvelopeKnobs, Parameters};
+use moss_sound_kit::{Mode, Patch};
+use moss_ui_kit::parameters::{Edit, Parameters};
 use std::collections::BTreeMap;
 #[path = "../../sound-kit/examples/bell/patch.rs"]
 mod patch;
@@ -18,7 +18,7 @@ struct Bell {
 
 impl Bell {
     fn new(cx: &mut Context<Self>) -> Self {
-        let params = cx.new(|cx| Parameters::new(patch::TABLE, None, cx));
+        let params = cx.new(|cx| Parameters::new(patch::TABLE, cx));
         cx.observe(&params, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&params, |b, _, edit: &Edit, cx| b.edit(edit, cx))
             .detach();
@@ -33,7 +33,7 @@ impl Bell {
     fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) {
         match *edit {
             Edit::Turn { finished, .. } => self.preview = !finished,
-            Edit::Reset(_) => self.preview = false,
+            Edit::Reset(_) | Edit::LetGo(_) => self.preview = false,
             Edit::Menu { id, at } => {
                 self.menu = Some((id, at));
                 return;
@@ -48,17 +48,13 @@ impl Bell {
         }
     }
     fn close(&mut self, cx: &mut Context<Self>) {
-        if let Some(edit) = self.params.update(cx, |p, _| p.finish()) {
+        if let Some(edit) = self.params.update(cx, |p, _| p.finish(true)) {
             self.edit(&edit, cx);
         }
     }
 }
 
-const ADSR: EnvelopeKnobs = EnvelopeKnobs {
-    ids: [1, 2, 3, 4],
-    release: true,
-    level: envelope_level,
-};
+const ADSR: [u16; 4] = [1, 2, 3, 4];
 
 impl Render for Bell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -68,7 +64,7 @@ impl Render for Bell {
         let body = div()
             .w(px(435.))
             .h(px(266.))
-            .child(p.envelope_card(envelope, "Level", ADSR, false, 28.))
+            .child(p.envelope_card(envelope, "Level", ADSR, false))
             .child(p.tabs(div().w_full().h(px(26.)), 8))
             .child(p.card(knobs, "Tone", &[5, 6, 7]));
         p.panel(body, size(px(435.), px(266.)))

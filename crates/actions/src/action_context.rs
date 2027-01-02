@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use moss_project_model::{
-    Bars, ChordId, Clip, ClipId, Editor, FileHash, MarkerId, Project, Retiming, SongSectionId,
-    Ticks, Track, TrackId, TrackKind,
+    Bars, ChordId, Clip, ClipId, EditError, Editor, FileHash, MarkerId, Project, Retiming,
+    SongSectionId, Ticks, Track, TrackId, TrackKind,
 };
 use moss_project_session::{Analysis, FileState, instrument_presets::InstrumentPresets};
 use schemars::JsonSchema;
@@ -41,6 +41,8 @@ pub(crate) struct ActionContext<'a> {
     pub editor: &'a mut Editor,
     pub names: &'a mut ShortIds,
     pub known: &'a ListNumbers,
+    /// What was known when the request had to wait for the first time.
+    pub sent_with: Option<&'a ListNumbers>,
     pub numbers: &'a mut Numbering,
     pub pointing: &'a Pointing,
     pub pitches:
@@ -219,6 +221,11 @@ impl ActionContext<'_> {
     }
 
     pub fn regions(&mut self, wanted: &Regions) -> Result<Chosen, Problem> {
+        if matches!(wanted, Regions::Word(word) if word == "selected") {
+            for &id in &self.pointing.regions {
+                self.project().clip(id).ok_or(EditError::NoSuchClip(id))?;
+            }
+        }
         let track = wanted
             .track()
             .map(|t| self.track(t).map(|v| v.id))
@@ -319,8 +326,8 @@ impl ActionContext<'_> {
                 }
                 match checked[&clip.id].as_ref() {
                     Ok(found) => {
-                        timing.transients =
-                            found.transients.iter().map(|h| h.frame as i64).collect();
+                        let hits = found.hits_for(self.project(), clip);
+                        timing.transients = hits.map(|(frame, _)| frame).collect();
                         timing.mode = Some(found.mode);
                     }
                     Err(e) if e.is_early => return Err(e.clone()),
@@ -433,11 +440,7 @@ pub(crate) fn transients(
         .recording(clip.source)
         .ok_or_else(|| Problem::new("Choose a recording."))?;
     let found = analysis(hits, recording.file)?;
-    Ok(found
-        .transients
-        .iter()
-        .map(|h| (h.frame as i64, f64::from(h.strength)))
-        .collect())
+    Ok(found.hits_for(project, clip).collect())
 }
 
 /// The first pass, including just the parts of takes chosen for a comp.

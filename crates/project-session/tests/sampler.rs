@@ -15,8 +15,8 @@ use moss_project_model::{
     Automated, EditError, Editor, FileHash, SlotId, TrackId, TrackKind, UndoScope, Zone, ZoneId,
 };
 use moss_project_session::{
-    BounceRange, FileState, Instrument, JobKind, SAMPLE_RATE, SampleSearch, SampleTarget,
-    SessionError, SharingStatus, SlotStatus,
+    BounceRange, FileImport, FileState, Instrument, JobKind, LoopWay, SAMPLE_RATE, SampleSearch,
+    SampleTarget, SampleUse, SessionError, SharingStatus, SlotStatus,
 };
 use support::{Rig, difference, peak, until};
 
@@ -132,6 +132,69 @@ fn samples_are_mapped_by_their_pitch() {
 }
 
 #[test]
+fn mapping_by_pitch_skips_a_damaged_sample() {
+    let mut rig = Rig::new("Anna");
+    let paths = [("C.wav", 48.), ("Damaged.wav", 51.), ("G.wav", 55.)]
+        .map(|(name, key)| tone(&rig, name, key, 1.));
+    load(&mut rig, SampleTarget::New, &paths);
+    let (track, slot) = sampler(&rig).unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    let [low, damaged, high] = [0, 1, 2].map(|i| zones(&rig, slot)[i].1.file);
+    // One more sample is fine, but not the other recording of it, which would get out of tune.
+    let odd = zones(&rig, slot)[1].1;
+    let pair = rig
+        .edit(|e| {
+            let good = Zone {
+                file: low,
+                root: 90,
+                keys: (90, 90),
+                ..odd
+            };
+            let id = e.add_named_zone(slot, good, "Pair")?;
+            e.add_round_robin(id, odd, "Damaged, too")?;
+            Ok(id)
+        })
+        .unwrap();
+    let before = zones(&rig, slot);
+    rig.close();
+    let stored = rig.song().join("files").join(format!("{damaged}.wav"));
+    std::fs::write(stored, b"RIFF").unwrap();
+    rig.open();
+    rig.until("the files have been checked", |s| {
+        s.file_state(damaged) == FileState::Damaged
+            && [low, high]
+                .into_iter()
+                .all(|file| s.file_state(file) == FileState::Ready)
+    });
+    search(&mut rig, |rig| rig.map_by_pitch(slot, None)).unwrap();
+    let after = zones(&rig, slot);
+    assert_eq!((after[0].1.root, after[0].1.keys), (48, (0, 51)));
+    assert_eq!(after[1], before[1]);
+    assert_eq!(after[3], before[3]);
+    assert_eq!(after[3].0, pair);
+    assert_eq!((after[2].1.root, after[2].1.keys), (55, (52, 127)));
+}
+
+#[test]
+fn mapping_by_pitch_names_the_sample_still_loading() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 1.);
+    load(&mut rig, SampleTarget::New, &[path]);
+    let (track, slot) = sampler(&rig).unwrap();
+    play_notes(&mut rig, track, 0, BAR);
+    let before = zones(&rig, slot);
+    let file = before[0].1.file;
+    let name = rig.editor().zone_name(before[0].0).unwrap().to_owned();
+    rig.open();
+    rig.play_file(file, 0).unwrap();
+    rig.tick();
+    assert!(matches!(rig.file_state(file), FileState::Loading(_)));
+    let why = search(&mut rig, |rig| rig.map_by_pitch(slot, None)).unwrap_err();
+    assert_eq!(why, format!("Wait until “{name}” has loaded."));
+    assert_eq!(zones(&rig, slot), before);
+}
+
+#[test]
 fn a_loop_is_found_and_set_in_one_step() {
     let mut rig = Rig::new("Anna");
     let path = tone(&rig, "Pad.wav", 57., 3.);
@@ -235,12 +298,169 @@ fn a_pending_sample_search_keeps_the_alternative_open() {
     let find = rig.find_loop(id, Some(agent)).unwrap();
     let agent = rig.agent_edit("Agent", "Map");
     let map = rig.map_by_pitch(slot, Some(agent)).unwrap();
-    let why = "An agent is importing a file or listening to samples. Try again when that is done.";
+    let why = "Moss is importing a file or listening to samples. Try again when that is done.";
     assert_eq!(rig.new_alternative("Other").unwrap_err().to_string(), why);
     drop(find);
     assert_eq!(rig.new_alternative("Other").unwrap_err().to_string(), why);
     drop(map);
     rig.new_alternative("Other").unwrap();
+}
+
+/// A file that is not here.
+fn silent(rig: &mut Rig) -> (SlotId, ZoneId, Zone) {
+    let track = rig.edit(|e| e.add_track(TrackKind::Instrument, "Pad", None));
+    let slot = rig.insert_instrument(track.unwrap(), Instrument::Sampler);
+    let slot = slot.unwrap();
+    let zone = Zone {
+        start: 1_000,
+        ..Zone::new(FileHash([1; 32]), 48_000)
+    };
+    (slot, rig.add_zone(slot, zone).unwrap(), zone)
+}
+
+#[test]
+fn back_and_forth_is_one_step_to_undo() {
+    let mut rig = Rig::new("Anna");
+    let (_, id, zone) = silent(&mut rig);
+    let now = |rig: &Rig| {
+        let sound = rig.project().sound(id).unwrap();
+        let loops = (sound.zone.sustain, sound.zone.crossfade);
+        (loops, sound.bounce, sound.release)
+    };
+    let off = now(&rig);
+    assert_eq!(off, ((None, 0), false, Some(true)));
+
+    // All of the sample first, and then the loop that is there.
+    rig.set_loop(id, LoopWay::Forward, None).unwrap();
+    let all = Some((1_000, 48_000));
+    assert_eq!(now(&rig), ((all, 0), false, Some(true)));
+    let bounds = Some((10_000, 20_000));
+    let looped = Zone {
+        sustain: bounds,
+        crossfade: 2_000,
+        ..zone
+    };
+    rig.change_zone(id, looped).unwrap();
+    let forward = now(&rig);
+
+    rig.set_loop(id, LoopWay::Both, Some(false)).unwrap();
+    assert_eq!(now(&rig), ((bounds, 0), true, Some(false)));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(now(&rig), forward);
+    rig.set_loop(id, LoopWay::Off, None).unwrap();
+    assert_eq!(now(&rig), off);
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(now(&rig), forward);
+    // Once more the same is no step.
+    rig.set_loop(id, LoopWay::Forward, Some(true)).unwrap();
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(now(&rig), ((all, 0), false, Some(true)));
+}
+
+#[test]
+fn a_loop_cannot_be_set_in_a_sample_that_is_gone() {
+    let mut rig = Rig::new("Anna");
+    let (_, id, _) = silent(&mut rig);
+    rig.remove_zone(id).unwrap();
+    let why = rig.set_loop(id, LoopWay::Both, None).unwrap_err();
+    let wanted = "Choose a sample that is still in the project.";
+    assert_eq!(why.to_string(), wanted);
+}
+
+/// Waits until the files have been read.
+fn finish_samples(rig: &mut Rig, files: FileImport, purpose: SampleUse) -> Result<(), String> {
+    let mut result = None;
+    until([rig], "the files have been read", |[rig]| {
+        result = files.poll_samples(rig, purpose);
+        result.is_some()
+    });
+    result.unwrap().map_err(|error| error.to_string())
+}
+
+#[test]
+fn files_take_turns_or_replace_a_sample_in_one_step() {
+    let mut rig = Rig::new("Anna");
+    let paths = [("One.wav", 57.), ("Two.wav", 58.), ("Three.wav", 60.)]
+        .map(|(name, key)| tone(&rig, name, key, 1.));
+    load(&mut rig, SampleTarget::New, &paths[..1]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (first, _) = zones(&rig, slot)[0];
+    let set = Zone {
+        keys: (50, 70),
+        gain_db: -3.,
+        pan: 0.25,
+        reverse: true,
+        sustain: Some((1_000, 20_000)),
+        ..zones(&rig, slot)[0].1
+    };
+    rig.change_zone(first, set).unwrap();
+    rig.set_loop(first, LoopWay::Both, Some(false)).unwrap();
+    let before = rig.project().sound(first).unwrap();
+    assert_eq!((before.bounce, before.release), (true, Some(false)));
+
+    let files = FileImport::start_samples(&rig, paths[1..].to_vec());
+    finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap();
+    let names = |rig: &Rig| -> Vec<_> {
+        let sounds = rig.project().sounds(slot);
+        sounds
+            .map(|it| (rig.editor().zone_name(it.id).unwrap().to_owned(), it))
+            .collect()
+    };
+    let all = names(&rig);
+    assert_eq!(all.len(), 3);
+    for ((name, sound), wanted) in all.iter().zip(["One", "Two", "Three"]) {
+        assert!(name.starts_with(wanted), "{name}");
+        assert_eq!((sound.zone.root, sound.zone.keys), (57, (50, 70)));
+    }
+    assert_eq!(all[2].1.turn_of, Some(first));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(names(&rig).len(), 1);
+
+    // Another file with what was set for the keys. Its loop was in the old file.
+    let files = FileImport::start_samples(&rig, vec![paths[2].clone()]);
+    finish_samples(&mut rig, files, SampleUse::Instead(first, set.file)).unwrap();
+    let (name, now) = names(&rig).remove(0);
+    assert!(name.starts_with("Three"), "{name}");
+    assert_ne!(now.zone.file, set.file);
+    let wanted = Zone {
+        file: now.zone.file,
+        sustain: None,
+        ..set
+    };
+    assert_eq!(now.zone, wanted);
+    assert_eq!((now.bounce, now.release), (false, Some(true)));
+    rig.undo(UndoScope::Edits).unwrap();
+    assert_eq!(names(&rig)[0], all[0]);
+
+    // Somebody has removed it meanwhile.
+    let files = FileImport::start_samples(&rig, paths[1..].to_vec());
+    rig.remove_zone(first).unwrap();
+    let why = finish_samples(&mut rig, files, SampleUse::Turns(first)).unwrap_err();
+    assert_eq!(why, "Choose a sample that is still in the project.");
+    assert_eq!(names(&rig).len(), 0);
+}
+
+#[test]
+fn a_replacement_leaves_the_file_that_a_friend_has_chosen_meanwhile() {
+    let mut rig = Rig::new("Anna");
+    let paths = [("One.wav", 57.), ("Two.wav", 58.)].map(|(name, key)| tone(&rig, name, key, 1.));
+    load(&mut rig, SampleTarget::New, &paths[..1]);
+    let (_, slot) = sampler(&rig).unwrap();
+    let (id, old) = zones(&rig, slot)[0];
+
+    let files = FileImport::start_samples(&rig, paths[1..].to_vec());
+    let of_ben = Zone {
+        file: FileHash([7; 32]),
+        ..old
+    };
+    rig.edit(|e| e.replace_sample(id, of_ben, "Ben.wav"))
+        .unwrap();
+    let why = finish_samples(&mut rig, files, SampleUse::Instead(id, old.file)).unwrap_err();
+    assert_eq!(
+        why,
+        "Somebody has changed this sample meanwhile. Try again."
+    );
+    assert_eq!(zones(&rig, slot), [(id, of_ben)]);
 }
 
 // ---- recordings that take turns ----------------------------------------------------
@@ -322,6 +542,51 @@ fn a_change_of_one_sample_leaves_the_notes_of_another() {
     // The second beat has the new gain. The low one has rung out 240 ms after its key.
     let alone = beat + 28_800..beat + 43_200;
     assert!(peak(&heard[alone.clone()]) < 0.01 * peak(&whole[alone]));
+}
+
+// ---- a zone in the hand ------------------------------------------------------------
+// More of it is in `src/sounds/tests/held_zones.rs`.
+
+/// It is cut short and ten times as quiet.
+fn pulled(zone: Zone) -> Zone {
+    Zone {
+        end: zone.end / 4,
+        gain_db: -20.,
+        ..zone
+    }
+}
+
+#[test]
+fn a_bounce_does_not_know_the_hand() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 2.);
+    let (_, slot) = play(&mut rig, path);
+    let before = bounce(&mut rig);
+    let (id, zone) = zones(&rig, slot)[0];
+    rig.hold_zone(id, pulled(zone)).unwrap();
+    rig.tick();
+    let held = bounce(&mut rig);
+    assert_eq!(difference(&before, &held), 0.);
+    // It is heard all the same, and a bounce has it as soon as it is written.
+    rig.change_zone(id, pulled(zone)).unwrap();
+    let written = bounce(&mut rig);
+    assert!(peak(&written) < 0.2 * peak(&before));
+}
+
+#[test]
+fn a_frozen_track_holds_nothing() {
+    let mut rig = Rig::new("Anna");
+    let path = tone(&rig, "Pad.wav", 57., 2.);
+    let (track, slot) = play(&mut rig, path);
+    let (id, zone) = zones(&rig, slot)[0];
+    let before = listen(&mut rig, 1);
+    // Pulled when the freeze begins, and again afterwards.
+    rig.hold_zone(id, pulled(zone)).unwrap();
+    freeze(&mut rig, track).unwrap();
+    rig.hold_zone(id, pulled(zone)).unwrap();
+    unfreeze(&mut rig, track);
+    let after = listen(&mut rig, 1);
+    assert_eq!(difference(&before, &after), 0.);
 }
 
 #[test]

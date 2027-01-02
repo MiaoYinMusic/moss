@@ -283,10 +283,16 @@ impl Painter<'_> {
     }
 
     /// The volume of a track with its level, and the handle at `knob`.
-    pub fn level_groove(&mut self, groove: Bounds<Pixels>, levels: [f32; 2], knob: Pixels) {
+    pub fn level_groove(
+        &mut self,
+        groove: Bounds<Pixels>,
+        levels: [f32; 2],
+        knob: Pixels,
+        color: Hsla,
+    ) {
         self.quads += 5;
         let knob = point(knob, groove.center().y);
-        widgets::paint_level_groove(groove, levels, knob, self.window);
+        widgets::paint_level_groove(groove, levels, knob, color, self.window);
     }
 
     /// A shape whose corners are not all as round.
@@ -510,6 +516,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     lines_on_screen(timeline, cx, |tick, line| {
         let color = match line {
             Line::Bar(_) => theme::grid_bar(),
+            Line::Group => theme::grid_bar().opacity(0.7),
             Line::Beat => theme::grid_beat(),
             Line::Division => theme::grid_beat().opacity(0.55),
         };
@@ -538,7 +545,8 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             if !lane.intersects(&lanes) {
                 continue;
             }
-            rows.insert(track.id, row);
+            let is_silent = w.session().silence(track.id).is_some();
+            rows.insert(track.id, (row, is_silent));
             if w.session().closed(track.id, false) {
                 let shadows = shadows.get_or_insert_with(|| shadows_in_stacks(timeline, w));
                 paint_overview(timeline, w, row, track, shadows, painter);
@@ -548,7 +556,16 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
                 if !copying && timeline.preview.get(clip.id).is_some() {
                     continue;
                 }
-                paint_clip(timeline, w, clip, row, w.is_selected(clip.id), painter, cx);
+                let is_selected = w.is_selected(clip.id);
+                paint_clip(
+                    timeline,
+                    w,
+                    clip,
+                    (row, is_silent),
+                    is_selected,
+                    painter,
+                    cx,
+                );
             }
         }
         painter.first_label = 0;
@@ -611,7 +628,7 @@ fn paint_lanes(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
     });
     match timeline.gesture {
         Some(Gesture::Band(band)) => {
-            if let Some(area) = timeline.band_bounds(band) {
+            if let Some(area) = timeline.band_bounds(band, &tracks) {
                 painter.rect(area.intersect(&lanes), theme::text().opacity(0.16));
             }
         }
@@ -635,8 +652,9 @@ fn lines_on_screen(timeline: &Timeline, cx: &Context<Timeline>, draw: impl FnMut
     (timeline.grid).lines(bars, viewport.ticks_per_px(), left, right, draw);
 }
 
-pub fn colors(created: usize, colour: Option<u32>, muted: bool) -> TrackColors {
-    if muted {
+/// Of a track, or of a region on it. What nobody hears is gray.
+pub fn colors(created: usize, colour: Option<u32>, is_silent: bool) -> TrackColors {
+    if is_silent {
         return TrackColors {
             body: theme::control(),
             title: theme::control_hover(),
@@ -726,7 +744,7 @@ fn paint_clip(
     t: &Timeline,
     w: &Workspace,
     c: &Clip,
-    row: usize,
+    (row, is_silent): (usize, bool),
     selected: bool,
     p: &mut Painter,
     cx: &App,
@@ -738,8 +756,11 @@ fn paint_clip(
     let Some(track) = project.track(c.track) else {
         return;
     };
-    let muted = c.muted || track.muted || w.track_state(track.id).silenced;
-    let palette = colors(track.created, c.colour.or(track.colour), muted);
+    let palette = colors(
+        track.created,
+        c.colour.or(track.colour),
+        c.muted || is_silent,
+    );
     let recording = project.recording(c.source);
     let peaks = recording.and_then(|r| w.peaks(r.file));
     let flex = track.flex.map(|_| project.flex(c.source));
@@ -867,7 +888,10 @@ fn paint_overview(
     p: &mut Painter,
 ) {
     let lane = t.lane_bounds(row);
-    let palette = colors(main.created, main.colour, false);
+    let is_silent = |id| w.session().silence(id).is_some();
+    let palette = colors(main.created, main.colour, is_silent(main.id));
+    // Something in it can be heard although the stack is muted.
+    let heard = colors(main.created, main.colour, false).wave;
     let x = |tick: Ticks| lane.left() + px(t.viewport.x_of(tick as f64));
     let bounds = |start, end| {
         Bounds::from_corners(
@@ -877,6 +901,7 @@ fn paint_overview(
     };
     let overview = w.overview(main.id);
     let children = &overview.children;
+    let silent: Vec<_> = children.iter().map(|&id| is_silent(id)).collect();
     let project = w.project();
     let (from, to) = range_of_blocks(t);
     let mut shown = Vec::new();
@@ -926,12 +951,12 @@ fn paint_overview(
             )
             .intersect(&rect);
             if !bar.is_empty() {
-                let ink = if clip.muted {
+                let ink = if clip.muted || silent[i] {
                     theme::text_dim()
                 } else if selected {
                     theme::text()
                 } else {
-                    palette.wave
+                    heard
                 };
                 if h < px(4.) || clip.looped != Loop::Off {
                     p.rounded(bar, 2., ink);
@@ -985,7 +1010,7 @@ fn paint_overview(
 /// Of this pass and of the one before.
 pub fn recording_names(w: &Workspace, preview: &RecordingPreview) -> [String; 2] {
     let numbers = match preview.passes.is_empty() {
-        true => [take_of_notes(w, preview), None],
+        true => [preview.midi_take, None],
         false => takes_of_audio(w, preview),
     };
     numbers.map(|number| match number {
@@ -1012,15 +1037,6 @@ fn takes_of_audio(w: &Workspace, preview: &RecordingPreview) -> [Option<usize>; 
     [numbers.last().copied().flatten(), before]
 }
 
-fn take_of_notes(w: &Workspace, preview: &RecordingPreview) -> Option<usize> {
-    let under = w.between(preview.track, preview.start, preview.end);
-    // Over the repetitions of a loop, notes begin a new region.
-    let under = under.filter(|clip| !clip.muted && preview.start < clip.end());
-    let before = under.map(|clip| w.project().takes_ever(clip)).max();
-    let number = before.unwrap_or(0) + preview.pass as usize + 1;
-    (preview.makes_takes && number > 1).then_some(number)
-}
-
 fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &mut Painter) {
     let Some(row) = w
         .session()
@@ -1037,7 +1053,8 @@ fn paint_recording(t: &Timeline, w: &Workspace, preview: &RecordingPreview, p: &
         let (start, end) = (previous.start, previous.end);
         let track = w.project().track(preview.track);
         let (created, colour) = track.map_or((0, None), |t| (t.created, t.colour));
-        let palette = colors(created, colour, false);
+        let is_silent = w.session().silence(preview.track).is_some();
+        let palette = colors(created, colour, is_silent);
         if let Some(body) = region(t, lane, start, end, palette, false, p) {
             let frames = previous.first_frame..previous.first_frame + previous.frames;
             let wave = Waveform::preview(
@@ -1263,6 +1280,71 @@ fn gain_scales_the_waveform_and_zoom_alone_never_marks_a_peak() {
     assert!(bottom <= top);
 }
 
+#[gpui::test]
+fn silence_is_a_line_on_every_display_wherever_it_lies(cx: &mut gpui::TestAppContext) {
+    use gpui::{IntoElement, Styled, VisualContext};
+
+    struct Silence(moss_media_files::Peaks);
+    impl gpui::Render for Silence {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let view = cx.entity();
+            let paint = move |place: Bounds<Pixels>, (), window: &mut Window, cx: &mut App| {
+                let mut viewport = Viewport::default();
+                let extent = crate::timeline::viewport::Extent {
+                    width: 100.,
+                    height: 100.,
+                    end: 100 * TICKS_PER_SHOWN_TICK,
+                    tracks: 1,
+                    between: 0.,
+                };
+                viewport.zoom_at(0., 1e9, extent);
+                let mut painter = Painter {
+                    device_pixel: 1.0 / window.scale_factor(),
+                    window,
+                    quads: 0,
+                    labels: Vec::new(),
+                    first_label: 0,
+                };
+                for i in 0..2_000 {
+                    // One column, whose middle is on a pixel or just between two.
+                    let pixel = painter.device_pixel;
+                    let origin = place.origin + point(px(0.), px(i as f32 / 2. * pixel));
+                    let bounds = Bounds::new(origin, size(px(pixel), px(60.)));
+                    let body = Body {
+                        visible: bounds,
+                        bounds,
+                        lanes: bounds,
+                        viewport: &viewport,
+                        ink: gpui::white(),
+                        title: gpui::white(),
+                    };
+                    let wave = Waveform::Even {
+                        peaks: &view.read(cx).0,
+                        level: 0,
+                        ticks_per_column: viewport.ticks_per_px(),
+                        offset: 0.,
+                        scale: 1.,
+                    };
+                    body.wave(wave, 0, extent.end, 1., &mut painter);
+                }
+            };
+            gpui::canvas(|_, _, _| (), paint).w(px(100.)).h(px(1_060.))
+        }
+    }
+    let mut peaks = moss_media_files::Peaks::new();
+    peaks.append(&[0.; 2 * 48_000]).unwrap();
+    let (_, cx) = cx.add_window_view(|_, _| Silence(peaks));
+    cx.simulate_resize(size(px(100.), px(1_060.)));
+    for scale in [1., 1.25, 1.5, 1.75, 2.] {
+        let window = cx.window_handle();
+        cx.simulate_window_scale_factor_change(window, scale);
+        cx.run_until_parked();
+        let quads = cx.update(|window, _| window.painted_quads());
+        let there = quads.iter().filter(|quad| quad.bounds.size.height.0 == 1.);
+        assert_eq!(there.count(), 2_000, "at {scale}");
+    }
+}
+
 impl Body<'_> {
     /// The `signs` come before the name, and before them is room for `indent`.
     fn title(&self, signs: impl Iterator<Item = Icon>, name: String, indent: f32, p: &mut Painter) {
@@ -1295,6 +1377,7 @@ impl Body<'_> {
         let row = (body.size.height - px(4.)) / f32::from(high - low + 1);
         let height = row.clamp(px(1.5), px(4.));
         let x = |tick| self.lanes.left() + px(self.viewport.x_of((tick + offset) as f64));
+        let last = p.window.pixel_snap(body.right()) - px(p.device_pixel);
         for note in notes {
             let left = x(note.start);
             let right = x(note.end).max(left + px(p.device_pixel));
@@ -1304,6 +1387,10 @@ impl Body<'_> {
                     .intersect(&body)
                     .intersect(&self.lanes);
             if rect.size.width > px(0.) && rect.size.height > px(0.) {
+                // The end of the region can leave less than a pixel of a note.
+                let start = point(rect.left().min(last), rect.top());
+                let rect = Bounds::from_corners(start, rect.bottom_right());
+                let rect = editor_paint::at_least_a_pixel(p.window, rect);
                 p.rounded(rect, 1., self.ink);
             }
         }
@@ -1332,7 +1419,12 @@ impl Body<'_> {
         for column in first..last {
             let from = column as f64 * per_column - start as f64;
             let to = (from + per_column).min((end - start) as f64);
-            let (top, bottom, over) = span(wave.column(from.max(0.)..to));
+            let (mut top, mut bottom, over) = span(wave.column(from.max(0.)..to));
+            // The line of silence is as thin as a pixel, and between two it could be lost.
+            if bottom == top + px(pixel) {
+                top = p.window.pixel_snap(top);
+                bottom = top + px(pixel);
+            }
             // The columns stay where they are while a region is trimmed, so the
             // first and the last can lie partly outside of it.
             let right = (x(column) + px(pixel)).min(visible.right());
@@ -1393,7 +1485,7 @@ impl Body<'_> {
                 let tick = at as f64 + f32::from(x - edge) as f64 * self.viewport.ticks_per_px();
                 let elapsed = (tempo.frames_at(tick) - tempo.frames_at(at as f64)) / duration;
                 for (i, prior) in last.iter_mut().enumerate() {
-                    if !fade.cross && i > 0 {
+                    if !fade.is_crossfade() && i > 0 {
                         break;
                     }
                     let gain = fade.gain(elapsed, i == 0);
@@ -1441,6 +1533,7 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
             ),
         );
         if range.intersects(&area) {
+            let range = editor_paint::at_least_a_pixel(painter.window, range);
             let color = if shown.is_on { color } else { theme::control() };
             painter.clipped(area, |painter| painter.rounded(range, 4.0, color));
         }
@@ -1451,6 +1544,7 @@ fn paint_ruler(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeline
         let x = x_of(tick);
         let height = match line {
             Line::Bar(_) => seek_area.size.height,
+            Line::Group => px(10.0),
             Line::Beat => px(6.0),
             Line::Division => px(3.0),
         };
@@ -1494,10 +1588,11 @@ fn paint_headers(timeline: &Timeline, painter: &mut Painter, cx: &Context<Timeli
     let rows = session.visible_tracks(false);
     // Closed stacks count their tracks, so a number means the same to everybody.
     let mut all = session.project().tracks_in_order().into_iter().zip(1..);
+    let mut bars = HashMap::new();
     painter.clipped(headers, |painter| {
         for (i, track) in rows.iter().enumerate() {
             let number = all.find(|(t, _)| t.id == track.id).map_or(i + 1, |t| t.1);
-            track_header::paint_header(timeline, i, number, track, painter, cx);
+            track_header::paint_header(timeline, i, number, track, &mut bars, painter, cx);
         }
     });
     track_header::insertion(timeline, painter, cx);

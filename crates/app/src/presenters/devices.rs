@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use gpui::{App, Entity, WeakEntity};
 use moss_project_model::InputChannels;
-use moss_project_session::{InputId, InputInfo, Keyboards, Preferences, Profile};
+use moss_project_session::{InputId, InputInfo, Keyboards, Preferences, Profile, TestedInput};
 
 use crate::macos::{self, MicrophoneAccess};
 use crate::project_window::workspace::Workspace;
@@ -236,6 +236,10 @@ impl Devices for SessionDevices {
         })
     }
 
+    fn tested_input(&self, cx: &App) -> Option<TestedInput> {
+        self.project(cx)?.read(cx).session().tested_input()
+    }
+
     fn microphone(&self) -> MicrophoneAccess {
         macos::microphone()
     }
@@ -330,6 +334,7 @@ mod tests {
             project.update(cx, |w, _| w.close()).unwrap();
             assert_eq!(devices.output_latency_ms(cx), None);
             assert!(devices.input_levels(cx).is_empty());
+            assert_eq!(devices.tested_input(cx), None);
             assert!(
                 devices
                     .test_input(true, cx)
