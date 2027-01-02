@@ -1,7 +1,9 @@
 //! Which of the floating panel's controls takes a key.
 
 use super::*;
+use crate::file_dialogs::is_asking;
 use crate::widgets::parameters::Press;
+use gpui::{Keystroke, Modifiers};
 
 /// Whether Tab goes to the stop before, as with Shift. `None` for all other keys.
 pub(super) fn goes_back(event: &KeyDownEvent) -> Option<bool> {
@@ -50,7 +52,45 @@ impl Panels {
     }
 }
 
+/// Whether the next Copy is about something else after this key, without a press of the mouse.
+fn chooses(key: &Keystroke, cx: &App) -> bool {
+    match key.key.as_str() {
+        "left" | "right" | "up" | "down" | "tab" => true,
+        "a" | "x" => key.modifiers == Modifiers::secondary_key(cx),
+        _ => false,
+    }
+}
+
 impl Panel {
+    /// Copy and Paste are for what this press has chosen, until something else is chosen. They ask
+    /// here before anybody else. The focus stays where it was, so every other key goes on as if
+    /// nobody had pressed here.
+    pub(super) fn copy_after_press(
+        &mut self,
+        copy: fn(&mut Self, &Keystroke, &mut Context<Self>) -> bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.stop_searching(w, cx);
+        let (this, here) = (cx.weak_entity(), w.window_handle());
+        self.copy_keys = Some(cx.intercept_keystrokes(move |event, w, cx| {
+            let is_typing = w.context_stack().iter().any(|it| it.contains("TextField"));
+            if w.window_handle() != here || is_typing || is_asking(w, cx) {
+                return;
+            }
+            let is_taken = this.update(cx, |panel, cx| {
+                if chooses(&event.keystroke, cx) {
+                    panel.copy_keys = None;
+                    return false;
+                }
+                copy(panel, &event.keystroke, cx)
+            });
+            if is_taken.unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        }));
+    }
+
     fn takes_keys(&self) -> bool {
         self.is_browsing() || self.layers.has_card() || self.wave.takes_keys()
     }
@@ -103,10 +143,7 @@ impl Panel {
                 return true;
             }
             let is_press = matches!(Press::of(event, cx), Some(Press::Click));
-            // After a click nobody sees that the pads have the keys, so Return is not for them.
-            let has_button =
-                |set: &Parameters, w: &Window| set.has_focus(w) && !set.has_lent_keys(w);
-            if is_press && self.sets().any(|set| has_button(set.read(cx), w)) {
+            if is_press && self.sets().any(|set| set.read(cx).has_focus(w)) {
                 return false;
             }
         }

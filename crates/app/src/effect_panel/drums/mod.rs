@@ -54,9 +54,6 @@ pub(super) const DRUMS: Family = Family {
     own: None,
 };
 
-/// All pads are this stop for Tab.
-const PADS_STOP: &str = "pads";
-
 /// `Open::page` of the mixer. The other page is 0.
 const MIX: u8 = 1;
 
@@ -233,21 +230,16 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         let face = face.on_mouse_down(
             MouseButton::Left,
             cx.listener(|panel, event: &MouseDownEvent, w, cx| {
-                if widgets::wants_menu(event) {
-                    return;
+                if !widgets::wants_menu(event) {
+                    panel.copy_after_press(sounds::copy_key, w, cx);
                 }
-                let params = panel.parameters.clone();
-                params.update(cx, |params, cx| params.lend_keys(PADS_STOP, w, cx));
             }),
         );
         parts::placed(grid(layout, page, n)).child(face)
     });
-    let keys = cx.listener(move |panel, event: &KeyDownEvent, w, cx| {
-        let is_lent = panel.parameters.read(cx).has_lent_keys(w);
+    let keys = cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
         match Press::of(event, cx) {
-            _ if sounds::copy_key(panel, event, cx) => {}
-            // After a click Return still goes to the beginning of the song.
-            Some(Press::Click) if is_lent => return,
+            _ if sounds::copy_key(panel, &event.keystroke, cx) => {}
             Some(Press::Step { across, up, .. }) => choose(panel, beside(now, across, up), cx),
             Some(Press::Click) => sounds::tap(panel, now, cx),
             _ => return,
@@ -255,7 +247,7 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
         cx.stop_propagation();
     });
     let all = div().id("drum-pads").role(gpui::Role::Group);
-    let all = params.stop(all.aria_label(t!("Kit")), PADS_STOP, cx);
+    let all = params.stop(all.aria_label(t!("Kit")), "pads", cx);
     let all = on_menu_key(all, cx, move |panel, cx| {
         panel.open_menu_of(&name_of_pad(now), cx);
     });

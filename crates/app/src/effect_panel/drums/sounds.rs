@@ -6,7 +6,7 @@ use super::shapes::{self, Numbers, Outline};
 use super::*;
 use drawing::Shape;
 use family::gesture::{Hand, Phase};
-use gpui::{Modifiers, canvas};
+use gpui::{Keystroke, Modifiers, canvas};
 use instrument::preset_name;
 use moss_project_session::Instrument;
 use moss_project_session::drums::NAMES;
@@ -326,9 +326,10 @@ pub(super) fn paste_pad(panel: &mut Panel, pad: usize, cx: &mut Context<Panel>) 
     }
 }
 
-/// Copy and Paste while the pads have the keys. Returns false for every other key.
-pub(super) fn copy_key(panel: &mut Panel, event: &KeyDownEvent, cx: &mut Context<Panel>) -> bool {
-    let (key, pad) = (&event.keystroke, chosen(panel.open));
+/// Copy and Paste while the pads have the keys or after a click on one. Returns false for every
+/// other key.
+pub(super) fn copy_key(panel: &mut Panel, key: &Keystroke, cx: &mut Context<Panel>) -> bool {
+    let pad = chosen(panel.open);
     if key.modifiers != Modifiers::secondary_key(cx) {
         return false;
     }

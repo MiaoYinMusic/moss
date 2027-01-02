@@ -593,6 +593,13 @@ impl Panel {
         }
     }
 
+    /// The list goes on with the arrows and Return.
+    pub(super) fn stop_searching(&self, w: &mut Window, cx: &mut App) {
+        if self.browser.form.is_none() {
+            self.stop_typing(w, cx);
+        }
+    }
+
     /// Another window is in the hand now.
     pub(super) fn give_up_keys(&self, w: &mut Window, cx: &mut Context<Self>) {
         for set in self.sets() {
