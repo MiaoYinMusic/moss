@@ -17,11 +17,13 @@ use crate::{
 
 mod change_queries;
 mod dependencies;
+mod mixer_edits;
 mod partial_undo;
 mod single_actions;
 
 use single_actions::{ANOTHER_ACTION, unchecked};
 
+pub use mixer_edits::MixerEdit;
 pub use partial_undo::LeftOut;
 pub use single_actions::StepAction;
 
@@ -142,6 +144,8 @@ pub struct HistoryEntry {
     pub is_undone: bool,
     /// When it was made, in milliseconds since 1970.
     pub unix_ms: u64,
+    /// The alternative in which it was made. Those that began later have it, too.
+    pub made_in: ChangeId,
 }
 
 impl HistoryEntry {
@@ -443,6 +447,22 @@ impl History {
         let mut steps: Vec<_> = self.steps.iter().collect();
         steps.sort_by_key(|step| step.number_here_or_before().unwrap_or(u64::MAX));
         steps
+    }
+
+    /// Up to which number of the server the author of a change knew those before it.
+    ///
+    /// In a song that is not shared, whoever edits has all of them. A change from there says 0, and
+    /// in a copy of a shared song, those from before have no numbers until all are on a server
+    /// again. Only there, changes of several people can be without one.
+    fn known_until(&self) -> impl Fn(&Change) -> u64 + use<> {
+        let without = (self.steps.iter()).filter(|step| step.number_here_or_before().is_none());
+        let mut people = without.map(|step| step.change.author.person);
+        let first = people.next();
+        let is_copy = people.any(|person| Some(person) != first);
+        move |change| match change.seen {
+            seen if seen > 0 && !is_copy => seen,
+            _ => u64::MAX,
+        }
     }
 
     /// What Go Back has taken out of the song, where it has not been undone itself.
@@ -2929,6 +2949,7 @@ impl Editor {
                 label: step.change.label.clone(),
                 is_undone: undone.whole.contains(&step.change.id),
                 unix_ms: step.change.id.unix_ms(),
+                made_in: step.stored().made_in(),
             })
             .collect()
     }
@@ -2941,15 +2962,16 @@ impl Editor {
     pub fn conflicts(&self) -> HashSet<ChangeId> {
         let mut conflicts = HashSet::new();
         let mut writers: HashMap<(ObjectId, Field), Vec<(&Step, &Value)>> = HashMap::new();
+        let known_until = self.history.known_until();
         for step in self.history.in_order() {
             let change = &step.change;
+            let known = known_until(change);
             for write in &change.writes {
                 let writers = writers.entry((write.object, write.field)).or_default();
                 // They are in the order of the server, so the first one that the
                 // author knew ends the search.
                 for (other, value) in writers.iter().rev() {
-                    let number = other.number_here_or_before();
-                    if number.is_some_and(|number| number <= change.seen) {
+                    if other.number_here_or_before().unwrap_or(u64::MAX) <= known {
                         break;
                     }
                     if other.change.author.person != change.author.person && **value != write.value

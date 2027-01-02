@@ -35,6 +35,46 @@ fn labels(e: &Editor) -> Vec<String> {
     e.history().into_iter().map(|line| line.label).collect()
 }
 
+/// Ben saves a copy of the song that Anna shares with him, goes on in it another day, and shares
+/// that one, too.
+#[test]
+fn the_history_of_a_copy_says_who_knew_what() {
+    let scratch = Scratch::new("copy-mixer-edits");
+    let mut band = band(&scratch, 2);
+    let track = plain_track(&mut band.editors[0]);
+    band.sync_all();
+    for (who, db) in [(0, -6.0), (1, -3.0), (0, -4.0)] {
+        band.editors[who].set_volume(track, db).unwrap();
+        band.sync_all();
+    }
+    let check = |e: &Editor| {
+        let edits = e.mixer_edits();
+        let history = e.history();
+        let moved = history.iter().filter_map(|step| edits.get(&step.id));
+        let moved: Vec<_> = moved.flatten().map(|it| (it.from, it.to)).collect();
+        assert_eq!(
+            moved,
+            [(0.0, -6.0), (-6.0, -3.0), (-3.0, -4.0), (-4.0, -1.0)]
+        );
+        assert!(e.conflicts().is_empty());
+    };
+    let mut ben = band.editors.remove(1);
+    ben.save_as(&scratch.0.join("Copy.moss")).unwrap();
+    let (mut ben, _) = reopen(ben, 1);
+    ben.set_volume(track, -1.0).unwrap();
+    check(&ben);
+    // The new server has got only a part of it at first.
+    let mut band = Band::new(2);
+    for change in ben.unsent().cloned().collect::<Vec<_>>() {
+        band.server.push(change);
+        let news = (1..).zip(band.server.iter().cloned());
+        ben.receive(news.skip(ben.seen() as usize)).unwrap();
+        check(&ben);
+    }
+    band.sync(0);
+    check(&band.editors[0]);
+}
+
 /// One on which everybody can play.
 pub(super) fn plain_track(e: &mut Editor) -> TrackId {
     e.add_track(TrackKind::Instrument, "", None).unwrap()

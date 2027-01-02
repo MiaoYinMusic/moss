@@ -72,6 +72,8 @@ You don’t have to do anything. The line goes when their Moss has taken the ste
 
 While you still pull a knob or a grip, or draw in the window of one of Moss’s own devices, ⌘Z gives back what was there before, as Esc does, and takes back no other step.
 
+History names the track of a volume, pan, mute or send level change, with the old and the new value, or how far several faders have moved together. If one person moves the same control several times in a row, without a long pause, History shows one line from the first value to the last, such as “4 changes”. Click that to see each step. Undo on the line takes back all of them. If someone mutes tracks and soon unmutes them, History leaves these steps out, but not if someone else had switched them last. Anything else in between keeps the steps apart, even a move of another control. So Go Back to Here on a line gives what this line and those below it say. Everything stays in the project either way.
+
 An agent counts as a separate author. ⌘Z skips its edits. In History you can undo a specific step by you or an agent you authorized. Moss also undoes your later changes that depend on it. If another member has edited that work, Moss refuses.
 
 Moss saves as you work. Press ⌘S to mark a point in History or ⇧⌘S to save a separate copy. Go Back to Here returns the whole song to that step, including other people’s work. History records the rollback and you can undo it.

@@ -3128,6 +3128,126 @@ fn what_arrives_on_a_track_that_came_back_does_not_go_with_it() {
 }
 
 #[test]
+fn the_history_says_from_where_and_to_where_a_fader_went() {
+    use crate::{Automated, MixerEdit};
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.sync_all();
+    let volume = |e: &Editor| {
+        let all = e.mixer_edits();
+        let steps = e.history();
+        let steps = steps.iter().filter_map(|step| all.get(&step.id));
+        let edits = steps.flatten().inspect(|it| {
+            assert_eq!(it.of, Automated::Volume(track));
+        });
+        edits.map(|it| (it.from, it.to)).collect::<Vec<_>>()
+    };
+    band.editors[0].set_volume(track, -3.0).unwrap();
+    band.editors[0].set_volume(track, -6.0).unwrap();
+    // Without a connection. Neither has seen what the other one does.
+    band.editors[1].set_volume(track, -9.0).unwrap();
+    band.editors[1].set_volume(track, -12.0).unwrap();
+    let before = [(0.0, -3.0), (-3.0, -6.0)];
+    assert_eq!(volume(&band.editors[0]), before);
+    band.sync_all();
+    let both = [before[0], before[1], (0.0, -9.0), (-9.0, -12.0)];
+    for e in &band.editors {
+        assert_eq!(volume(e), both);
+    }
+    // Now both know which one counts.
+    let now = band.editors[0].project().track(track).unwrap().volume_db;
+    band.editors[0].set_volume(track, 2.0).unwrap();
+    band.editors[0].undo(UndoScope::Everything).unwrap();
+    band.sync_all();
+    for e in &band.editors {
+        assert_eq!(volume(e)[4..], [(now, 2.0), (2.0, now)]);
+    }
+
+    // Neither a region nor a new track is a move of a control, not even a copy with a volume.
+    let e = &mut band.editors[0];
+    let midi = e.synth_track("Serum");
+    let clip = e.chords(midi, 0, BAR);
+    e.mute_clips(&[clip], true).unwrap();
+    e.duplicate_track(track, |_| true).unwrap();
+    assert_eq!(volume(e).len(), 6);
+    e.mute_tracks(&[track, midi], true).unwrap();
+    let last = e.history().last().unwrap().id;
+    let mute = |track| MixerEdit {
+        of: Automated::Mute(track),
+        from: 0.0,
+        to: 1.0,
+        is_crossed: false,
+        was_theirs: false,
+    };
+    assert_eq!(e.mixer_edits()[&last], [mute(track), mute(midi)]);
+    e.rename_track(track, "Voice").unwrap();
+    e.delete_tracks(&[track]).unwrap();
+    assert_eq!(e.names_of_control(Automated::Mute(track)), ["Voice"]);
+}
+
+/// Anna has moved it on her laptop, which is not connected, and in the studio. The log does not say
+/// which computer knew what, but the older move does not count.
+#[test]
+fn an_older_move_from_another_computer_is_crossed() {
+    let mut band = Band::new(2);
+    band.editors[1] = Editor::with_session(person(0), 107 << 40, crate::Clock::fixed(1_000_000));
+    let track = band.editors[0].audio_track();
+    band.sync_all();
+    let [laptop, studio] = &mut band.editors[..] else {
+        unreachable!()
+    };
+    laptop.set_volume(track, -3.0).unwrap();
+    studio.set_volume(track, -9.0).unwrap();
+    band.sync(1);
+    band.sync(0);
+    let e = &band.editors[0];
+    assert_eq!(e.project().track(track).unwrap().volume_db, -9.0);
+    let edits = e.mixer_edits();
+    let moved: Vec<_> = (e.history().iter())
+        .filter_map(|step| edits.get(&step.id))
+        .map(|edits| (edits[0].to, edits[0].is_crossed))
+        .collect();
+    assert_eq!(moved, [(-9.0, false), (-3.0, true)]);
+}
+
+/// What Ben has brought back is still Anna's, and so is what his older move did not change.
+#[test]
+fn the_history_knows_whether_somebody_else_had_moved_it_last() {
+    let mut band = Band::new(2);
+    let track = band.editors[0].audio_track();
+    band.editors[0].mute_tracks(&[track], true).unwrap();
+    band.sync_all();
+    let ben = &mut band.editors[1];
+    ben.mute_tracks(&[track], false).unwrap();
+    ben.undo(UndoScope::Everything).unwrap();
+    for muted in [false, true] {
+        ben.mute_tracks(&[track], muted).unwrap();
+    }
+    band.sync_all();
+    let theirs = |e: &Editor| {
+        let edits = e.mixer_edits();
+        (e.history().iter())
+            .filter(|step| !matches!(step.kind, ChangeKind::Undo(_)))
+            .filter_map(|step| Some(edits.get(&step.id)?[0].was_theirs))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(theirs(&band.editors[0]), [false, true, true, false]);
+
+    // Ben is offline, and Anna goes on.
+    band.editors[1].mute_tracks(&[track], false).unwrap();
+    for muted in [false, true, false] {
+        band.editors[0].mute_tracks(&[track], muted).unwrap();
+    }
+    band.sync(0);
+    band.sync_all();
+    band.editors[1].mute_tracks(&[track], true).unwrap();
+    assert_eq!(
+        theirs(&band.editors[1])[4..],
+        [true, false, false, true, true]
+    );
+}
+
+#[test]
 fn undo_and_redo_never_cut_a_chord_that_somebody_added_since() {
     for redoing in [false, true] {
         for end in [BAR, 2 * BAR] {
