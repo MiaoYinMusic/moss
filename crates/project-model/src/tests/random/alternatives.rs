@@ -405,6 +405,10 @@ impl Versions {
         // switch goes on in it.
         let (session, clock) = (self.s.editors[who].session(), Clock::fixed(1_000_000));
         let (mut again, _) = Editor::open_with(&copy, person(who), session, clock).unwrap();
+        // But it counts what it makes from the start again, and the song has the first ones already.
+        for _ in 0..10_000 {
+            again.new_id();
+        }
 
         let e = &mut self.s.editors[who];
         let is_new_there = id != e.alternative() && {
