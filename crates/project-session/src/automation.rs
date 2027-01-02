@@ -285,6 +285,9 @@ impl Automation {
         let here = core.engine.playhead() as Ticks;
         // After a jump the pass ends where it was.
         let goes_on = core.transport.playing && self.jumps == core.jumps;
+        if goes_on {
+            self.check_cycle(core);
+        }
         for (of, ride) in &mut self.rides {
             if let Some(before) = &mut ride.before_hold
                 && let Some(value) = before.loads.value(&gone)
@@ -479,7 +482,7 @@ impl Automation {
     }
 
     fn check_cycle(&mut self, core: &mut Core) {
-        // Letting go can be the first event after the cycle wraps.
+        // Letting go or an undo can be the first event after the cycle wraps.
         if self.jumps == core.jumps && core.transport.active_cycle().is_some() {
             let here = core.engine.playhead();
             if here >= 0.0 {
