@@ -183,6 +183,42 @@ fn a_click_in_a_window_that_lies_over_the_pads_ends_their_copy(cx: &mut TestAppC
     assert_eq!(clips(&mut r), before + 1);
 }
 
+/// The menu is open without a press of the mouse, and its keys are for nothing else.
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_open_menu_keeps_the_keys_from_the_pad_that_was_clicked(cx: &mut TestAppContext) {
+    let tune = [0, 1].map(|pad| knobs_of_pad(pad)[Of::Tune as usize]);
+    let mut r = Rig::new(cx);
+    r.cx.update(|_, cx| {
+        let menus = crate::commands::app_menus(&[], &[], &[], None, Default::default());
+        cx.set_menus(menus);
+        crate::app_menu::pretend_x11(cx);
+    });
+    let is_open = |r: &mut Rig| {
+        r.cx.update(|window, cx| crate::app_menu::is_open(window, cx))
+    };
+    let slot = open_drums(&mut r);
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.turn_knobs(slot, &[(tune[0], Some(5.))]).unwrap());
+    });
+    r.tick();
+    r.click_and_draw("pad-36");
+    r.press("cmd-c", false);
+    r.click_and_draw("pad-38");
+    r.press("f10", false);
+    r.frames();
+    assert!(is_open(&mut r));
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), None);
+    r.press("escape", false);
+    r.frames();
+    assert!(!is_open(&mut r));
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), Some(5.));
+}
+
 /// The song keeps the keys at a click on a pad, here a note in the Piano Roll. Before, they went to
 /// Musical Typing, which was closed by then.
 #[gpui::test]

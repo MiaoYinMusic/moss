@@ -82,6 +82,11 @@ impl Panel {
         self.stop_searching(w, cx);
         let (this, here) = (cx.weak_entity(), w.window_handle());
         self.copy_keys = Some(cx.intercept_keystrokes(move |event, w, cx| {
+            // GPUI asks all who intercept, also after one of them has taken the key.
+            #[cfg(not(target_os = "macos"))]
+            if crate::app_menu::has_taken_key(cx) {
+                return;
+            }
             let is_typing = w.context_stack().iter().any(|it| it.contains("TextField"));
             if w.window_handle() != here || is_typing || is_asking(w, cx) {
                 return;
