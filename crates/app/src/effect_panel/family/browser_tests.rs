@@ -1395,6 +1395,44 @@ fn a_file_that_cannot_be_written_leaves_the_trial_and_the_history(cx: &mut TestA
     rig.borrow_mut().close();
 }
 
+/// It is about the file, so the song has nothing of it until somebody takes the sound.
+#[gpui::test]
+fn renaming_what_somebody_tries_does_not_keep_it(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let steps = rig.borrow().editor().history_len();
+    let before = written(&rig, slot);
+    let song = Some(rig.clone());
+    let (view, cx) = open(cx, initial, &reverb::REVERB, Layout::EFFECT, song);
+    click(cx, "preset-name");
+    cx.simulate_input("halo");
+    paint(cx);
+    click(cx, line(&rig, "Halo Verse"));
+    let tried = heard(&rig, slot);
+    let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
+    cx.update(|w, cx| {
+        panel.update(cx, |p, cx| p.open_form(Some("Halo Verse".into()), w, cx));
+    });
+    paint(cx);
+    cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    cx.simulate_input("Copper");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    let files = rig.borrow().instrument_presets();
+    assert!(files.named(REVERB, "Halo Verse").is_err());
+    assert_eq!(rig.borrow().slot_tried(), Some(slot));
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    assert_eq!(written(&rig, slot), before);
+    let now = heard(&rig, slot);
+    assert_eq!((now.name.as_str(), &now.knobs), ("Copper", &tried.knobs));
+    // Taking it is one step, with the new name.
+    rig.borrow_mut().keep_tried().unwrap();
+    assert_eq!(written(&rig, slot), now);
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
+    rig.borrow_mut().close();
+}
+
 #[gpui::test]
 fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppContext) {
     let (rig, slot) = reverb();

@@ -635,13 +635,14 @@ fn everything_about_a_preset_works_with_keys(cx: &mut TestAppContext) {
     assert!(r.is_shown(floor) && !r.is_shown(mine));
     press(&mut r, "right");
     assert!(!r.is_shown(floor) && r.is_shown(mine));
-    // It gets another name, also in this song.
+    // It gets another name, and goes on being tried.
     for key in ["ctrl-enter", "down", "down", "enter", "cmd-a"] {
         press(&mut r, key);
     }
     r.cx.simulate_input("Yours");
     press(&mut r, "enter");
-    assert_eq!(name(&mut r), "Yours");
+    assert_eq!(heard(&r, slot).name, "Yours");
+    assert_eq!(name(&mut r), "Mine");
     assert!(files(&r).named(WAVE, "Mine").is_err());
     // Return keeps the sound and closes the page.
     press(&mut r, "enter");
