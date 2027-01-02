@@ -140,8 +140,14 @@ fn round(seed: u64) -> Outcome {
     let hidden = hidden.flat_map(|step| &step.change.writes);
     let hidden = hidden.filter(|w| w.deletes()).map(|w| w.object);
     let mut hidden: BTreeSet<_> = hidden.collect();
-    // With a track its regions are gone, too.
-    let regions = replay.clips().filter(|c| hidden.contains(&c.track.0));
+    // With a track its regions are gone, too, also those that the agent had put there. One that
+    // it had taken away from there before was in the song and has gone along by itself.
+    let is_on_deleted = |c: &&Clip| {
+        let place = before.value(c.id.0, Field::PLACEMENT);
+        let is_hidden = |track| hidden.contains(track) && project.clip(c.id).is_none();
+        matches!(place, Value::Placement(place) if is_hidden(&place.track.0))
+    };
+    let regions = replay.clips().filter(is_on_deleted);
     with_track.extend(regions.map(|clip| clip.id.0));
     hidden.extend(&with_track);
     // Dragging a section border only changes the frame. The music stays put.
@@ -156,7 +162,7 @@ fn round(seed: u64) -> Outcome {
             let Some(record) = without.record(object) else {
                 continue;
             };
-            let tick = match record.birth() {
+            let written = match record.birth() {
                 Some(
                     Birth::Marker { tick, .. }
                     | Birth::Point { tick, .. }
@@ -169,6 +175,14 @@ fn round(seed: u64) -> Outcome {
                     clip.start
                 }
                 _ => continue,
+            };
+            // A chord begins where its left edge is, and is seen only from the start of the song.
+            let tick = match record.birth() {
+                Some(Birth::Chord { .. }) => {
+                    let left = record.integer(Field::LEFT).unwrap_or(0);
+                    (written + left).max(0)
+                }
+                _ => written,
             };
             let old = initial.song_sections();
             let new = replay.song_sections();
@@ -215,7 +229,7 @@ fn round(seed: u64) -> Outcome {
                         ..*p
                     }),
                 ),
-                _ => (Field::START, Value::Integer(tick + delta)),
+                _ => (Field::START, Value::Integer(written + delta)),
             };
             let entry = shift(field, value);
             let looped = match without.value(object, Field::LOOP) {
@@ -301,11 +315,30 @@ fn round(seed: u64) -> Outcome {
         }
     }
     let is = |other: &Document, id: ObjectId| state(after, id) == state(other, id);
+    let time = [Field::PLACEMENT, Field::LOOP];
+    let is_but_for_its_time = |other: &Document, id: ObjectId| {
+        let [mut now, mut then] = [after, other].map(|document| state(document, id));
+        for field in time {
+            now.remove(&field);
+            then.remove(&field);
+        }
+        now == then
+    };
     for (of, parts) in music(&[&before, &without, after]) {
-        // A track can come back and bring a region to its section while others stay.
-        let has_followed = |id| with_track.contains(&id) && is(&without, id);
+        // A track can come back and bring a region to its section while others stay. What else
+        // the agent has done to that region can stay as well.
+        let has_followed = |id| {
+            let is_there = time
+                .iter()
+                .all(|f| after.value(id, *f) == without.value(id, *f));
+            with_track.contains(&id) && is_there && is_but_for_its_time(&before, id)
+        };
+        let has_followed = |id| has_followed(id) || with_track.contains(&id) && is(&without, id);
         let stays = parts.iter().all(|id| is(&before, *id) || has_followed(*id));
-        let goes = parts.iter().all(|id| is(&without, *id));
+        // While its track stays away, nothing takes it along.
+        let is_hidden = |id| with_track.contains(&id) && e.project().clip(ClipId(id)).is_none();
+        let goes = |id| is(&without, id) || is_hidden(id) && is_but_for_its_time(&without, id);
+        let goes = parts.iter().all(|id| goes(*id));
         assert!(
             stays || goes,
             "{of:?} was cut in half at seed {seed}, {left:?}"
@@ -354,14 +387,25 @@ fn round(seed: u64) -> Outcome {
             .filter(|c| Some(c.start) > start && c.start <= at);
         start.is_some() && later.all(|c| is_away(c.id))
     };
+    // Of two at the same place one sees the newer one, and the older one if that stays away.
+    let is_uncovered = |id: crate::ChordId, goes: Option<crate::ChordId>| {
+        let is_there = |id| e.project().chords().iter().any(|c| c.id == id);
+        is(&without, id.0) && goes.is_some_and(|goes| !is_there(goes))
+    };
+    // One that comes back ends where one begins that stays, also if that one is over sooner.
+    let is_shorter = |id, at| {
+        let mut later = e.project().chords().iter().skip_while(|c| c.id != id);
+        let next = later.nth(1).filter(|next| next.start <= at);
+        next.is_some_and(|next| is(&before, next.id.0) && !is(&without, next.id.0))
+    };
     for at in songs.iter().flat_map(|p| p.chords()).map(|c| c.start) {
         let [stays, goes, now] = songs.map(|p| p.chord_at(at).map(|c| c.id));
         if goes.is_some_and(|id| elsewhere.contains(&id.0)) {
             continue;
         }
         let is_known = match now {
-            Some(id) => now == stays || now == goes || goes.is_some() && is_longer(id, at),
-            None => stays.is_none() || goes.is_none(),
+            Some(id) => now == stays || now == goes || is_longer(id, at) || is_uncovered(id, goes),
+            None => stays.is_none() || goes.is_none_or(|goes| is_shorter(goes, at)),
         };
         assert!(
             is_known,
