@@ -120,7 +120,7 @@ struct Loads {
 }
 
 impl Loads {
-    /// `now` is what was there until this step. Without a step the song had all of it already.
+    /// `now` is what was there until this step. Without a step nothing can take the value back.
     fn put(&mut self, now: f64, step: Option<ChangeId>, value: f64) {
         match step {
             Some(step) => {
@@ -282,12 +282,13 @@ impl Automation {
             return;
         }
         let gone = core.editor.not_in_the_song(steps);
-        let here = core.engine.playhead() as Ticks;
         // After a jump the pass ends where it was.
         let goes_on = core.transport.playing && self.jumps == core.jumps;
         if goes_on {
             self.check_cycle(core);
         }
+        // Only now, or the cycle could begin again between the two.
+        let here = core.engine.playhead() as Ticks;
         for (of, ride) in &mut self.rides {
             if let Some(before) = &mut ride.before_hold
                 && let Some(value) = before.loads.value(&gone)
@@ -1161,6 +1162,14 @@ impl Session {
         }
         let step = core.editor.changes_since(length).next_back();
         let step = step.map(|change| change.id);
+        // The song can have all of it already, while a hand has moved a knob since. What has put it
+        // into the song counts then, because its undo takes it out.
+        let step_of = |editor: &Editor, of: Automated, now: f64, value: f64| match of {
+            Automated::Knob(slot, id) if step.is_none() && now != value => {
+                editor.knob_set_by(slot, id)
+            }
+            _ => step,
+        };
         let here = core.engine.playhead() as Ticks;
         for (of, _) in going_on {
             let Some(value) = standing_at(core.editor.project(), of) else {
@@ -1172,6 +1181,7 @@ impl Session {
             if ride.is_held {
                 if let Some(before) = &mut ride.before_hold {
                     before.pass.jump(here, before.value, value);
+                    let step = step_of(&core.editor, of, before.value, value);
                     before.loads.put(before.value, step, value);
                     before.value = value;
                 }
@@ -1183,7 +1193,7 @@ impl Session {
             if let (Some(ride), Some(&value)) =
                 (automation.rides.get_mut(&of), core.mix.held.get(&of))
             {
-                loads.put(now, step, value);
+                loads.put(now, step_of(&core.editor, of, now, value), value);
                 ride.loads = loads;
             }
         }

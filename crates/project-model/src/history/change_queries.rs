@@ -51,6 +51,12 @@ impl Editor {
         steps
     }
 
+    /// The step that has put a knob where the song has it. `None` if nobody has ever set it.
+    pub fn knob_set_by(&self, slot: SlotId, knob: u16) -> Option<ChangeId> {
+        let entry = self.document.entry(slot.0, Field::parameter(knob)?)?;
+        Some(entry.origin)
+    }
+
     /// The original edits that an undo or redo affects.
     pub fn edits_of(&self, change: &Change) -> &[ChangeId] {
         self.history.edits_of(change)
