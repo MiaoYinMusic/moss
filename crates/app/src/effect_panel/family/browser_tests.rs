@@ -1355,6 +1355,47 @@ fn only_a_name_makes_save_as_keep_what_somebody_tries(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_that_cannot_be_written_leaves_the_trial_and_the_history(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    let folder = rig.borrow().instrument_presets().files(REVERB);
+    let obstruction = folder.join("Copper.new");
+    std::fs::create_dir(&obstruction).unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let steps = rig.borrow().editor().history_len();
+    let before = written(&rig, slot);
+    let song = Some(rig.clone());
+    let (_, cx) = open(cx, initial, &reverb::REVERB, Layout::EFFECT, song);
+    click(cx, "preset-name");
+    cx.simulate_input("halo");
+    paint(cx);
+    click(cx, line(&rig, "Halo Verse"));
+    let tried = heard(&rig, slot);
+    click(cx, "preset-save-as");
+    cx.simulate_input("Copper");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert!(cx.debug_bounds("preset-problem").is_some());
+    assert_eq!(rig.borrow().slot_tried(), Some(slot));
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    assert_eq!(
+        (written(&rig, slot), heard(&rig, slot)),
+        (before, tried.clone())
+    );
+
+    // The same name again, and now the song gets it.
+    std::fs::remove_dir(obstruction).unwrap();
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(rig.borrow().slot_tried(), None);
+    let now = written(&rig, slot);
+    assert_eq!((now.name.as_str(), &now.knobs), ("Copper", &tried.knobs));
+    let files = rig.borrow().instrument_presets();
+    assert!(!files.named(REVERB, "Copper").unwrap().differs_from(&now));
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
 fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppContext) {
     let (rig, slot) = reverb();
     cx.update(|cx| library::install(&rig.borrow().profile, cx));

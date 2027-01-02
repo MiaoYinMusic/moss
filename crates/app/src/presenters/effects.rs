@@ -331,7 +331,6 @@ impl Effects {
             | PanelEvent::MoveEffect { .. }
             | PanelEvent::NameMacro { .. }
             | PanelEvent::NamePreset { .. }
-            | PanelEvent::SavePreset { .. }
             | PanelEvent::ChangeKnobs { .. }
             | PanelEvent::ChangeVoice { .. }
             | PanelEvent::LoadPreset { .. }
@@ -345,6 +344,8 @@ impl Effects {
             | PanelEvent::HoldSlices(..)
             | PanelEvent::Loop { .. } => session.keep_tried()?,
             PanelEvent::TryPreset { .. }
+            // Keeps it as soon as the file is there.
+            | PanelEvent::SavePreset { .. }
             | PanelEvent::Complain(..)
             | PanelEvent::KeepTried { .. }
             | PanelEvent::Play(..)
@@ -506,7 +507,7 @@ impl Effects {
                 } => {
                     let slot = SlotId::from_raw(*slot);
                     session
-                        .save_instrument_preset(slot, name, category, None, *replace)
+                        .save_heard_preset(slot, name, category, *replace)
                         .map(drop)
                 }
                 PanelEvent::NamePreset { slot, name } => {
