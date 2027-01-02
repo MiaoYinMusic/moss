@@ -138,8 +138,9 @@ pub(in crate::effect_panel) fn no_button_is_green_while_off(
             let (panel, panels, cx) = open(device, family, *look, *layout, cx);
             let green = |cx: &mut VisualTestContext| {
                 paint(cx);
-                // Behind what is lit, and the signals.
-                let greens = [0x3c5130, look::GREEN].map(|color| Hsla::from(gpui::rgb(color)));
+                // Behind what is lit, the signals, and Play at a slice.
+                let greens =
+                    [0x3c5130, look::GREEN, 0xb8ef91].map(|color| Hsla::from(gpui::rgb(color)));
                 let greens = greens.map(gpui::Background::from);
                 let quads = cx.update(|w, _| w.painted_quads());
                 let backgrounds = quads.iter().map(|quad| quad.background);

@@ -877,6 +877,25 @@ fn a_curve_that_moves_mode_takes_the_border_out_of_the_hand(cx: &mut TestAppCont
     assert_eq!(stand.told(), []);
 }
 
+#[gpui::test]
+fn the_key_of_the_open_slice_is_green_only_while_the_sampler_is_on(cx: &mut TestAppContext) {
+    use gpui::Styled;
+    let (mut stand, cx) = sliced(cx, 4);
+    for on in [true, false] {
+        stand.change(cx, |data| data.bypassed = !on);
+        let inks: Vec<_> = stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let words = shown.own::<live::Sounding>().words(&shown, LARGE);
+            let keys = words.into_iter().filter(|(frame, _)| frame.2 == 26.);
+            keys.filter_map(|(_, mut word)| word.style().text.color)
+                .collect()
+        });
+        let green = gpui::Hsla::from(rgb(wave::PALE));
+        assert!(inks.len() > 1);
+        assert_eq!(inks.contains(&green), on);
+    }
+}
+
 /// A window behind two others waits some pictures for its news.
 #[gpui::test]
 fn another_alternative_is_not_drawn_in_the_mode_that_a_curve_gave_the_one_before(

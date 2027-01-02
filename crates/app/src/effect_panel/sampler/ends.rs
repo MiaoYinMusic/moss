@@ -281,8 +281,9 @@ fn listen(
         return None;
     }
     let sign = icon(Icon::Play, 13., rgb(0x172212).into());
-    let face = centered().rounded_full().bg(rgb(0xb8ef91));
-    let face = face.cursor_pointer().hover(|s| s.bg(rgb(0xdefaba)));
+    let [green, brighter] = [0xb8ef91, 0xdefaba].map(|color| look::signal(scene.is_on, color));
+    let face = centered().rounded_full().bg(green);
+    let face = face.cursor_pointer().hover(move |s| s.bg(brighter));
     let name = t!("Play");
     let face = named(face.child(sign), "play-slice".into(), name).tooltip(widgets::tip(name));
     let face = panel.pressed(face, "play-slice", cx, move |panel, _, _, cx| {

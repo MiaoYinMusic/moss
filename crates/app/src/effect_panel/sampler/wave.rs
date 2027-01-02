@@ -521,9 +521,12 @@ impl Scene<'_> {
             if end - x < 31. || x + 29. >= WIDE {
                 return None;
             }
-            let ink = if n == slices.chosen { PALE } else { look::INK };
+            let ink = match n == slices.chosen {
+                true => signal(self.is_on, PALE),
+                false => rgb(look::INK).into(),
+            };
             let word = div().text_size(px(11.)).line_height(px(14.));
-            let word = word.font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink));
+            let word = word.font_weight(FontWeight::SEMIBOLD).text_color(ink);
             let word = word.whitespace_nowrap().child(key_name(zone.root));
             Some(((LEFT + x + 9., self.rows.top - 14., 26., 14.), word))
         };
