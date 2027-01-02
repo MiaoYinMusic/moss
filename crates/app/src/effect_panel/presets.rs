@@ -915,15 +915,7 @@ impl Panel {
                 self.close_form(w, cx);
                 if was_loaded {
                     let slot = self.data.slot;
-                    // To rename a file is no choice of its sound, so the trial goes on.
-                    let renamed = self.data.is_tried.then(|| files.named(device, &name).ok());
-                    cx.emit(match renamed.flatten() {
-                        Some(preset) => PanelEvent::TryPreset {
-                            slot,
-                            preset: Some(Box::new(preset)),
-                        },
-                        None => PanelEvent::NamePreset { slot, name },
-                    });
+                    cx.emit(PanelEvent::NamePreset { slot, name });
                 }
             }
             return;
