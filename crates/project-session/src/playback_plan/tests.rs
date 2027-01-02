@@ -1815,6 +1815,193 @@ fn a_synth_plays_its_older_print_after_a_change_behind_the_end() {
     ));
 }
 
+/// A recording of one bar behind a plug-in that does not run here. `print` is what the computer of
+/// its owner makes.
+struct Behindhand {
+    editor: Editor,
+    track: TrackId,
+    clip: ClipId,
+    slot: SlotId,
+}
+
+impl Behindhand {
+    fn new() -> Self {
+        let mut editor = editor();
+        let track = editor.add_track(TrackKind::Audio, "", None).unwrap();
+        let recording = NewRecording {
+            file: file(100),
+            frames: FRAMES_PER_BAR,
+            beat_zero: 0,
+            bpm: Some(Bpm::default()),
+            follow_tempo: false,
+        };
+        let clip = editor.add_recording(track, recording, 0, 0, "").unwrap();
+        let effect = Device::Plugin(support::effect());
+        let slot = editor.add_slot(track, effect, None, None).unwrap();
+        let points = [(0, 0.7), (BAR + BAR / 160, 0.7)];
+        (editor.add_points(Automated::Parameter(slot, 7), &points)).unwrap();
+        Self {
+            editor,
+            track,
+            clip,
+            slot,
+        }
+    }
+
+    /// Of the newest settings. The file has their number.
+    fn print(&mut self, slot: SlotId, settings: u8) {
+        let e = &mut self.editor;
+        if e.project().slot(slot).unwrap().state != Some(file(settings)) {
+            e.set_slot_state(slot, file(settings)).unwrap();
+        }
+        let owner = e.project().slot(slot).unwrap().owner.unwrap();
+        let jobs = e
+            .project()
+            .print_jobs(owner, |_| true, |_| true, |_, _| false);
+        let job = jobs
+            .into_iter()
+            .find(|it| it.segment.through.last() == Some(&slot));
+        let print = NewPrint {
+            job: job.unwrap(),
+            file: file(settings),
+            gain: 1.,
+            bpm: Bpm::default(),
+            frames: FRAMES_PER_BAR,
+        };
+        e.publish_print(&print).unwrap();
+    }
+
+    /// What was printed before has all settings of now, and another sound only behind the region.
+    /// The same happens if the owner has a Moss in which one of its own effects sounds different.
+    fn no_print_is_exact(&mut self) {
+        let of = Automated::Parameter(self.slot, 7);
+        self.editor.add_points(of, &[(BAR + BAR / 80, 0.)]).unwrap();
+        let p = self.editor.project();
+        let passage = &p.passages(self.track)[0];
+        for segment in p.segments(self.track) {
+            assert!(p.exact_print(passage, &segment).is_none());
+            let with_settings_of_now = p.older_print(passage, &segment, |_| true, |_| true);
+            assert!(with_settings_of_now.is_some());
+        }
+    }
+
+    /// The files of the plug-in that play, those that are asked for, and what the region says.
+    fn heard(&self, planner: &mut Planner, material: &Fake) -> (Vec<u8>, Vec<u8>, RegionSound) {
+        let played = plan(planner, &self.editor, material);
+        let track = &played.tracks[0];
+        let clips = track.clips.iter();
+        let clips = clips.chain(track.prints.iter().flat_map(|it| it.clips.iter()));
+        let file_of = |clip: &PlanClip| {
+            let found = (material.files.iter()).find(|(_, data)| Arc::ptr_eq(data, &clip.samples));
+            found.unwrap().0.0[0]
+        };
+        let needs = planner.needs(0).into_iter().map(|need| need.file.0[0]);
+        let mut needs: Vec<_> = needs.filter(|file| *file != 100).collect();
+        needs.sort_unstable();
+        let clip = self.editor.project().clip(self.clip).unwrap();
+        let state = region_sound(self.editor.project(), material, clip, planner.behind(clip));
+        (clips.map(file_of).collect(), needs, state)
+    }
+}
+
+#[test]
+fn a_newer_print_that_is_not_exact_is_loaded_and_then_played() {
+    let mut song = Behindhand::new();
+    song.print(song.slot, 1);
+    song.print(song.slot, 2);
+    song.no_print_is_exact();
+    let mut material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    let mut planner = Planner::default();
+    let older = RegionSound::Older;
+    assert_eq!(
+        song.heard(&mut planner, &material),
+        (vec![1], vec![1, 2], older)
+    );
+    material.add(file(2), FRAMES_PER_BAR);
+    planner.forget(&Dirty::default(), &[file(2)], &[]);
+    // The old one is in memory for a while.
+    assert_eq!(
+        song.heard(&mut planner, &material),
+        (vec![2], vec![2], older)
+    );
+}
+
+#[test]
+fn a_newest_print_that_never_arrives_leaves_the_older_one_playing() {
+    let mut song = Behindhand::new();
+    for settings in 1..=3 {
+        song.print(song.slot, settings);
+    }
+    song.no_print_is_exact();
+    // The second one is on the disk, and nobody has the third one.
+    let mut material = Fake::default();
+    material.here.insert(file(2));
+    let mut planner = Planner::default();
+    let (plays, needs, _) = song.heard(&mut planner, &material);
+    assert_eq!((plays, needs), (vec![], vec![2, 3]));
+    material.add(file(2), FRAMES_PER_BAR);
+    material.damaged.insert(file(3));
+    for _ in 0..3 {
+        planner.forget(&Dirty::default(), &[file(2), file(3)], &[]);
+        assert_eq!(
+            song.heard(&mut planner, &material),
+            (vec![2], vec![2, 3], RegionSound::Older)
+        );
+    }
+}
+
+/// The owner has undone the last settings, so the print of them is the wrong one, though it is
+/// the newest. Then somebody has trimmed the region.
+#[test]
+fn a_print_with_the_settings_of_now_counts_more_than_a_newer_one() {
+    let mut song = Behindhand::new();
+    song.print(song.slot, 1);
+    song.print(song.slot, 2);
+    song.editor.set_slot_state(song.slot, file(1)).unwrap();
+    song.editor.trim_right(&[(song.clip, BAR / 2)]).unwrap();
+    let has = |files: &[u8]| {
+        let files = files.iter().map(|number| file(*number));
+        files.fold(Fake::default(), |it, file| {
+            it.with_file(file, FRAMES_PER_BAR)
+        })
+    };
+    let heard = |files: &[u8]| song.heard(&mut Planner::default(), &has(files));
+    let older = RegionSound::Older;
+    assert_eq!(heard(&[1]), (vec![1], vec![1], older));
+    assert_eq!(heard(&[2]), (vec![2], vec![1, 2], older));
+    assert_eq!(heard(&[1, 2]), (vec![1], vec![1], older));
+}
+
+/// Two people have a plug-in on the track, and the last file of the second one is nowhere.
+#[test]
+fn the_newer_print_of_the_first_of_two_plugins_is_loaded_too() {
+    let mut song = Behindhand::new();
+    let effect = Device::Plugin(support::effect());
+    let second = (song.editor)
+        .add_slot(song.track, effect, None, None)
+        .unwrap();
+    song.editor.set_slot_state(second, file(3)).unwrap();
+    let ben = PersonId::from_raw(2);
+    song.editor.hand_over_slot(second, ben).unwrap();
+    song.print(song.slot, 1);
+    song.print(song.slot, 2);
+    song.print(second, 3);
+    song.no_print_is_exact();
+    let mut material = Fake::default().with_file(file(1), FRAMES_PER_BAR);
+    let mut planner = Planner::default();
+    let without = RegionSound::WithoutEffects;
+    assert_eq!(
+        song.heard(&mut planner, &material),
+        (vec![1], vec![1, 2, 3], without)
+    );
+    material.add(file(2), FRAMES_PER_BAR);
+    planner.forget(&Dirty::default(), &[file(2)], &[]);
+    assert_eq!(
+        song.heard(&mut planner, &material),
+        (vec![2], vec![2, 3], without)
+    );
+}
+
 #[test]
 fn a_punch_keeps_the_whole_file_at_every_place_it_enters_the_mix() {
     let mut e = editor();

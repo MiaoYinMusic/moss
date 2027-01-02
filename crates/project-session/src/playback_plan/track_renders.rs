@@ -202,7 +202,8 @@ impl Choice {
                 return None;
             }
             let is_complete = Some(index) == last;
-            if let Some(print) = prints.exact(segment) {
+            let exact = prints.exact(segment);
+            if let Some(print) = exact {
                 let placed = project.placed(passage, print);
                 needs.push(need_for(&placed));
                 is_coming = true;
@@ -215,20 +216,29 @@ impl Choice {
                 }
             }
             let must_fit = |slot| material.place_of(slot).is_some();
-            let parts = prints
-                .older(segment, must_fit, is_loaded)
+            // An owner with another Moss may never make an exact one. So also load the best of
+            // the others while an older one plays: the newest with the settings of now, which
+            // need not be the newest of all.
+            let best = match exact {
+                Some(_) => None,
+                None => (prints.older(segment, |_| true, |_| true))
+                    .or_else(|| prints.older(segment, must_fit, |_| !is_coming)),
+            };
+            needs.extend(best.iter().flatten().map(need_for));
+            let is_ready = |parts: &Vec<Printed>| parts.iter().all(|part| is_loaded(part.file));
+            // The next setting can be here before the print of the last one. That is still
+            // better than nothing, until there is a newer one.
+            let parts = (best.clone().filter(is_ready))
+                .or_else(|| prints.older(segment, must_fit, is_loaded))
                 .or_else(|| prints.older(segment, must_fit, |file| material.is_here(file)))
-                // The next setting can be here before the print of the last one. That
-                // is still better than nothing, until there is a newer one.
-                .or_else(|| prints.older(segment, must_fit, |_| !is_coming))?;
+                .or(best)?;
             needs.extend(parts.iter().map(need_for));
             is_coming = true;
             let state = match is_complete {
                 true => RegionSound::Older,
                 false => RegionSound::WithoutEffects,
             };
-            let is_ready = parts.iter().all(|part| is_loaded(part.file));
-            is_ready.then_some((segment, parts, false, state))
+            is_ready(&parts).then_some((segment, parts, false, state))
         });
         match found {
             Some((segment, parts, is_exact, state)) => Self {
