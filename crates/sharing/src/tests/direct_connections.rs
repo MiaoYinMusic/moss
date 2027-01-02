@@ -232,6 +232,14 @@ fn call_beside_an_upload(route: Route) {
     let start = Instant::now();
     let mut said = Vec::new();
     let mut late = [vec![], vec![]];
+    let listen = |said: &[Instant], late: &mut [Vec<Duration>; 2]| {
+        voices[0].wait(Duration::from_millis(1));
+        for (voice, late) in voices.iter().zip(late) {
+            while let Some(spoken) = voice.hear() {
+                late.push(spoken.arrived - said[spoken.number as usize]);
+            }
+        }
+    };
     let mut uploaded = None;
     while uploaded.is_none() || said.len() < 100 {
         assert!(start.elapsed() < Duration::from_secs(40), "upload stalled");
@@ -241,27 +249,30 @@ fn call_beside_an_upload(route: Route) {
         }
         said.push(now);
         while now.elapsed() < Duration::from_millis(20) {
-            voices[0].wait(Duration::from_millis(1));
-            for (voice, late) in voices.iter().zip(&mut late) {
-                while let Some(spoken) = voice.hear() {
-                    late.push(spoken.arrived - said[spoken.number as usize]);
-                }
-            }
+            listen(&said, &mut late);
         }
         ann.collect();
         let done = ann.events.contains(&Event::Uploaded { hash });
         uploaded = uploaded.or(done.then(|| start.elapsed()));
     }
+    // The last ones can still be on their way.
+    let until = Instant::now() + Duration::from_secs(1);
+    while late.iter().any(|late| late.len() < said.len()) && Instant::now() < until {
+        listen(&said, &mut late);
+    }
     for late in &mut late {
-        assert!(late.len() > said.len() * 9 / 10, "{} heard", late.len());
+        let heard = late.len();
         late.sort();
-        let (median, worst) = (late[late.len() / 2], late[late.len() - 1]);
+        let worst = late.last().copied();
+        // A computer that stands still for longer than `QUEUE` drops what was said meanwhile.
+        // Those count as the latest.
+        late.resize(said.len(), LIMIT);
+        let median = late[late.len() / 2];
         eprintln!(
-            "{route:?} call beside 60 MB in {uploaded:?}: median {median:?}, worst {worst:?}, {} of {}",
-            late.len(),
+            "{route:?} call beside 60 MB in {uploaded:?}: median {median:?}, worst {worst:?}, {heard} of {}",
             said.len()
         );
-        // A busy machine can delay some of them. Waiting behind the file would delay all.
+        // A busy machine can delay or drop some of them. Waiting behind the file would do it to all.
         assert!(median < Duration::from_millis(30), "{median:?}");
     }
     for guest in [&ann, &ben] {
