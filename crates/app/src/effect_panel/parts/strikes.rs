@@ -279,7 +279,8 @@ impl Strikes {
             each(&strike, chain.as_ref(), is_new);
             if is_new {
                 self.last.push(strike);
-            } else if let Some(old) = self.last.iter_mut().find(|old| old.note == note) {
+            } else if let Some(old) = self.last.iter_mut().rfind(|old| old.note == note) {
+                // A cycle strikes the same note again, and the newest one sounds.
                 *old = strike;
             }
         }
@@ -664,6 +665,35 @@ mod tests {
             (0, 67)
         );
         assert_eq!(all, strikes.last);
+    }
+
+    #[test]
+    fn a_turned_knob_changes_the_newest_strike_of_a_cycle() {
+        let notes = [(0, 4 * Q, 60)];
+        let mut stand = Stand::new(&notes);
+        let mut strikes = open(&stand);
+        for _ in 0..2 {
+            stand.player.seek(&stand.score, 0);
+            stand.play(Q);
+            stand.picture(&mut strikes, Some(Q));
+            stand.play(4 * Q + 1);
+            stand.picture(&mut strikes, Some(4 * Q));
+            stand.player.seek(&stand.score, 0);
+            stand.play(1);
+            stand.picture(&mut strikes, Some(0));
+        }
+        let count = strikes.last.len();
+        assert!(count > 1);
+        let chain = MidiChain::alone(MidiEffect::Transposer, &BTreeMap::from([(3020, 7.)]));
+        let Stand { score, .. } = Stand::with(chain.clone(), &notes);
+        (stand.chain, stand.score) = (chain, score);
+        let sounding = stand.player.live_output(&stand.score);
+        (stand.player).position(&stand.score, Q, true, None, sounding);
+        stand.play(Q + 1);
+        stand.picture(&mut strikes, Some(Q));
+        assert_eq!(strikes.last.len(), count);
+        let out: Vec<_> = strikes.last.iter().map(|s| s.out[0].key).collect();
+        assert_eq!(out.last(), Some(&67), "{out:?}");
     }
 
     #[test]
