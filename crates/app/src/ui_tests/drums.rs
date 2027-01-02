@@ -57,6 +57,81 @@ fn copying_a_pad_with_the_keys_leaves_the_chosen_region_alone(cx: &mut TestAppCo
     assert_eq!(knob(&mut r, slot, tune[1]), None);
 }
 
+#[gpui::test]
+fn after_a_click_on_a_pad_copy_means_the_pad_until_something_else_is_clicked(
+    cx: &mut TestAppContext,
+) {
+    let tune = [0, 1].map(|pad| knobs_of_pad(pad)[Of::Tune as usize]);
+    let mut r = Rig::new(cx);
+    let slot = open_drums(&mut r);
+    let window: &str = format!("effect-{}", slot.raw()).leak();
+    let window = r.cx.debug_bounds(window).unwrap();
+    let mut places = (0..8).flat_map(|row| (0..32).map(move |beat| (beat * BAR / 4 + 1, row)));
+    let region = places.find_map(|(tick, row)| {
+        let at = r.at(tick, row);
+        if window.contains(&at) || at.x > WINDOW.width {
+            return None;
+        }
+        r.click(at);
+        (r.selected().len() == 1).then_some(at)
+    });
+    let region = region.expect("a region is beside the window");
+    r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| s.turn_knobs(slot, &[(tune[0], Some(5.))]).unwrap());
+    });
+    r.tick();
+    let clips = |r: &mut Rig| r.project(|p| p.clips().count());
+    let before = clips(&mut r);
+    // Nothing is in the clipboard yet, so a region there would be from these keys.
+    r.cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(String::new())));
+    r.click_and_draw("pad-36");
+    r.press("cmd-c", false);
+    r.click_and_draw("pad-38");
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(knob(&mut r, slot, tune[1]), Some(5.));
+    assert_eq!(clips(&mut r), before, "no region is pasted");
+    assert_eq!(r.selected().len(), 1);
+
+    // Also an empty place of the window, where nothing takes keys.
+    let title = window.origin + point(px(4.), px(4.));
+    let knob_of_pad: &str = format!("knob-{}", tune[1]).leak();
+    let knob_of_pad = r.center(knob_of_pad);
+    for (n, elsewhere) in [title, knob_of_pad, region].into_iter().enumerate() {
+        r.click_and_draw("pad-36");
+        r.click(elsewhere);
+        r.frames();
+        r.press("cmd-c", false);
+        r.press("cmd-v", false);
+        r.tick();
+        assert_eq!(clips(&mut r), before + n + 1, "{n}: the region is copied");
+    }
+}
+
+#[gpui::test]
+fn the_keys_of_the_song_go_on_after_a_click_on_a_pad(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    r.cx.update(|window, _| window.activate_window());
+    open_drums(&mut r);
+    r.click_and_draw("pad-38");
+    r.press("space", false);
+    assert!(r.is_playing());
+    r.press("space", false);
+    assert!(!r.is_playing());
+    r.document.update(r.cx, |w, _| w.session_mut().seek(BAR));
+    r.press("enter", false);
+    assert_eq!(r.playhead(), 0.);
+    r.press("c", false);
+    assert!(r.is_cycling());
+    r.press("cmd-k", false);
+    r.press("a", false);
+    r.tick();
+    assert!((r.cx).read(|cx| r.shell.read(cx).roll.read(cx).key_is_held(60)));
+    r.cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: crate::commands::pressed_keystroke("a"),
+    });
+}
+
 /// Cmd-Z leaves single knobs alone, but the choice of a sound is a step like a loaded preset.
 #[gpui::test]
 fn undo_gives_a_pad_its_first_sound_back(cx: &mut TestAppContext) {

@@ -450,6 +450,14 @@ impl Panels {
         }
     }
 
+    /// Those that a press has brought here. Each other press gives them back to the song.
+    fn return_keys(&self, slot: u128, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.get(slot) {
+            let params = view.panel.read(cx).parameters.clone();
+            params.update(cx, |params, cx| params.return_keys(w, cx));
+        }
+    }
+
     pub fn close(&mut self, slot: u128, cx: &mut Context<Self>) {
         self.take_away(slot, true, cx);
     }
@@ -906,6 +914,7 @@ impl Render for Panels {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
+                    this.return_keys(slot, w, cx);
                     if this.in_hand.replace(slot) != Some(slot) {
                         for other in this.stack.iter().filter(|f| f.slot != slot) {
                             other.panel.update(cx, |p, cx| p.give_up_keys(w, cx));
@@ -924,7 +933,8 @@ impl Render for Panels {
                     }
                     w.prevent_default();
                 }))
-                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                .on_mouse_down_out(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
+                    this.return_keys(slot, w, cx);
                     let Some(panel) = this.get(slot).map(|f| f.panel.clone()) else {
                         return;
                     };

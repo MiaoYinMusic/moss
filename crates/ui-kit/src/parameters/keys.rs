@@ -80,6 +80,8 @@ pub(super) struct Stops {
     drawing: RefCell<BTreeMap<Stop, Places>>,
     drawn: RefCell<BTreeMap<Stop, Places>>,
     pub(super) before: Option<FocusHandle>,
+    /// A press has brought the keys to this stop, and not Tab.
+    lent: RefCell<Option<FocusHandle>>,
     /// Gets the keys if the stop that has them goes, in place of where they were before.
     pub(super) home: Option<FocusHandle>,
     /// The choices that are drawn as a row, with each item in sight.
@@ -102,6 +104,7 @@ impl Stops {
             drawing: RefCell::default(),
             drawn: RefCell::default(),
             before: None,
+            lent: RefCell::default(),
             home: None,
             rows: RefCell::default(),
             own_keys: RefCell::default(),
@@ -211,8 +214,11 @@ impl Parameters {
             asked.extend(ids);
         }
         let focus = self.stop_focus(key, cx);
+        let is_lent = self.stops.lent.borrow().as_ref() == Some(&focus);
         self.stops
             .track(element, Stop::Named(key.into()), ids, &focus)
+            // No frame after a click, also when the next key comes.
+            .when(is_lent, |element| element.focus_visible(|s| s))
             .capture_any_mouse_down(
                 self.listener(move |p, _, w, cx| p.pointer_focus(&focus, false, w, cx)),
             )
@@ -307,6 +313,34 @@ impl Parameters {
         if brings || self.has_focus(w) {
             focus.focus(w, cx);
         }
+    }
+
+    /// Gives the keys to this stop until [`Self::return_keys`] at the next press, for a thing that
+    /// a click chooses and that a few keys are about then.
+    pub fn lend_keys(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.stop_focus(key, cx);
+        // Tab has brought them here before, and they stay.
+        if !self.has_focus(w) {
+            self.stops.before = w.focused(cx);
+            *self.stops.lent.borrow_mut() = Some(focus.clone());
+            self.watch(w, cx);
+        }
+        focus.focus(w, cx);
+    }
+
+    /// At each press, before anything hears of it. What Tab has brought here stays.
+    pub fn return_keys(&self, w: &mut Window, cx: &mut App) {
+        if self.has_lent_keys(w) {
+            restore(self.stops.before.as_ref(), w, cx);
+        }
+        self.stops.lent.take();
+    }
+
+    /// Whether a press has brought the keys here. Nobody sees where they are then, so the stop
+    /// takes only those that are about what was pressed.
+    pub fn has_lent_keys(&self, w: &Window) -> bool {
+        let lent = self.stops.lent.borrow();
+        lent.as_ref().is_some_and(|focus| focus.is_focused(w))
     }
 
     /// The knob or field that has the keys.
@@ -408,6 +442,7 @@ impl Parameters {
             {
                 p.update(cx, |p, cx| {
                     p.stops.before = before;
+                    p.stops.lent.take();
                     p.watch(w, cx);
                 });
                 return true;

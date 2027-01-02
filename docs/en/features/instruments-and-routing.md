@@ -87,6 +87,7 @@ In a song with these Drums, use the same version of Moss together. Older version
 - **Mix** shows Level, Pan and Room of all pads together. Drag a bar sideways.
 - **Click the name beside Sound to try another one.** Sounds has 32, and Kits has this pad of each kit with all its knobs. The arrow keys go through the list, and you hear each one, in the song or, if it stands still, alone. Return keeps it. Escape brings the old one back. Reset Pad sets the pad as in the loaded kit.
 - **Right-click a pad** to copy, paste or reset it, or Option-drag it onto another one. A pasted pad keeps its key. ⌘Z takes a chosen, pasted or reset sound back.
+- **After a click on a pad**, Cmd-C and Cmd-V copy and paste this pad, and the arrow keys choose another one. Space, Return, Musical Typing and the other keys of the song work as before, but those for regions, such as Delete, wait. Click anything else, and Cmd-C copies the selected region again.
 - With the keyboard, press Tab until the pads have the frame. The arrow keys choose a pad, Return strikes it, and Cmd-C and Cmd-V copy and paste it.
 
 What the knobs do:
