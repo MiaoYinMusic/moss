@@ -96,7 +96,8 @@ fn everybody_ends_with_the_same_wave_synths() {
         loaded += usize::from(slots.clone().any(|slot| !slot.preset.is_empty()));
         named += usize::from(slots.any(|slot| slot.macro_names.iter().any(|it| !it.is_empty())));
     }
-    assert!(named > 100 && loaded > 40, "{named} and {loaded} of 200");
+    // About a half and a quarter of them, so far fewer than that is no chance.
+    assert!(named > 60 && loaded > 15, "{named} and {loaded} of 200");
 }
 
 /// Moss stops while it writes what the others have sent, at any byte.
