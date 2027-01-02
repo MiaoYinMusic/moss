@@ -224,10 +224,11 @@ impl Strikes {
             {
                 came.push((light.tick, key, velocity));
             }
-            let count = struck.len();
+            let (count, restored) = (struck.len(), again.len());
             is_new |= self.take(light, place, &mut struck, &mut again);
             if stopped > 0 && stop.is_some_and(|stop| light.tick > stop) {
                 struck.truncate(count);
+                again.truncate(restored);
             }
             if let Some(&note) = struck.get(count) {
                 let is_there = |old: &Down| old.tick == note.tick || self.held.contains(old);
@@ -797,6 +798,32 @@ mod tests {
         stand.press(8 * Q, 67, 100, false);
         stand.picture(&mut strikes, None);
         assert_eq!(strikes.last.len(), 2);
+    }
+
+    /// Behind the end of a region, the player says once more what is down.
+    #[test]
+    fn a_note_behind_the_stop_changes_nothing_of_the_cycle_before() {
+        let notes = [(0, Q, 60), (4 * Q, 6 * Q, 64)];
+        let mut stand = Stand::new(&notes);
+        let mut strikes = open(&stand);
+        stand.play(4 * Q + 1);
+        stand.picture(&mut strikes, Some(4 * Q));
+        let out = |strikes: &Strikes| strikes.last.last().map(|strike| strike.out[0].key);
+        assert_eq!(out(&strikes), Some(76));
+
+        // The song begins anew, and somebody turns the knob where nothing sounds.
+        stand.player.seek(&stand.score, 2 * Q);
+        stand.play(2 * Q + 1);
+        stand.picture(&mut strikes, Some(2 * Q));
+        let chain = MidiChain::alone(MidiEffect::Transposer, &BTreeMap::from([(3020, 7.)]));
+        let Stand { score, .. } = Stand::with(chain.clone(), &notes);
+        (stand.chain, stand.score) = (chain, score);
+        stand.play(4 * Q + 1);
+        stand.picture(&mut strikes, Some(4 * Q - 1));
+        stand.stop(4 * Q - 1);
+        stand.picture(&mut strikes, None);
+        assert_eq!(strikes.last.len(), 2);
+        assert_eq!(out(&strikes), Some(76));
     }
 
     /// The song stands at once, and the player hears of it a little later.
