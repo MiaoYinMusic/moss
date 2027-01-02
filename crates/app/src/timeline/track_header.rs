@@ -16,7 +16,7 @@ use gpui::{
     App, Bounds, Context, Corners, Hsla, MouseDownEvent, Pixels, Point, Window, point, px, size,
 };
 use moss_project_model::{Automated, Track, TrackId, TrackKind, fader_decibels, fader_position};
-use moss_project_session::{AutomationMode, Session, Silence};
+use moss_project_session::{AutomationMode, Session, SessionError, Silence};
 
 type Pt = Point<Pixels>;
 type Rect = Bounds<Pixels>;
@@ -401,7 +401,11 @@ impl Timeline {
     pub fn duplicate_track(&mut self, cx: &mut Context<Self>) {
         let first = self.document.update(cx, |w, cx| {
             let ids = w.session().selected_tracks();
-            let copies = w.change(cx, |s| s.duplicate_tracks(&ids))?;
+            let copies = w.change(cx, |s| {
+                // The copy sounds like what one hears.
+                s.keep_tried()?;
+                Ok::<_, SessionError>(s.duplicate_tracks(&ids)?)
+            })?;
             let first = *copies.first()?;
             w.select_tracks(first, &copies, false, cx);
             Some(first)

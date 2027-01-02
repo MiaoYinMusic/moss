@@ -3,6 +3,7 @@
 use super::*;
 use crate::effect_panel::Face;
 use moss_project_model::{NewNote, Slot, SlotId};
+use moss_project_session::instrument_presets::Sound;
 use moss_project_session::{Effect, Instrument, SlotStatus};
 
 const THRESHOLD: u16 = 0;
@@ -106,6 +107,34 @@ fn match_loudness_needs_a_song_that_plays(cx: &mut TestAppContext) {
     r.click_and_draw("listening");
     assert!(!r.is_shown("listening"));
     assert_eq!((knobs(&mut r, slot), steps(&mut r)), (before, history));
+}
+
+/// Both tracks sound like what one has heard, and the trial is a step like when Return keeps it.
+#[gpui::test]
+fn a_duplicate_has_the_preset_that_somebody_tries(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = compressed(&mut r);
+    let preset = Face::Fx(Effect::Compressor).presets()[1].clone();
+    let track = r.project(|p| p.slot(slot).unwrap().track);
+    r.document.update(r.cx, |w, cx| {
+        w.select_track(track, cx);
+        w.with_session(cx, |s| s.try_preset(slot, Some(&preset)).unwrap());
+    });
+    let sound = |r: &mut Rig, slot: SlotId| r.project(|p| Sound::of(p, p.slot(slot).unwrap()));
+    let (before, history) = (sound(&mut r, slot), steps(&mut r));
+    r.press("cmd-d", false);
+    r.tick();
+    let copy = r.selected_track();
+    assert_ne!(copy, track);
+    let now = sound(&mut r, slot);
+    assert_ne!(now.knobs, before.knobs);
+    assert_eq!(now.name, preset.name);
+    let of_copy = r.project(|p| {
+        let is_compressor = |it: &&Slot| Face::of(&it.device) == Some(Face::Fx(Effect::Compressor));
+        p.slots(copy).iter().find(is_compressor).unwrap().id
+    });
+    assert_eq!(sound(&mut r, of_copy), now);
+    assert_eq!(steps(&mut r), history + 2);
 }
 
 /// The number would be for other knobs than those that one hears. Who has chosen the preset knows
