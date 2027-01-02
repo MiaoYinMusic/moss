@@ -3,7 +3,7 @@
 use super::*;
 use family::{homes, homes::Look};
 use gpui::{Modifiers, MouseButton, Pixels, TestAppContext};
-use midi::bench::{Bench, held};
+use midi::bench::{Bench, held, jumping};
 use moss_project_model::{Performance, UndoScope};
 
 const DEVICE: Face = Face::Midi(EFFECT);
@@ -1085,6 +1085,35 @@ fn a_moving_curve_keeps_the_row_that_was_struck_until_an_edit() {
     bench.song = Some(MidiChain::alone(EFFECT, &bench.values));
     assert!(own.hear(&bench.news(), Open::default()).controls);
     assert_eq!(own.row(State::Playing).at, own.example.at);
+}
+
+/// The window hears of the strike only after a curve has gone on.
+#[test]
+fn an_earlier_strike_has_the_echoes_of_its_own_time() {
+    for (knob, before, now) in [(INTERVAL, 4., 11.), (HIGH, 127., 0.)] {
+        let mut bench = Bench::new(EFFECT, &[]);
+        let all = Face::Midi(EFFECT).parameters();
+        let of = all.iter().find(|p| p.id == knob).unwrap();
+        bench.song = Some(jumping(
+            EFFECT,
+            &[],
+            knob,
+            [before, now].map(|value| of.to_unit(value)),
+        ));
+        bench.notes = vec![held(60, 0., 0.25)];
+        let mut own = Repeater::default();
+        own.hear(&bench.news(), Open::default());
+        bench.values.insert(knob, now);
+        bench.play_to(1.1);
+        own.hear(&bench.news(), Open::default());
+        let row = own.played.as_ref().unwrap();
+        assert!(row.inside, "{knob}");
+        let out = bench.sounds();
+        assert!(out.len() > 2, "{knob}");
+        let heard: Vec<_> = out.iter().map(|note| note.start).collect();
+        let shown: Vec<_> = played(row).iter().map(|echo| echo.0).collect();
+        assert_eq!(shown, heard, "{knob}");
+    }
 }
 
 #[gpui::test]

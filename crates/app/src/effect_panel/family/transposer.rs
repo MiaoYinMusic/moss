@@ -178,18 +178,16 @@ struct Setting {
 }
 
 impl Setting {
-    fn of(chain: &MidiChain, heard: &BTreeMap<u16, f64>) -> Self {
-        Self::at(chain, heard, 0).expect("the window's Transposer")
-    }
-
-    fn at(chain: &MidiChain, heard: &BTreeMap<u16, f64>, tick: Ticks) -> Option<Self> {
+    /// As a strike at this tick meets it.
+    fn at(chain: &MidiChain, tick: Ticks) -> Option<Self> {
         let (root, tones) = chain.scale(tick)?;
+        let numbers = chain.knobs_at(tick);
         Some(Self {
-            by: number(heard, BY) as i32,
+            by: number(&numbers, BY) as i32,
             root,
             tones,
             song_key: chain.song_key(tick),
-            own: number(heard, MORE) == OWN_NOTES,
+            own: number(&numbers, MORE) == OWN_NOTES,
         })
     }
 
@@ -217,7 +215,7 @@ impl Map {
     /// What one hears now, in a part of the song with this key.
     fn of(heard: &BTreeMap<u16, f64>, song_key: KeySignature) -> Self {
         let chain = MidiChain::alone(MidiEffect::Transposer, heard).with_key_at(0, song_key);
-        let setting = Setting::of(&chain, heard);
+        let setting = Setting::at(&chain, 0).expect("the window's Transposer");
         let keys = destinations::<{ COUNT as usize }>(chain);
         let routes = std::array::from_fn(|i| Route {
             to: keys[i],
@@ -420,9 +418,9 @@ impl Alive for Transposer {
             recent,
             ..
         } = self;
-        wants.pictures |= strikes.hear_each(news, |strike, chain| {
+        wants.pictures |= strikes.hear_each_again(news, |strike, chain| {
             let note = strike.note;
-            let setting = chain.and_then(|chain| Setting::at(chain, news.heard, note.tick));
+            let setting = chain.and_then(|chain| Setting::at(chain, note.tick));
             let way = Way {
                 note,
                 to: strike.out.first().map(|out| out.key),

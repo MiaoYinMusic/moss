@@ -144,9 +144,15 @@ impl widgets::parameters::Handle for Grip {
         let mut start = None;
         Box::new(move |params, _, way, _| {
             let [time, level] = *start.get_or_insert_with(|| ids.map(|id| params.value(id)));
-            let time = time + f64::from(way.x / field.width) * 100.;
             let level = level - f64::from(way.y / field.height) * 100.;
-            let time = snapped(time, cells, field.width);
+            // Straight up, it does not jump to a line of the grid beside it.
+            let time = match way.x == px(0.) {
+                true => time,
+                false => {
+                    let time = time + f64::from(way.x / field.width) * 100.;
+                    snapped(time, cells, field.width)
+                }
+            };
             vec![(ids[0], time), (ids[1], level.clamp(0., 100.))]
         })
     }

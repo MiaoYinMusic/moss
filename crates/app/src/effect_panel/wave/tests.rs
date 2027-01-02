@@ -761,6 +761,24 @@ fn drawing_makes_moves_bends_and_removes_a_point(cx: &mut TestAppContext) {
         [75, 0, -43],
     ];
     assert_eq!(rounded(&drawn.take()), moved);
+    // Straight up, its time stays beside the line at 75 %.
+    let beside = |time| {
+        let mut points = points.clone();
+        points.last_mut().unwrap().time = time;
+        points
+    };
+    show_points(&layer, &beside(74.7), cx);
+    drag(cx, "point-4526", point(px(0.), px(-4.)));
+    assert_eq!(
+        drawn
+            .take()
+            .iter()
+            .filter(|point| (point.time - 74.7).abs() < 0.01)
+            .count(),
+        1
+    );
+    turns.take();
+    show_points(&layer, &points, cx);
     // A double-click opens no field for its time.
     let at = find(cx, "point-4526").unwrap().center();
     double_click(cx, at);

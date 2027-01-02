@@ -352,6 +352,25 @@ fn the_bracket_runs_to_32_while_16_columns_stay(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_lane_as_steps_stays_so_until_the_hand_comes_to_another_step(cx: &mut TestAppContext) {
+    let mut hands = hands(cx, &[(STEPS, 8.)]);
+    let before = hands.history();
+    let from = hands.at(LEFT + 8. * 46., BAR + 16.);
+    for (x, y, steps) in [(0., 12., 0.), (4., 0., 0.), (-46., 12., 7.)] {
+        let to = from + point(px(x), px(y));
+        hands.down(from, Modifiers::none());
+        hands.move_to(to);
+        hands.up(to);
+        let now = (hands.cx).read(|cx| {
+            let params = hands.panel.read(cx).parameters.read(cx);
+            params.value(VELOCITY_STEPS)
+        });
+        assert_eq!(now, steps, "{x}, {y}");
+    }
+    assert_eq!(hands.history(), before + 1);
+}
+
+#[gpui::test]
 fn the_keys_add_history_only_when_the_step_changes(cx: &mut TestAppContext) {
     let mut hands = hands(cx, &drawn(VELOCITY, &[90, 100]));
     hands.focus_pattern();

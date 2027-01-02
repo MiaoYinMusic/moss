@@ -496,6 +496,40 @@ fn the_cross_stays_at_the_press_while_a_curve_plays_a_delay(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_pull_while_the_axis_still_grows_begins_at_the_number(cx: &mut TestAppContext) {
+    let mut desk = open(cx);
+    desk.rest();
+    let mut events = desk.cx.events(&desk.panels);
+    desk.set(&[(DELAY, 960.)]);
+    desk.with_shown(|_, shown| {
+        let scale = shown.scale(TIME_SCALE);
+        assert!(scale < 490., "the axis has arrived: {scale}");
+    });
+    // Straight up, and then up and to the left.
+    for left in [0., 10.] {
+        let (button, none) = (MouseButton::Left, Modifiers::none());
+        let hand = desk.cx.debug_bounds("delay").unwrap().center();
+        let to = hand - point(px(left), px(6.));
+        desk.cx.simulate_mouse_down(hand, button, none);
+        desk.cx.simulate_mouse_move(to, button, none);
+        desk.cx.simulate_mouse_up(to, button, none);
+        desk.paint();
+        let turns = std::iter::from_fn(|| events.try_recv().ok());
+        let turns = turns.filter_map(|event| match event {
+            PanelEvent::Turn { knobs, .. } => knobs.first().copied(),
+            _ => None,
+        });
+        match turns.last() {
+            None => assert_eq!(left, 0., "the hand went to the left"),
+            Some((id, now)) => {
+                assert_eq!((id, left), (DELAY, 10.), "{now}");
+                assert!((700. ..960.).contains(&now), "{now}");
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn the_grip_of_human_timing_stands_at_the_latest_time(cx: &mut TestAppContext) {
     let mut desk = open(cx);
     let mut events = desk.cx.events(&desk.panels);

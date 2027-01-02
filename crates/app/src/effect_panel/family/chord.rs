@@ -715,13 +715,15 @@ fn grips(panel: &Panel, cx: &Context<Panel>) -> Div {
     let mut all = Vec::new();
     if let Some((strum, tilt)) = plot.grips() {
         let [strum, tilt] = [strum, tilt].map(|(x, y)| point(px(x), px(y)));
+        // They stand at the notes that one hears, also while a curve moves them.
+        let heard = |id| vec![(id, Numbers(shown.heard).get(id))];
         let scale = plot.clone();
         let value = move |at: Pos| vec![(STRUM, scale.strum(at.x.into()))];
-        let pull = Pull::to("strum".into(), vec![STRUM], strum, value);
+        let pull = Pull::to("strum".into(), vec![STRUM], strum, value).goes_on_from(heard(STRUM));
         all.push(grip_at(params, strum, Way::Across, pull));
         let top = plot.top();
         let value = move |at: Pos| vec![(TILT, pictures::tilt(top, at.y.into()))];
-        let pull = Pull::to("tilt".into(), vec![TILT], tilt, value);
+        let pull = Pull::to("tilt".into(), vec![TILT], tilt, value).goes_on_from(heard(TILT));
         all.push(grip_at(params, tilt, Way::Up, pull));
 
         let mut tilts = look::name(params, tilt, &[TILT]);

@@ -325,10 +325,8 @@ impl Alive for Velocity {
             self.example = example(news.heard);
             self.heard = Some(news.heard.clone());
         }
-        let range = key_range(news.heard);
-        let limits = limits(news.heard);
         let mut added = false;
-        let is_new = self.strikes.hear_each(news, |strike, _| {
+        let is_new = self.strikes.hear_each(news, |strike, chain| {
             let Some(out) = strike.out.first() else {
                 return;
             };
@@ -337,13 +335,16 @@ impl Alive for Velocity {
                 velocity,
                 tick,
             } = strike.note;
-            let inside = range.contains(&key);
+            // A curve can have moved them since.
+            let numbers = chain.map(|chain| chain.knobs_at(tick));
+            let numbers = numbers.as_ref().unwrap_or(news.heard);
+            let inside = key_range(numbers).contains(&key);
             let pair = Pair {
                 key,
                 input: velocity,
                 output: out.velocity,
                 inside,
-                at_limit: inside && limits.contains(&out.velocity),
+                at_limit: inside && limits(numbers).contains(&out.velocity),
             };
             remember(&mut self.played, &mut self.group, tick, pair);
             added = true;

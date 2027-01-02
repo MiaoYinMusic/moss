@@ -334,12 +334,11 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .child(look::grip_at(params, balance, Way::Across, pull))
         .children(grips.into_iter().enumerate().filter_map(|(i, at)| {
             let at = at?;
-            let (start, turn) = (values[&WIDTH], WidthAt::new(values, i));
+            let turn = WidthAt::new(values, i);
             let middle = px(CENTER + aside[i]);
             let pull = Pull::to(WIDTH_KEYS[i].into(), vec![WIDTH], at, move |to| {
-                let is_moved = (to.x - at.x).abs() > px(0.001);
                 let place = f64::from((to.x - middle) / px(TIP));
-                vec![(WIDTH, if is_moved { turn.width(place) } else { start })]
+                vec![(WIDTH, turn.width(place))]
             });
             Some(look::grip_at(params, at, Way::Across, pull))
         }))

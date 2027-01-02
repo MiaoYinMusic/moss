@@ -1,7 +1,7 @@
 //! Exercise names, fields, notices and grips, in both languages.
 
 use super::*;
-use crate::effect_panel::tests::{center, name_in_focus};
+use crate::effect_panel::tests::{center, name_in_focus, tab_until};
 use crate::ui_tests::automation::in_each_language;
 use crate::widgets::parameters::name_of;
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
@@ -64,10 +64,14 @@ fn a_short_name_is_drawn_and_the_whole_one_is_said(cx: &mut TestAppContext) {
     };
     assert_eq!(short.ceil(), width(t!("Low Cut"), cx).ceil());
     assert!(short < width(whole, cx));
-    while cx.update(|w, cx| params.read(cx).focused(w)) != Some(12) {
-        cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
-        paint(cx);
-    }
+    tab_until(
+        cx,
+        |cx| {
+            cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
+            paint(cx);
+        },
+        |cx| cx.update(|w, cx| params.read(cx).focused(w)) == Some(12),
+    );
     assert_eq!(name_in_focus(cx), whole);
 }
 
