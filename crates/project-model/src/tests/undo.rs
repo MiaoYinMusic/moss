@@ -3087,6 +3087,61 @@ fn go_back_after_a_track_was_deleted_can_be_undone() {
     }
 }
 
+fn loop_of(e: &Editor, clip: ClipId) -> (crate::Ticks, crate::Loop) {
+    let clip = e.project().clip(clip).unwrap();
+    (clip.start, clip.looped)
+}
+
+/// Anna does not know yet that Ben has put a section in front. Each time the region comes back, it
+/// is two bars later, and so is the end of its loop.
+#[test]
+fn a_loop_moves_only_once_with_its_region_when_go_back_is_undone_again() {
+    let mut band = Band::new(2);
+    let e = &mut band.editors[0];
+    let track = e.synth_track("Keys");
+    let verse = e.add_song_section("Verse", 2 * BAR).unwrap();
+    band.sync_all();
+    band.editors[1]
+        .copy_song_sections(&[verse], Some(verse))
+        .unwrap();
+    let e = &mut band.editors[0];
+    let clip = e.add_midi_clip(track, 4 * BAR, BAR, "Riff").unwrap();
+    e.delete_clips(&[clip]).unwrap();
+    let without = e.history().last().unwrap().id;
+    undo(e).unwrap();
+    e.loop_clips(&[clip], crate::Loop::Until(8 * BAR)).unwrap();
+    e.go_back_to(without).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[0];
+    for _ in 0..3 {
+        undo(e).unwrap();
+        let place = loop_of(e, clip);
+        assert_eq!(place, (6 * BAR, crate::Loop::Until(10 * BAR)));
+        redo(e).unwrap();
+        assert!(e.project().clip(clip).is_none());
+    }
+}
+
+/// The agent has moved the region and deleted the track on which it was then. To undo both brings
+/// it back with the track first, two bars later with its section, and then to its old place.
+#[test]
+fn a_loop_moves_only_once_with_its_region_when_two_steps_are_undone() {
+    let mut e = editor(0);
+    let [bass, keys] = ["Bass", "Keys"].map(|name| e.synth_track(name));
+    let verse = e.add_song_section("Verse", 2 * BAR).unwrap();
+    let clip = e.add_midi_clip(bass, 4 * BAR, BAR, "Riff").unwrap();
+    e.loop_clips(&[clip], crate::Loop::Until(8 * BAR)).unwrap();
+    let (ids, ()) = as_agent(&mut e, |e| {
+        e.move_clips(&[to(clip, keys, 4 * BAR)]).unwrap();
+        e.delete_tracks(&[keys]).unwrap();
+    });
+    e.copy_song_sections(&[verse], Some(verse)).unwrap();
+    e.undo_agent_changes(&ids, agent(2), 1).unwrap();
+    assert_eq!(e.project().clip(clip).unwrap().track, bass);
+    let place = loop_of(&e, clip);
+    assert_eq!(place, (6 * BAR, crate::Loop::Until(10 * BAR)));
+}
+
 /// Go Back puts the region back on a track that was gone in the song then and is gone now, so the
 /// region is gone, too. That is the same when it is done again.
 #[test]

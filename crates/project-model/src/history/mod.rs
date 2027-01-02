@@ -363,6 +363,14 @@ impl History {
                 .flat_map(|step| step.change.writes.iter().map(|w| (w.object, w.field)))
                 .collect();
             let earlier = self.earlier_values(redo);
+            let places: HashMap<_, _> = (redo.change.writes.iter().zip(&redo.before))
+                .filter_map(|(w, before)| match (&w.value, before) {
+                    (Value::Placement(place), Some(before)) => {
+                        Some((w.object, (place.at, w.origin, before)))
+                    }
+                    _ => None,
+                })
+                .collect();
             for (write, before) in redo.change.writes.iter().zip(&redo.before) {
                 let key = (write.object, write.field);
                 if older.contains(&key) {
@@ -376,7 +384,19 @@ impl History {
                     .filter(|e| e.origin <= id || !undone.includes(e.origin, key))
                     .max_by_key(|e| e.stamp)
                 {
-                    values.insert(key, entry.clone());
+                    let mut entry = entry.clone();
+                    // The undo took the region along with its section, and its loop. The redo has
+                    // put it back where it was, so the loop ends there, too.
+                    if key.1 == Field::LOOP
+                        && let Some((at, origin, before)) = places.get(&key.0)
+                        && let Value::Placement(had_followed) = &before.value
+                        && let Value::Loop(crate::Loop::Until(end)) = &mut entry.value
+                        && before.stamp == entry.stamp
+                        && *origin == Some(before.origin)
+                    {
+                        *end -= had_followed.at - at;
+                    }
+                    values.insert(key, entry);
                 }
             }
         }
@@ -1200,6 +1220,35 @@ impl Editor {
         values
     }
 
+    /// A region can have come back and gone along with its section, and its loop. If its place is
+    /// one from before now, its loop ends as far from there as it did.
+    fn leave_loops(&mut self, values: &[Restored]) {
+        let has_loop: HashSet<_> = { values.iter() }
+            .filter(|v| v.field == Field::LOOP)
+            .map(|v| v.object)
+            .collect();
+        let places = values.iter().filter(|v| v.field == Field::PLACEMENT);
+        for object in places.map(|v| v.object).filter(|o| !has_loop.contains(o)) {
+            let entry = |field| self.document.entry(object, field);
+            if let Some(place) = entry(Field::PLACEMENT)
+                && let Some(end) = entry(Field::LOOP)
+                && let Value::Placement(now) = &place.value
+                && let Value::Loop(crate::Loop::Until(until)) = end.value
+                && place.stamp == end.stamp
+                && place.stamp != place.origin
+                && let Some(step) = self.history.step(place.origin)
+                && let mut writes = step.change.writes.iter()
+                && let Some(was) =
+                    writes.find(|w| (w.object, w.field) == (object, Field::PLACEMENT))
+                && let Value::Placement(was) = &was.value
+            {
+                let until = Value::Loop(crate::Loop::Until(until - (now.at - was.at)));
+                let origin = end.origin;
+                self.put_from(object, Field::LOOP, until, Some(origin));
+            }
+        }
+    }
+
     /// An agent redoes by undoing its undo, so the same must be true as for any undo.
     fn redo_for_agent(
         &mut self,
@@ -1582,6 +1631,7 @@ impl Editor {
             .iter()
             .any(|v| self.is_section(v.object))
             .then(|| self.project.song_sections().to_vec());
+        self.leave_loops(&values);
         for value in values {
             self.put_from(value.object, value.field, value.value, Some(value.origin));
         }
