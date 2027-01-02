@@ -1,6 +1,6 @@
 //! Translate ticks into bars and beats.
 
-use crate::{Ticks, TimeSignature};
+use crate::{TICKS_PER_SHOWN_TICK, TICKS_PER_WHOLE, Ticks, TimeSignature};
 
 /// The time signatures of a project, and the bar lines that follow from them.
 ///
@@ -82,6 +82,40 @@ impl Bars {
             next,
             (tick - section.start) / section.signature.bar_length(),
         )
+    }
+
+    /// A place in the song as bar.beat.sixteenth.tick, all counted from 1 as in the control bar,
+    /// without what is 1 at the end: `17` or `17.3`.
+    pub fn position(&self, tick: Ticks) -> String {
+        const SIXTEENTH: Ticks = TICKS_PER_WHOLE / 16;
+        let tick = tick.max(0);
+        let bar = self.at(tick);
+        let beat = bar.signature.beat_length();
+        let in_beat = (tick - bar.start) % beat;
+        let parts = [
+            bar.index,
+            (tick - bar.start) / beat,
+            in_beat / SIXTEENTH,
+            in_beat % SIXTEENTH / TICKS_PER_SHOWN_TICK,
+        ];
+        let fraction = in_beat % TICKS_PER_SHOWN_TICK;
+        let shown = match fraction {
+            0 => parts
+                .iter()
+                .rposition(|p| *p != 0)
+                .map_or(1, |last| last + 1),
+            _ => parts.len(),
+        };
+        let mut text: Vec<_> = parts[..shown]
+            .iter()
+            .map(|part| (part + 1).to_string())
+            .collect();
+        if fraction > 0 {
+            // A sixteenth of a tick is 0.0625, so these digits are exact.
+            let decimal = (fraction as f64 / TICKS_PER_SHOWN_TICK as f64).to_string();
+            text.push(decimal.trim_start_matches("0.").to_owned());
+        }
+        text.join(".")
     }
 
     /// The bars with the same signature around `tick`. Times before zero belong to the first

@@ -83,6 +83,7 @@ impl ActionRunner {
                 Outcome::Lost => "not_in_the_song",
                 Outcome::Recovered => "recording_brought_back",
                 Outcome::Moved => "other_place",
+                Outcome::Overwritten => "overwritten",
                 Outcome::MadeAgain => "made_again",
             };
             let step = crossing.author.agent.map(|agent| agent.task);

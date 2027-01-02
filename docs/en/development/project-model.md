@@ -298,7 +298,10 @@ If you have already received a collaborator’s move into a stack, undoing stack
 
 | A and B act at the same time | Result |
 | --- | --- |
-| Drag one region to different places | The later placement wins. A single placement value prevents a combination neither chose |
+| Drag one region to different places | The later placement wins. A single placement value prevents a combination neither chose. Moss tells the other person |
+| Set the same volume, send level, pan, gain, mute, name or tempo | The later value wins. Moss tells the other person, and History flags both |
+| Set anything else, such as a fade or the velocity of a note | The later value wins. History flags both |
+| One drags a region and the other moves its section slightly later | The region goes with its section. Moss tells the one who dragged it |
 | Trim opposite ends | Both trims survive |
 | Drag and change gain | Both edits survive |
 | Delete and edit | Deletion wins. Undoing it reveals the edit |
@@ -317,7 +320,7 @@ If you have already received a collaborator’s move into a stack, undoing stack
 | A converts an alias to an independent copy while B edits its notes | The copy contains the notes from before B’s edit. Moss tells B |
 | One rearranges sections while the other adds something later in the song, including markers, chords or time or key signatures, or records there | Both survive. The addition stays put. Moss tells the contributor which section now contains it. A performer sees the notice after recording |
 | One rearranges sections and the other edits an existing chord in a section | When the section moves, the edited chord goes with it. If the section disappears, Moss tells the chord editor that the change did not survive |
-| Both edit the same bar’s key or time signature | The later edit wins. History flags it |
+| Both edit the same bar’s key or time signature | The later edit wins. Moss tells the other person, and History flags both |
 | One edits a key or time signature and the other moves a different section there slightly later | The incoming section supplies its signature. Moss tells the earlier editor that their change has no effect. Undoing the arrangement change restores it |
 | One changes the key inside a section and the other moves another section after it | The key applies until the next key signature, including the incoming section if it has no key of its own. Neither person gets a notice. Doing so would require extra signature writes or many notifications on every move |
 | Both add chords at the same place | Both remain in the document. Each lasts only until the next starts. At equal starts the newer chord appears |
@@ -332,6 +335,22 @@ If you have already received a collaborator’s move into a stack, undoing stack
 **Timestamps** combine server-corrected time with a counter and never fall below the highest time seen. Offline, Moss uses the [last correction](sharing.md#changes-and-files). An inaccurate clock affects which change wins. All copies still converge.
 
 **View repairs never write back to the document.** A merged document can contain inconsistencies, such as a region on a deleted track. The arrangement view handles these with fixed rules and leaves the document alone. An early openDAW approach let each client roll back independently. Copies silently diverged. A later prototype used rules that depend only on the final document [Source].
+
+**Whoever loses a value is told by their own computer.** It has both edits as soon as the other one arrives, whichever the server got first, and compares them after everything else has been taken back or made again ([overwritten.rs](../../../crates/project-model/src/conflicts/overwritten.rs)). Only what the notice can say with both values is told: where a region lies, volume, send level, pan, gain, mute, names, key and time signatures, and the tempo of the song. For all else, a notice could only say that something is different, and it is hard to tell from a step which of its values its author has chosen. The notice names one value and counts the others, and one step makes one notice. Nobody is told about a value that they have undone themselves, that is the same, that somebody had seen and changed before, or that only came along: the half of a region and a joined one have copies of its values, and a section takes places, signatures and the tempo along. An undo is a choice, too, if the other person had seen what it undoes, and with any other undo the value from before counts again. An undo by somebody else can bring a value back in the same way.
+
+**The place of a region is followed back to whoever has chosen it.** Many edits write it once more. Trimming a recording ties it to the timeline there, and when somebody else has moved it, Moss moves it along. Reverse, Stretch, Follow Tempo, Flex and undoing a trim say the place anew. So the notice names the drag because of which a region lies where it does, and the drag that is lost, whatever both have done afterwards.
+
+**What is not told rightly yet:**
+
+- A region lies elsewhere because several drags or trims of a recording were not put together rightly. Nobody is told.
+- Both drag the same recording with X-Fade. Moss takes such a drag for a trim, so the region can end up where neither has put it, and nobody is told.
+- Among three people, somebody splits a region that others change. Whoever loses can get the same notice twice, the second time for the other half. And nobody is told about a change of the half if Moss copies a change of the whole region onto it afterwards.
+- Undoing a trim counts as a drag if the region has another speed or direction now, or the song another tempo. Undo, redo and undo again counts as a new choice, although nothing is different. Then somebody is told who has lost nothing.
+- Among three people, somebody knowingly replaces a value, either with one that its author had before, or with one that is older and never counts. The first does not end the author's choice, so a later edit by a third person gives a false notice. The second does end it, so no notice comes.
+- An agent drags a region and does something else in the same step, the drag has lost to an undo, and then that step is undone. The next drag by somebody else can give a false notice.
+- The winner has also cut, joined or rearranged something, and that is taken back. As long as it is there, it hides the value, and afterwards the value counts as looked at.
+
+**Use Mine is a new edit.** `EditConflict::lost` holds each lost value and the one that replaced it. `Editor::use_mine` ([use_mine.rs](../../../crates/project-model/src/conflicts/use_mine.rs)) writes them again as one step with the usual methods, so frozen tracks and other people’s plug-ins refuse as always. It works only while the values that replaced them are still there, which `Editor::is_replaced` says for the button in each frame. The region goes to the lost place as it is trimmed, stretched and turned round now. `lost` is empty if the notice counts a value that cannot come back this way, because the button would do less than the text says. A closed alternative and an edit of an agent get no button. An agent that wants its value back sets it itself.
 
 ### Taking back and reapplying edits
 

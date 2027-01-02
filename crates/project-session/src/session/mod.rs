@@ -26,7 +26,7 @@ use crate::state::{
     key_of,
 };
 use crate::voice_chat::Call;
-use crate::{FavoritesFile, SAMPLE_RATE, SessionError, Transport};
+use crate::{FavoritesFile, Notice, Offer, SAMPLE_RATE, SessionError, Transport};
 
 type AddedSends = (TrackId, Vec<(TrackId, moss_project_model::SendId)>);
 
@@ -249,7 +249,12 @@ impl Session {
             let why = self.in_place(closed, crossing.text.clone());
             let Some(agent) = &crossing.author.agent else {
                 if is_new {
-                    self.core.notice(why);
+                    // An edit goes into the open alternative, not into the one that this is about.
+                    let can_return = closed.is_none() && !crossing.lost.is_empty();
+                    self.core.notice(match can_return {
+                        true => Notice::offering(why, Offer::UseMine(crossing.lost)),
+                        false => why.into(),
+                    });
                 }
                 continue;
             };

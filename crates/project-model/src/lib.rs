@@ -46,7 +46,7 @@ pub use project::sampler_zones::{
 pub use alternatives::{AllSongs, Alternative};
 pub use change::{Agent, Author, Change, ChangeError, ChangeKind, NEWEST_FORMAT};
 pub use change_table::Document;
-pub use conflicts::{EditConflict, Outcome};
+pub use conflicts::{EditConflict, LostValue, Outcome};
 pub use edit::{
     Apart, AutomationPass, ClipTarget, FilePlace, MAX_SENDS, Moves, NO_CUT, NewControl,
     NewMidiTake, NewNote, NewRecording, NewTake, NewTakes, NewVersion, NoteCopies, OutOfStep,

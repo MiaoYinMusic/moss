@@ -1040,6 +1040,12 @@ fn try_songs(song: fn(u64) -> Partners) -> (usize, usize, usize) {
             partners.tell_story();
             panic!("seed {seed}");
         }
+        // Moss makes these steps, so nobody has chosen what they write.
+        let is_made = |it: &&EditConflict| {
+            let made = ["“Move Section”. Yours was", "“Edit Regions”. Yours was"];
+            it.outcome == Outcome::Overwritten && made.iter().any(|made| it.text.contains(made))
+        };
+        assert_eq!(partners.told.iter().find(is_made), None, "seed {seed}");
         let told: Vec<_> = partners.told.iter().map(|c| c.outcome).collect();
         crossed += usize::from(told.contains(&Outcome::TakenBack));
         clean += usize::from(!told.contains(&Outcome::Both) && !told.contains(&Outcome::Moved));

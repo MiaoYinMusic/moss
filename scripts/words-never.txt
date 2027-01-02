@@ -322,6 +322,10 @@ crates/project-session/src/sounds/import.rs "Give the absolute path of a regular
 crates/project-session/src/sounds/sampler.rs "Give absolute frame positions inside the sample range."
 
 # Values with their units, and a group of controls whose name no menu shows.
+crates/project-model/src/conflicts/overwritten.rs "+{value:.1} dB"
+crates/project-model/src/conflicts/overwritten.rs "0.0 dB"
+crates/project-model/src/conflicts/overwritten.rs "−{:.1} dB"
+crates/project-model/src/conflicts/overwritten.rs "−∞ dB"
 crates/project-session/src/automation.rs "+{value:.1} dB"
 crates/project-session/src/automation.rs "0.0 dB"
 crates/project-session/src/automation.rs "Main"

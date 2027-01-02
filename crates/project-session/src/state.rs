@@ -9,7 +9,7 @@ use moss_audio_engine::{Engine, TrackKey};
 use moss_media_files::Store;
 use moss_plugin_host::KeyPress;
 use moss_project_model::{
-    Automated, ChangeId, ClipId, Dirty, EditError, Editor, FileHash, InputChannels,
+    Automated, ChangeId, ClipId, Dirty, EditError, Editor, FileHash, InputChannels, LostValue,
     OverlappingAudio, OverlappingMidi, PersonId, Project, SlotId, Ticks, TrackId, TrackKind,
 };
 
@@ -163,7 +163,7 @@ pub struct Changed {
 }
 
 /// Something to tell the user.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Notice {
     /// A whole sentence, or several.
     pub text: String,
@@ -171,7 +171,7 @@ pub struct Notice {
 }
 
 /// What a notice offers to do about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Offer {
     /// See [`Session::monitor_anyway`](crate::Session::monitor_anyway).
     MonitorAnyway,
@@ -181,6 +181,9 @@ pub enum Offer {
     FreezeAgain,
     /// Somebody else has deleted it.
     RestoreAlternative(ChangeId),
+    /// Somebody else has replaced these at the same moment. See
+    /// [`Editor::use_mine`](moss_project_model::Editor::use_mine).
+    UseMine(Vec<LostValue>),
 }
 
 impl Notice {

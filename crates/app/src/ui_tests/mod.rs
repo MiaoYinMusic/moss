@@ -27,6 +27,7 @@ mod stacks;
 mod takes;
 mod title_row;
 mod together;
+mod use_mine;
 mod wave_presets;
 mod wave_synth;
 pub(crate) mod zoom;

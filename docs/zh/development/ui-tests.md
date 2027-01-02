@@ -307,6 +307,7 @@ cargo run --offline --locked -p moss-midi-input --example virtual_keyboard -- "K
 | `takes` | 录音、分段菜单、文件夹遮挡、末圈波形和补录 | during.png、menu.png、overlap.png、loop.png、punched.png |
 | `templates` | 把歌曲存成模板、替换模板、从启动窗口开始项目、在那里改名、移到废纸篓前先问 | dialog.png、begun.png、start.png、menu.png、rename.png |
 | `tracks` | 多选、移动、推子联动、接线、录音启用和导出 | selected.png、moved.png、faders.png、routed.png、armed.png、export.png |
+| `use-mine` | 两人断开时拖动同一个片段，也改同一个音量。不管谁先谁后，没有生效的一方都收到通知，点“使用我的”就拿回自己的值。这个值再改一次，按钮就消失 | ben/told.png、back.png、volume.png、anna/nothing.png、small.png、list.png、gone.png |
 | `wave-synth` | 尚未完成的 Wave Synth 的窗口，运行器用 `MOSS_WAVE_SYNTH=1` 打开它。甲选波表、转动位置、设滤音器和包络、画一个 LFO、用 Escape 返回，再重新打开歌曲。乙用中文看每一页。然后甲把 LFO 1 拖到位置上，乙同时转动它；甲在播放时换十个预置，把 Reverb 移到 Drive 前面，其余都用键盘：矩阵里加一个调制、搜索、存一个自己的预置。文字都不能被截断，两边都要看到位置旋钮外的弧线 | anna/1-sound.png 到 11-save.png，ben/sound.png、每页一张、tables.png、macro.png、ring.png、small.png |
 | `who-is-where` | A 去另一个备选。B 在“成员”里看到她在哪里，点“前往”就打开它，歌曲继续播放。“一起”在那里是灰色的，回到主版本又能用。A 删除 B 所在的备选，B 从消息里恢复它 | one-song.png、main.png、away.png、ben/card.png、gray.png、help.png、deleted.png、restored.png、narrow.png |
 | `window-size` | 关闭并重新打开一首歌十次，故事自己检查窗口每次都一样大。改了项目窗口以后，还要在 Mac 上加 `MOSS_DRIVE_VISIBLE=1` 跑一次，因为隐藏的窗口没有标题栏 | first.png、last.png |

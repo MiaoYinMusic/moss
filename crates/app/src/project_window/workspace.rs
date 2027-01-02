@@ -982,6 +982,7 @@ impl Workspace {
             Offer::Unfreeze(tracks) => tracks.iter().any(|id| session.editor().is_frozen(*id)),
             Offer::FreezeAgain => !session.changed_since_freeze().is_empty(),
             Offer::RestoreAlternative(id) => session.editor().alternative_deleted_by(*id).is_some(),
+            Offer::UseMine(lost) => session.editor().is_replaced(lost),
         }
     }
 
@@ -992,6 +993,7 @@ impl Workspace {
             Offer::Unfreeze(_) => t!("Unfreeze").into(),
             Offer::FreezeAgain => freeze_again(self.session().changed_since_freeze().len()),
             Offer::RestoreAlternative(_) => t!("Restore").into(),
+            Offer::UseMine(_) => t!("Use Mine").into(),
         }
     }
 
@@ -1005,6 +1007,9 @@ impl Workspace {
             Offer::FreezeAgain => self.freeze_changed(cx),
             Offer::RestoreAlternative(id) => {
                 self.change(cx, |session| session.restore_alternative(*id));
+            }
+            Offer::UseMine(lost) => {
+                self.edit(cx, |editor| editor.use_mine(lost));
             }
         }
     }
