@@ -86,7 +86,7 @@ use crate::project_window::share_dialog::{ShareDialog, ShareEvent};
 use crate::project_window::template_dialog::TemplateDialog;
 use crate::project_window::together_popup::TogetherPopup;
 use crate::project_window::track_dialogs::Dialog;
-use crate::project_window::workspace::{Command, Workspace};
+use crate::project_window::workspace::{Command, RegionsChosen, Workspace};
 use crate::timeline::global_tracks::{EditTempo, RenameGlobal};
 use crate::timeline::{Copied, Gesture, OpenEditor, Timeline};
 use crate::widgets::{Floating, Menus};
@@ -279,6 +279,10 @@ impl ProjectWindow {
                 }
             }
             cx.notify();
+        })
+        .detach();
+        cx.subscribe(&document, |this, _, _: &RegionsChosen, cx| {
+            (this.effects.panels).update(cx, |panels, cx| panels.end_copy_keys(cx));
         })
         .detach();
         // Everything that the timeline changes by itself also shows in the bars.

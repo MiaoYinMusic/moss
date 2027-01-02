@@ -45,6 +45,36 @@ pub(in crate::effect_panel::family) fn held(key: u8, from: f64, to: f64) -> Play
     }
 }
 
+/// The chain of a song with these numbers in which a curve takes one of them from one place on
+/// its knob to another at the first beat.
+#[cfg(test)]
+pub(in crate::effect_panel::family) fn jumping(
+    effect: MidiEffect,
+    own: &[(u16, f64)],
+    knob: u16,
+    [from, to]: [f64; 2],
+) -> MidiChain {
+    use moss_project_model::{Automated, Editor, Person, PersonId, TrackKind};
+    let mut editor = Editor::in_memory(Person {
+        id: PersonId::from_raw(1),
+        name: String::new(),
+        colour: None,
+    });
+    let track = editor.add_track(TrackKind::Instrument, "Keys", None);
+    let slot = editor.insert_midi_effect(track.unwrap(), effect, None);
+    let slot = slot.unwrap();
+    let own: Vec<_> = own.iter().map(|(id, value)| (*id, Some(*value))).collect();
+    editor.turn_knobs(slot, &own).unwrap();
+    let beat = TICKS_PER_QUARTER;
+    let points = [(0, from), (beat - 1, from), (beat, to)];
+    editor
+        .add_points(Automated::Knob(slot, knob), &points)
+        .unwrap();
+    let project = editor.project();
+    let chain = project.midi_chain_of(project.slot(slot).unwrap(), |_| None, None);
+    chain.unwrap()
+}
+
 /// A chord played by hand, with small gaps between its strikes.
 #[cfg(test)]
 pub(in crate::effect_panel::family) fn staggered_chord() -> [(Ticks, MidiInput); 6] {

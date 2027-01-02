@@ -330,8 +330,6 @@ impl Effects {
             | PanelEvent::Reassign { .. }
             | PanelEvent::MoveEffect { .. }
             | PanelEvent::NameMacro { .. }
-            | PanelEvent::NamePreset { .. }
-            | PanelEvent::SavePreset { .. }
             | PanelEvent::ChangeKnobs { .. }
             | PanelEvent::ChangeVoice { .. }
             | PanelEvent::LoadPreset { .. }
@@ -345,6 +343,10 @@ impl Effects {
             | PanelEvent::HoldSlices(..)
             | PanelEvent::Loop { .. } => session.keep_tried()?,
             PanelEvent::TryPreset { .. }
+            // Keeps it as soon as the file is there.
+            | PanelEvent::SavePreset { .. }
+            // To rename a file is no choice of its sound, so its trial goes on.
+            | PanelEvent::NamePreset { .. }
             | PanelEvent::Complain(..)
             | PanelEvent::KeepTried { .. }
             | PanelEvent::Play(..)
@@ -506,12 +508,12 @@ impl Effects {
                 } => {
                     let slot = SlotId::from_raw(*slot);
                     session
-                        .save_instrument_preset(slot, name, category, None, *replace)
+                        .save_heard_preset(slot, name, category, *replace)
                         .map(drop)
                 }
                 PanelEvent::NamePreset { slot, name } => {
                     let slot = SlotId::from_raw(*slot);
-                    Ok(session.edit(|e| e.name_preset(slot, name)).map(drop)?)
+                    session.follow_renamed_preset(slot, name)
                 }
                 PanelEvent::LetGo { slot, knobs } => {
                     session.drop_hold(SlotId::from_raw(*slot), knobs);

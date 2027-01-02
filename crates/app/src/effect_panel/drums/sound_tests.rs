@@ -4,7 +4,7 @@ use super::sounds::{GROUPS, KITS, SOUNDS, kits, of_pad};
 use super::tests::*;
 use super::*;
 use crate::effect_panel::family::tests::{key, page_key};
-use crate::effect_panel::tests::{center, click, line_in_focus, name_in_focus};
+use crate::effect_panel::tests::{center, click, line_in_focus, name_in_focus, tab_until};
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use moss_project_model::UndoScope;
 use moss_project_session::drums::NAMES;
@@ -313,9 +313,11 @@ fn a_pasted_pad_keeps_its_key(cx: &mut TestAppContext) {
 #[gpui::test]
 fn one_copies_a_pad_with_the_keys_alone(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
-    while name_in_focus(cx) != "Kit" {
-        stand.press("tab", cx);
-    }
+    tab_until(
+        cx,
+        |cx| drop(stand.press("tab", cx)),
+        |cx| name_in_focus(cx) == "Kit",
+    );
     let keys = ["cmd-c", "ctrl-c"][usize::from(!cfg!(target_os = "macos"))];
     cx.simulate_keystrokes(keys);
     cx.simulate_keystrokes("right right");
@@ -420,9 +422,11 @@ fn a_friend_loads_a_kit_while_the_menu_is_open(cx: &mut TestAppContext) {
 fn the_keys_go_back_to_the_button(cx: &mut TestAppContext) {
     for layout in SIZES {
         let (mut stand, cx) = Stand::new(cx, layout);
-        while name_in_focus(cx) != "Sound" {
-            stand.press("tab", cx);
-        }
+        tab_until(
+            cx,
+            |cx| drop(stand.press("tab", cx)),
+            |cx| name_in_focus(cx) == "Sound",
+        );
         stand.press("enter", cx);
         stand.settle(cx);
         assert!(stand.has_card(&SOUNDS, cx));
@@ -569,9 +573,11 @@ fn a_pad_menu_opens_without_striking_the_pad(cx: &mut TestAppContext) {
     assert_eq!(choose_sound(&mut stand, cx), SNARE);
     stand.escape(cx);
 
-    while name_in_focus(cx) != "Kit" {
-        stand.press("tab", cx);
-    }
+    tab_until(
+        cx,
+        |cx| drop(stand.press("tab", cx)),
+        |cx| name_in_focus(cx) == "Kit",
+    );
     cx.simulate_keystrokes("right");
     #[cfg(target_os = "macos")]
     cx.simulate_keystrokes("ctrl-enter");

@@ -92,7 +92,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 `db` 从 −36 到 12，0 是原来的音量。都返回 `status`、`my_microphone` 和 `people`，每人有 `name`、`microphone`、`talking`、`db` 和 `silent`。
 
-`status` 为 `ready` 时可以通话，其余是 `not_shared`、`this_mac_only`（只在这台 Mac 上共享，没有通话）、`connecting`、`left`（这台 Mac 关掉了“收听通话”）、`server_too_old`、`full` 和 `unavailable`（在 Linux 上还不能通话）。
+`status` 为 `ready` 时可以通话，其余是 `not_shared`、`this_mac_only`（只在这台 Mac 上共享，没有通话）、`connecting`、`left`（这台 Mac 关掉了“收听通话”）、`server_too_old`、`full` 和 `unavailable`（在 Linux 上还不能通话）。在 Windows 上也还不能通话，不管那里的 `status` 写什么。
 
 能关本人的麦克风，不能打开，也没有别的操作能打开。音量只在本机生效，不进项目，不能撤销。
 
@@ -121,7 +121,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 
 这个智能体第一次交这个路径时，Moss 在窗口里问本人，答应后才复制、检查和安装。新版本要保留旧版本的每个编号。一次检查一个，最多再排八个。
 
-`add` 的答复里有一个 `key`，除非你带的钥匙本人已经允许过。只有这个答复里有，因为同名的其他连接也能读这个任务。本人答应这个任务后，钥匙才算数。以后从这个路径交每个新版本都带上它，本人还没回答时也带，下一次会话也一样：`{"action":"add","path":"/…/Name.clap","key":"…"}`。Moss 按这把钥匙认智能体，不按名字。同名的另一个客户端，或者没带钥匙的同一个智能体，都要再问一次。本人在新路径上也答应之后，同一把钥匙也能用在那里。Moss 0.2.8 和更早的版本允许过的智能体还没有钥匙，下一次交新版本时再问一次。
+`add` 的答复里有一个 `key`，除非你带的钥匙本人已经允许过，或者属于一个还在等待的任务。只有这个答复里有，因为同名的其他连接也能读这个任务。本人答应这个任务后，钥匙才算数。以后从这个路径交每个新版本都带上它，本人还没回答时也带，下一次会话也一样：`{"action":"add","path":"/…/Name.clap","key":"…"}`。Moss 按这把钥匙认智能体，不按名字。同名的另一个客户端，或者没带钥匙的同一个智能体，都要再问一次。本人在新路径上也答应之后，同一把钥匙也能用在那里。Moss 0.2.8 和更早的版本允许过的智能体还没有钥匙，下一次交新版本时再问一次。
 
 结果里每个插件有名字、编号、最多 40 个参数、试过和该试的参数个数（`parameters_swept`、`parameters_eligible`）、电平、延迟、处理每块所占的时间比例（`mean_block_fraction`、`worst_block_fraction`）、`problems`（不改就装不上）和 `remarks`（可以装，但值得看），崩溃时有 `ended`、`step` 和 `stderr`。`replaced` 是换成新版本的正在用的份数。
 
@@ -146,7 +146,7 @@ Moss 的工具只返回文字和数字，智能体听不见声音，所以由 Mo
 - 智能体和人走同一个编辑入口，遵守同样的插件归属规则。
 - 安装原生插件需要本人在窗口同意。智能体不能通过 MCP 打开通话里的麦克风、发邀请或把音频导出到任意目录。
 - 智能体只在打开的项目里工作，不能打开别的项目，也不能从模板开始新项目。`save_template` 只写进存放模板的文件夹，给的是名字，不是路径。
-- 智能体不能开始录音、删除电脑上的文件，或改设置窗口里的选项（键盘移调除外）。`arm_tracks`、`monitor_tracks`、`set_track_inputs` 和 `transport` 的 `set_punch_range`、`overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。`edit_preset` 可以把任何自带设备的一个[预置文件](editing.md#预置)移到废纸篓。
+- 智能体不能开始录音、删除电脑上的文件，或改设置窗口里的选项（键盘移调除外）。`arm_tracks`、`monitor_tracks`、`set_track_inputs` 和 `transport` 的 `set_punch_range`、`overlapping_audio`、`overlapping_midi` 只准备录音，要由人按下录音。`favorites` 只改插件的星标和分组。`plugin` 的 `remove` 只把 Moss 自己复制的那一份插件移到废纸篓，原来的文件还在。`edit_preset` 可以把用户自己的[预置文件](editing.md#预置)移到废纸篓（Windows 上还不行）。
 
 只导入用户明确指定的文件，共享项目会把文件传给搭档。
 

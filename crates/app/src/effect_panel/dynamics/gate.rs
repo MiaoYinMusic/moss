@@ -441,11 +441,7 @@ fn grips(params: &Parameters, layout: Layout, seen: f32, key: bool) -> Div {
         Pull::to(key, vec![id], from, move |to| {
             let by = to - from;
             let value = if let Some((map, offset)) = map {
-                if by.x == px(0.) {
-                    start
-                } else {
-                    map.turn(start + offset, by.x) - offset
-                }
+                map.turn(start + offset, by.x) - offset
             } else {
                 let db = f64::from(by.y / px(HIGH) * seen);
                 start + if id == THRESHOLD { -db } else { db }

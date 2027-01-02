@@ -354,12 +354,7 @@ impl Cell {
             Pos::default(),
             move |travel| {
                 let way = f64::from((travel.x - travel.y) / px(160.));
-                let value = if way == 0. {
-                    value
-                } else {
-                    p.from_unit((unit + way).clamp(0., 1.))
-                };
-                vec![(id, value)]
+                vec![(id, p.from_unit((unit + way).clamp(0., 1.)))]
             },
         )
         .says(format!("{name} · {value_text}"));

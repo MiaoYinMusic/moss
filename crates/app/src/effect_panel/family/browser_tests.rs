@@ -1,7 +1,7 @@
 //! Exercise the shared preset browser with hidden panels and an offline session.
 
 use super::*;
-use crate::effect_panel::tests::{center, double, name_in_focus};
+use crate::effect_panel::tests::{center, double, name_in_focus, tab_until};
 use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{SlotId, TrackKind, UndoScope};
@@ -1355,6 +1355,96 @@ fn only_a_name_makes_save_as_keep_what_somebody_tries(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_file_that_cannot_be_written_leaves_the_trial_and_the_history(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    let folder = rig.borrow().instrument_presets().files(REVERB);
+    let obstruction = folder.join("Copper.new");
+    std::fs::create_dir(&obstruction).unwrap();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let steps = rig.borrow().editor().history_len();
+    let before = written(&rig, slot);
+    let song = Some(rig.clone());
+    let (_, cx) = open(cx, initial, &reverb::REVERB, Layout::EFFECT, song);
+    click(cx, "preset-name");
+    cx.simulate_input("halo");
+    paint(cx);
+    click(cx, line(&rig, "Halo Verse"));
+    let tried = heard(&rig, slot);
+    click(cx, "preset-save-as");
+    cx.simulate_input("Copper");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert!(cx.debug_bounds("preset-problem").is_some());
+    assert_eq!(rig.borrow().slot_tried(), Some(slot));
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    assert_eq!(
+        (written(&rig, slot), heard(&rig, slot)),
+        (before, tried.clone())
+    );
+
+    // The same name again, and now the song gets it.
+    std::fs::remove_dir(obstruction).unwrap();
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(rig.borrow().slot_tried(), None);
+    let now = written(&rig, slot);
+    assert_eq!((now.name.as_str(), &now.knobs), ("Copper", &tried.knobs));
+    let files = rig.borrow().instrument_presets();
+    assert!(!files.named(REVERB, "Copper").unwrap().differs_from(&now));
+    rig.borrow_mut().close();
+}
+
+/// It is about the file, so the song has nothing of it until somebody takes the sound.
+#[gpui::test]
+fn renaming_what_somebody_tries_does_not_keep_it(cx: &mut TestAppContext) {
+    let (rig, slot) = reverb();
+    cx.update(|cx| library::install(&rig.borrow().profile, cx));
+    let initial = data(&rig.borrow(), slot);
+    let steps = rig.borrow().editor().history_len();
+    let before = written(&rig, slot);
+    let song = Some(rig.clone());
+    let (view, cx) = open(cx, initial, &reverb::REVERB, Layout::EFFECT, song);
+    click(cx, "preset-name");
+    cx.simulate_input("halo");
+    paint(cx);
+    click(cx, line(&rig, "Halo Verse"));
+    let tried = heard(&rig, slot);
+    // The same preset gets another sound in the window of another song.
+    let file = |name: &str| {
+        let files = rig.borrow().instrument_presets();
+        files
+            .named(REVERB, name)
+            .unwrap()
+            .file()
+            .unwrap()
+            .to_owned()
+    };
+    std::fs::copy(file("Close Booth"), file("Halo Verse")).unwrap();
+    let panel = cx.read(|cx| view.read(cx).get(slot.raw()).unwrap().panel.clone());
+    cx.update(|w, cx| {
+        panel.update(cx, |p, cx| p.open_form(Some("Halo Verse".into()), w, cx));
+    });
+    paint(cx);
+    cx.simulate_keystrokes(&crate::commands::pressed("cmd-a"));
+    cx.simulate_input("Copper");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    let files = rig.borrow().instrument_presets();
+    assert!(files.named(REVERB, "Halo Verse").is_err());
+    assert_eq!(rig.borrow().slot_tried(), Some(slot));
+    assert_eq!(rig.borrow().editor().history_len(), steps);
+    assert_eq!(written(&rig, slot), before);
+    let now = heard(&rig, slot);
+    assert_eq!((now.name.as_str(), &now.knobs), ("Copper", &tried.knobs));
+    // Taking it is one step, with the new name.
+    rig.borrow_mut().keep_tried().unwrap();
+    assert_eq!(written(&rig, slot), now);
+    assert_eq!(rig.borrow().editor().history_len(), steps + 1);
+    rig.borrow_mut().close();
+}
+
+#[gpui::test]
 fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppContext) {
     let (rig, slot) = reverb();
     cx.update(|cx| library::install(&rig.borrow().profile, cx));
@@ -1373,7 +1463,13 @@ fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppConte
     };
     click(cx, "preset-name");
     // The buttons of the browser are stops, too.
-    while press(cx, "tab") != "Save As…" {}
+    tab_until(
+        cx,
+        |cx| {
+            press(cx, "tab");
+        },
+        |cx| name_in_focus(cx) == "Save As…",
+    );
     for (way, typed) in [("enter", "halo"), ("escape", " verse")] {
         if way == "escape" {
             click(cx, "preset-save-as");

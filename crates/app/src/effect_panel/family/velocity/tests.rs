@@ -3,7 +3,7 @@
 use super::*;
 use family::{homes, homes::Look};
 use gpui::{Modifiers, MouseButton, Pixels, TestAppContext};
-use midi::bench::{Bench, held, staggered_chord};
+use midi::bench::{Bench, held, jumping, staggered_chord};
 use moss_effects::Kind;
 use moss_project_model::UndoScope;
 
@@ -756,6 +756,26 @@ fn a_strike_stays_as_it_was_played_when_a_knob_turns(cx: &mut TestAppContext) {
         assert_eq!((b.output, b.inside), (after, false));
     });
     assert!(desk.cx.debug_bounds("velocity-pass-through").is_some());
+}
+
+/// The window hears of the strike only after a curve has gone on.
+#[test]
+fn an_earlier_strike_has_the_range_and_the_limits_of_its_own_time() {
+    for (knob, [from, to], now) in [(HIGH, [1., 0.], 0.), (MAXIMUM, [0., 1.], 127.)] {
+        let mut bench = Bench::new(MidiEffect::Velocity, &[]);
+        bench.song = Some(jumping(MidiEffect::Velocity, &[], knob, [from, to]));
+        bench.notes = vec![held(60, 0., 2.)];
+        let mut own = Velocity::default();
+        own.hear(&bench.news(), Open::default());
+        bench.values.insert(knob, now);
+        bench.play_to(1.1);
+        own.hear(&bench.news(), Open::default());
+        let [pair] = own.pairs(State::Playing) else {
+            panic!("one strike");
+        };
+        assert!(pair.inside, "{knob}");
+        assert_eq!(pair.at_limit, knob == MAXIMUM, "{knob}");
+    }
 }
 
 #[gpui::test]

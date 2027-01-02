@@ -2664,6 +2664,7 @@ fn a_light_comes_out_as_it_went_in() {
         for (passed, kind) in [
             (0, MidiLightKind::Step(0)),
             (0, MidiLightKind::Clear),
+            (0, MidiLightKind::RegionEnd),
             (3, MidiLightKind::Begins),
             (7, MidiLightKind::Step(MIDI_STEPS - 1)),
             (
@@ -2857,6 +2858,7 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
     let mut player = MidiPlayer::default();
     let mut cursor = 0;
     let mut held = Vec::new();
+    let mut is_end = false;
     // How many lights have come, and what a window shows after them.
     let mut seen = |player: &mut MidiPlayer, until, playing| {
         player.run_lit(&score, until, playing, &[], Some(&lights), |_, _, _| {});
@@ -2864,7 +2866,10 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
         lights.read(&mut cursor, |light| {
             count += 1;
             match light.kind {
-                MidiLightKind::Clear => held.clear(),
+                MidiLightKind::Clear | MidiLightKind::RegionEnd => {
+                    is_end = light.kind == MidiLightKind::RegionEnd;
+                    held.clear();
+                }
                 MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity }
                     if velocity != 0 =>
                 {
@@ -2892,6 +2897,7 @@ fn after_a_stop_or_a_jump_the_lights_say_what_sounds() {
     player.position(&score, Q, true, Some(9), sounding);
     assert_eq!(seen(&mut player, BAR, true), (7, chord));
     assert_eq!(seen(&mut player, BAR + 1, true), (1, vec![]));
+    assert!(is_end, "the player has not stopped or jumped");
 }
 
 #[test]

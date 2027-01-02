@@ -69,6 +69,20 @@ fn the_strum_lights_one_key_after_the_other(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_voice_that_is_turned_while_its_chord_sounds_stays_lit(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[]);
+    desk.bench.notes = vec![held(60, 0., 4.)];
+    desk.play_to(1.);
+    let before = desk.lit();
+    assert_eq!(before, desk.heard_at(1.));
+    desk.bench.values.insert(VOICES[0], 5.);
+    desk.bench.play_from(1.);
+    desk.hear();
+    assert_ne!(desk.heard_at(1.), before);
+    assert_eq!(desk.lit(), desk.heard_at(1.));
+}
+
+#[gpui::test]
 fn a_key_outside_goes_straight_through(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[(RANGE[0], 48.), (RANGE[1], 72.), (STRUM, 300.)]);
     desk.bench.notes = vec![held(76, 0., 2.)];

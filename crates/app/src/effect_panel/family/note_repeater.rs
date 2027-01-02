@@ -337,13 +337,17 @@ impl Alive for Repeater {
             .chain()
             .unwrap_or_else(|| MidiChain::alone(EFFECT, news.heard));
         let chain = song.clone().with_knobs(news.heard);
-        let [low, high] = key_range(news.heard);
-        let inside = |key| (low..=high).contains(&key);
-        let mut has_echoes = (self.played.as_ref()).is_some_and(|row| inside(row.strike.key));
+        // A strike meets the numbers of its own time. A curve can have moved them since.
+        let inside = |key, tick| {
+            let [low, high] = key_range(&song.knobs_at(tick));
+            (low..=high).contains(&key)
+        };
+        let played = self.played.as_ref().map(|row| row.strike);
+        let mut has_echoes = played.is_some_and(|strike| inside(strike.key, strike.start));
         let mut newest = None;
         // One that only passes through does not take the echoes of another one away.
         let mut take = |note: Down| {
-            let is_inside = inside(note.key);
+            let is_inside = inside(note.key, note.tick);
             if is_inside || !has_echoes {
                 newest = Some(note);
             }
@@ -358,7 +362,6 @@ impl Alive for Repeater {
         }
         // The echoes of a strike are fixed when it comes. A curve that goes on changes the next.
         let edited = self.song.as_ref() != Some(&song);
-        self.song = Some(song);
         // Strikes keeps note-ons, so the live row keeps the example length from the strike.
         // Under a hand the picture can light up again, but its grips have to stay. Another note
         // waits until the hand lets go.
@@ -373,15 +376,10 @@ impl Alive for Repeater {
         });
         let made = strike.or(remake);
         if let Some((key, velocity, tick, length)) = made {
-            self.played = Some(Row::new(
-                &self.chain,
-                news.heard,
-                key,
-                velocity,
-                tick,
-                |_| length,
-            ));
+            let numbers = song.knobs_at(tick);
+            self.played = Some(Row::new(&song, &numbers, key, velocity, tick, |_| length));
         }
+        self.song = Some(song);
         self.pitched = number(news.heard, PITCH) != 0;
         let tick = self.row(self.state(true)).strike.start;
         let meter = news.ask.bars().at(tick).signature;

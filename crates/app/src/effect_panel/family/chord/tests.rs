@@ -7,7 +7,7 @@ use midi::bench::held;
 use parts::notes::{Look, Marks};
 use pictures::{Plot, marks_above, marks_below};
 
-const DEVICE: Face = Face::Midi(MidiEffect::Chord);
+pub(super) const DEVICE: Face = Face::Midi(MidiEffect::Chord);
 
 pub(super) type Desk<'a> = midi::desk::Desk<'a, Chords>;
 

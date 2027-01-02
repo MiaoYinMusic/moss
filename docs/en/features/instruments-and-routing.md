@@ -58,7 +58,7 @@ In Synth, drag the first and last points of the Amp or Filter envelope for attac
 
 ### Use Drums
 
-Click the name of the kit to load one of 14 kits, or step through them with the arrows beside it. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
+Click the name of the kit to choose one of 14 kits. A click tries a kit, Return keeps it and Escape brings the old one back. Or step through them with the arrows beside it. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
 
 In a song with these Drums, use the same version of Moss together. Older versions know only Tune, Decay, Tone, Level and Pan of each pad. A kit loaded there turns these five and leaves all other knobs, so what you hear is neither the old kit nor the new one. Load a kit here to set everything again.
 
@@ -87,6 +87,7 @@ In a song with these Drums, use the same version of Moss together. Older version
 - **Mix** shows Level, Pan and Room of all pads together. Drag a bar sideways.
 - **Click the name beside Sound to try another one.** Sounds has 32, and Kits has this pad of each kit with all its knobs. The arrow keys go through the list, and you hear each one, in the song or, if it stands still, alone. Return keeps it. Escape brings the old one back. Reset Pad sets the pad as in the loaded kit.
 - **Right-click a pad** to copy, paste or reset it, or Option-drag it onto another one. A pasted pad keeps its key. ⌘Z takes a chosen, pasted or reset sound back.
+- **After a click on a pad**, Cmd-C and Cmd-V copy and paste this pad. All other keys, such as Space, Delete and those of Musical Typing, work as before the click. Click or select anything else, and Cmd-C copies the selected region again.
 - With the keyboard, press Tab until the pads have the frame. The arrow keys choose a pad, Return strikes it, and Cmd-C and Cmd-V copy and paste it.
 
 What the knobs do:

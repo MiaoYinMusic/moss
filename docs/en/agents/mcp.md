@@ -92,7 +92,7 @@ Use `call` for the project’s voice chat. Set `action` to `look`, `mute_microph
 
 `db` ranges from −36 to 12. Use 0 for the original volume. All three actions return `status`, `my_microphone` and `people`. Each person has `name`, `microphone`, `talking`, `db` and `silent`.
 
-Voice chat is available when `status` is `ready`. Other values are `not_shared`, `this_mac_only` (shared on this Mac only, so there is no call), `connecting`, `left` (Hear the call is off on this Mac), `server_too_old`, `full` and `unavailable` (no calls on Linux yet).
+Voice chat is available when `status` is `ready`. Other values are `not_shared`, `this_mac_only` (shared on this Mac only, so there is no call), `connecting`, `left` (Hear the call is off on this Mac), `server_too_old`, `full` and `unavailable` (no calls on Linux yet). There are no calls on Windows yet either, whatever `status` says there.
 
 An agent can mute the local microphone. No action can turn it on. Volume changes apply only on this Mac, stay outside the project and can’t be undone.
 
@@ -121,7 +121,7 @@ Submit a build with `{"action":"add","path":"/…/Name.clap"}`. You get a job nu
 
 The first time this agent submits this path, Moss asks the person in the window. Only after approval does Moss copy, check and install the build. New versions must retain every previous plug-in ID. Moss checks one submission at a time and queues up to eight more.
 
-The answer to `add` has a `key` unless you sent one that the person has allowed. Only this answer has it, because other connections with the same name can read the job. The key counts once the person allows the job. Send it with every later build from this path, also while the person has not answered yet, and in later sessions: `{"action":"add","path":"/…/Name.clap","key":"…"}`. Moss knows the agent by this key, not by its name. Another client with the same name, or the same agent without its key, has to ask again. A key also works for a new path once the person allows it there. Agents allowed by Moss 0.2.8 or earlier have no key yet. Their next build asks once more.
+The answer to `add` has a `key` unless you sent one that the person has allowed or that a waiting job has. Only this answer has it, because other connections with the same name can read the job. The key counts once the person allows the job. Send it with every later build from this path, also while the person has not answered yet, and in later sessions: `{"action":"add","path":"/…/Name.clap","key":"…"}`. Moss knows the agent by this key, not by its name. Another client with the same name, or the same agent without its key, has to ask again. A key also works for a new path once the person allows it there. Agents allowed by Moss 0.2.8 or earlier have no key yet. Their next build asks once more.
 
 Each plug-in result includes the name, ID, up to 40 parameters, tested and eligible counts (`parameters_swept` and `parameters_eligible`), level, latency, processing load as a fraction of the block time (`mean_block_fraction` and `worst_block_fraction`), `problems` that block installation and `remarks` worth reviewing. A crash adds `ended`, `step` and `stderr`. The `replaced` count tells you how many active instances switched to the new version.
 
@@ -146,7 +146,7 @@ Cancelling a template save while it copies leaves the old template in place. Onc
 - Agents and people use the same editing interface and follow the same plug-in ownership rules.
 - Installing a native plug-in requires approval in the window. MCP gives agents no way to turn on the microphone in a call, send invitations or export audio to arbitrary directories.
 - Agents work only in the open project. They cannot open another, or begin one from a template. `save_template` writes only into the folder for templates, under a name and not a path.
-- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place. `edit_preset` can move a [preset file](editing.md#presets) of any built-in device to the Trash.
+- Agents can’t start recording, delete files from the computer or change options in Settings other than Keyboard Transpose. `arm_tracks`, `monitor_tracks`, `set_track_inputs` and the `transport` actions `set_punch_range`, `overlapping_audio` and `overlapping_midi` prepare for recording. A person must start recording. `favorites` changes only the stars and groups of plug-ins. The `remove` action of `plugin` moves only the Moss copy to the Trash. The original stays in place. `edit_preset` can move a person’s own [preset file](editing.md#presets) to the Trash, not on Windows yet.
 
 Import only files the person explicitly specifies. A shared project sends those files to the collaborator.
 

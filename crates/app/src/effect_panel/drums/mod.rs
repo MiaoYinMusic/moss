@@ -226,11 +226,20 @@ fn pads(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Stateful<Div> {
             }
         };
         let face = parts::notes::pad(face, key, struck, cx);
+        // Copy and Paste mean this pad then, and not the region behind the window.
+        let face = face.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|panel, event: &MouseDownEvent, w, cx| {
+                if !widgets::wants_menu(event) {
+                    panel.copy_after_press(sounds::copy_key, w, cx);
+                }
+            }),
+        );
         parts::placed(grid(layout, page, n)).child(face)
     });
     let keys = cx.listener(move |panel, event: &KeyDownEvent, _, cx| {
         match Press::of(event, cx) {
-            _ if sounds::copy_key(panel, event, cx) => {}
+            _ if sounds::copy_key(panel, &event.keystroke, cx) => {}
             Some(Press::Step { across, up, .. }) => choose(panel, beside(now, across, up), cx),
             Some(Press::Click) => sounds::tap(panel, now, cx),
             _ => return,

@@ -323,12 +323,9 @@ fn corner(params: &Parameters, row: Row) -> Div {
     let (x, y) = filter.corner();
     let at = point(px(x), px(y));
     let turn = move |to: Pos| {
-        let cutoff = match to.x == at.x {
-            true => filter.cutoff,
-            false => filter.hertz(to.x.into()),
-        };
+        let cutoff = filter.hertz(to.x.into());
         // It is flat then, whatever the knob says.
-        let resonance = match to.y == at.y || filter.is_off() {
+        let resonance = match filter.is_off() {
             true => filter.resonance,
             false => filter.resonance_at(filter.decibels(to.y.into())),
         };
@@ -507,27 +504,19 @@ fn envelope_handles(
     decay: u16,
     sustain: u16,
 ) -> Vec<Div> {
-    let value = |id| params.value(id);
     let edges = amp.edges().enumerate();
     edges
         .filter_map(|(stage, (from, to))| {
             let id = ids[stage].filter(|id| *id != sustain)?;
             let at = point(px(to), px(amp.down(amp.level(stage, 1.))));
-            let (before, before_sustain) = (value(id), value(sustain));
-            let time = move |x: Pixels| match x == at.x {
-                true => before,
-                false => {
-                    let unit = (f32::from(x) - from - amp.gaps[stage]) / amp.step;
-                    parameter(id).from_unit(f64::from(unit.clamp(0., 1.)))
-                }
+            let time = move |x: Pixels| {
+                let unit = (f32::from(x) - from - amp.gaps[stage]) / amp.step;
+                parameter(id).from_unit(f64::from(unit.clamp(0., 1.)))
             };
             let is_decay = id == decay;
-            let level = move |y: Pixels| match y == at.y {
-                true => before_sustain,
-                false => {
-                    let high = amp.size.1 - 2. * amp.pad;
-                    100. * f64::from((amp.size.1 - amp.pad - f32::from(y)) / high)
-                }
+            let level = move |y: Pixels| {
+                let high = amp.size.1 - 2. * amp.pad;
+                100. * f64::from((amp.size.1 - amp.pad - f32::from(y)) / high)
             };
             let turn = move |to: Pos| {
                 let mut turns = vec![(id, time(to.x))];
