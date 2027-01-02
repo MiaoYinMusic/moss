@@ -1,7 +1,7 @@
 //! Exercise the shared preset browser with hidden panels and an offline session.
 
 use super::*;
-use crate::effect_panel::tests::{center, double, name_in_focus};
+use crate::effect_panel::tests::{center, double, name_in_focus, tab_until};
 use crate::presenters::{effects::Effects, support::Rig};
 use gpui::{FocusHandle, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{SlotId, TrackKind, UndoScope};
@@ -1373,7 +1373,13 @@ fn tab_stays_in_the_form_and_the_search_gets_the_keys_back(cx: &mut TestAppConte
     };
     click(cx, "preset-name");
     // The buttons of the browser are stops, too.
-    while press(cx, "tab") != "Save As…" {}
+    tab_until(
+        cx,
+        |cx| {
+            press(cx, "tab");
+        },
+        |cx| name_in_focus(cx) == "Save As…",
+    );
     for (way, typed) in [("enter", "halo"), ("escape", " verse")] {
         if way == "escape" {
             click(cx, "preset-save-as");

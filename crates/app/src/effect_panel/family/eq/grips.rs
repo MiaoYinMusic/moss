@@ -147,15 +147,9 @@ pub(super) fn shoulder(values: &BTreeMap<u16, f64>, band: EqBand, side: usize, a
     let h = plot::spread(value(values, band.q));
     let sign = if side == 0 { -1. } else { 1. };
     let from = pos(at);
-    let q = value(values, band.q);
     Pull::to(SHOULDERS[side].into(), vec![band.q], from, move |at| {
         let dx = pixels(at.x - from.x);
-        let q = if dx == 0. {
-            q
-        } else {
-            plot::q_at(h + sign * dx)
-        };
-        vec![(band.q, q)]
+        vec![(band.q, plot::q_at(h + sign * dx))]
     })
 }
 

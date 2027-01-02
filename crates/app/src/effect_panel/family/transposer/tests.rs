@@ -3,7 +3,7 @@
 use super::*;
 use family::homes::{self, Look};
 use gpui::{Modifiers, MouseButton, TestAppContext};
-use midi::bench::{Bench, held, staggered_chord};
+use midi::bench::{Bench, held, jumping, staggered_chord};
 use midi::desk::{Desk, Hands};
 use moss_project_model::{Performance, PlayNote, UndoScope};
 
@@ -874,6 +874,50 @@ fn a_held_note_keeps_its_way_when_the_key_changes(cx: &mut TestAppContext) {
             if expected == 2 {
                 assert_eq!(row.pairs[1], ("F♯4".to_owned(), "F♯4".to_owned()));
             }
+        });
+    }
+}
+
+/// The window hears of the strike only after a curve has gone on.
+#[test]
+fn an_earlier_strike_says_whether_the_scale_has_moved_it_then() {
+    let effect = MidiEffect::Transposer;
+    let parameters = Face::Midi(effect).parameters();
+    let of = parameters.iter().find(|p| p.id == BY).unwrap();
+    let own = [(MORE, SONG_KEY)];
+    for [before, now] in [[1., 0.], [0., 1.]] {
+        let mut bench = Bench::new(effect, &own);
+        let places = [before, now].map(|value| of.to_unit(value));
+        bench.song = Some(jumping(effect, &own, BY, places));
+        bench.notes = vec![held(60, 0., 2.)];
+        let mut transposer = Transposer::default();
+        transposer.hear(&bench.news(), Open::default());
+        bench.values.insert(BY, now);
+        bench.play_to(1.1);
+        transposer.hear(&bench.news(), Open::default());
+        // C is in the key of the song, and C sharp is not.
+        assert_eq!(transposer.recent[&60].corrected, before == 1., "{before}");
+    }
+}
+
+#[gpui::test]
+fn a_held_note_takes_the_way_that_a_turned_knob_gives_it(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[]);
+    desk.bench.notes = vec![held(60, 0., 4.)];
+    desk.play_to(1.);
+    for by in [12., 7.] {
+        // The engine replaces the player and goes on from here.
+        desk.bench.values.insert(BY, by);
+        desk.bench.play_from(1.);
+        desk.hear();
+        desk.own(|own| {
+            let map = own.map();
+            let ways = own.ways(&map, State::Playing);
+            let to = Some(60 + by as u8);
+            assert_eq!(ways.iter().map(|way| way.to).collect::<Vec<_>>(), [to]);
+            assert_eq!(own.strikes.sounds[0].key, 60 + by as u8);
+            assert_eq!(own.recent[&60].to, to);
+            assert_eq!(own.strikes.last.len(), 1);
         });
     }
 }

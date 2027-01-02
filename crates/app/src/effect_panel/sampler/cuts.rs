@@ -126,10 +126,10 @@ pub(super) struct Cutting {
 }
 
 impl Cutting {
+    /// The other song can use the same file with different slices, and somebody has cut them in
+    /// another way.
     pub(super) fn forget(&mut self) {
-        self.stops_waiting();
-        // The other song can use the same file with different slices.
-        self.notice.get_mut().take();
+        *self = Self::default();
     }
 
     fn keep(&self, settings: Settings, cut: &Cut, view: &ZoneView) {

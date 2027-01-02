@@ -923,6 +923,32 @@ fn another_alternative_is_not_drawn_in_the_mode_that_a_curve_gave_the_one_before
     }
 }
 
+/// Nobody has said there what cut the slices.
+#[gpui::test]
+fn another_alternative_does_not_go_on_with_the_cut_of_the_one_before(cx: &mut TestAppContext) {
+    let (mut stand, cx) = sliced(cx, 0);
+    give(&stand, &[(CUT_BY, BY_BEATS), (TEMPO, 184.)], cx);
+    assert_eq!(stand.own_value(CUT_BY, cx), BY_BEATS);
+    assert_eq!(stand.own_value(TEMPO, cx), 184.);
+    (stand.panels).update(cx, |panels, cx| panels.song_changed(cx));
+    stand.change(cx, example::slices);
+    stand.told();
+    assert_eq!(stand.own_value(CUT_BY, cx), BY_HAND);
+    assert_eq!(stand.own_value(TEMPO, cx), 92., "that of the file");
+    let wave = place(cx, "wave").unwrap();
+    let at = point(
+        wave.left() + wave.size.width * (0.5 / 16.),
+        wave.bottom() - px(40.),
+    );
+    cx.simulate_click(at, Modifiers::none());
+    paint(cx);
+    let told = edits(stand.told());
+    assert!(
+        matches!(told[..], [(id, Insert(..))] if id == slice(0)),
+        "{told:?}"
+    );
+}
+
 #[gpui::test]
 fn the_border_of_the_lowest_key_uses_a_minus_sign(cx: &mut TestAppContext) {
     let (mut stand, cx) = sliced(cx, 4);

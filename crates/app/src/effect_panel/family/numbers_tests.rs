@@ -3,7 +3,7 @@
 
 use super::own::{Own, Turned};
 use super::*;
-use crate::effect_panel::tests::{center, double, name_in_focus};
+use crate::effect_panel::tests::{center, double, name_in_focus, tab_until};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
 use moss_effects::{Kind, Unit};
@@ -420,9 +420,11 @@ fn a_card_takes_the_keys_from_an_own_number_and_gives_them_back(cx: &mut TestApp
     };
     let song = data(MidiEffect::Chord, &stored(60, &[50, 57]));
     let (panels, cx) = open(cx, song, &CHORD);
-    while name_in_focus(cx) != "Voice 2" {
-        assert!(page_key(cx, &panels, &key("tab")));
-    }
+    tab_until(
+        cx,
+        |cx| assert!(page_key(cx, &panels, &key("tab"))),
+        |cx| name_in_focus(cx) == "Voice 2",
+    );
     let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
     let toggle = |cx: &mut VisualTestContext| {
         cx.update(|w, cx| panel.update(cx, |panel, cx| panel.toggle_card(&CARD, w, cx)));

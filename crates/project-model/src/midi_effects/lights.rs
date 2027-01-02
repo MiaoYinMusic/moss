@@ -30,14 +30,18 @@ pub enum MidiLightKind {
     /// The next effect is an arpeggiator, and at this tick its chord began, from which it counts.
     /// After a Clear it comes again, with the same tick.
     Begins,
-    /// Forget earlier lights. After a stop, jump or region end, what still sounds follows, each
-    /// as an `Again`.
+    /// Forget earlier lights. After a stop or a jump, what still sounds follows, each as an
+    /// `Again`.
     /// After missed lights, this comes at the tick of the first light still available.
     Clear,
+    /// The same where a region ends. The player goes on, so a window that waits until the player
+    /// has stopped or jumped goes on waiting.
+    RegionEnd,
 }
 
 const RING: u64 = 256;
 /// In the place of a step, which has at most [`super::MIDI_STEPS`].
+const REGION_END: u64 = 60;
 const AGAIN: u64 = 61;
 const BEGINS: u64 = 62;
 const CLEAR: u64 = 63;
@@ -54,6 +58,7 @@ impl MidiLight {
             MidiLightKind::Step(step) => (0, 0, step as u64 + 1),
             MidiLightKind::Begins => (0, 0, BEGINS),
             MidiLightKind::Clear => (0, 0, CLEAR),
+            MidiLightKind::RegionEnd => (0, 0, REGION_END),
         };
         let what = step << 18 | (self.passed as u64) << 14 | velocity << 7 | key;
         what << TICK_BITS | self.tick as u64 & ((1 << TICK_BITS) - 1)
@@ -78,6 +83,7 @@ impl MidiLight {
                 },
                 BEGINS => MidiLightKind::Begins,
                 CLEAR => MidiLightKind::Clear,
+                REGION_END => MidiLightKind::RegionEnd,
                 step => MidiLightKind::Step(step as usize - 1),
             },
         }
