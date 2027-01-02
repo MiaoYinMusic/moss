@@ -183,7 +183,7 @@ impl Search {
         self,
         s: &Session,
         names: &mut crate::short_ids::ShortIds,
-        left_out: &[ZoneId],
+        left_out: &[(ZoneId, FileState)],
         step: Option<u64>,
     ) -> Value {
         let project = s.project();
@@ -217,12 +217,11 @@ impl Search {
                 });
                 let mut answer = json!({"step": step, "zones": zones.collect::<Vec<_>>()});
                 if !left_out.is_empty() {
-                    let rows = left_out.iter().map(|&id| {
-                        let sound = project.sound(id);
-                        let reason = match sound.map(|sound| s.file_state(sound.zone.file)) {
-                            Some(FileState::Missing) => "Its file has not arrived.",
-                            Some(FileState::Damaged) => "Its file is damaged.",
-                            Some(FileState::Unsupported(reason)) => reason,
+                    let rows = left_out.iter().map(|&(id, state)| {
+                        let reason = match state {
+                            FileState::Missing => "Its file has not arrived.",
+                            FileState::Damaged => "Its file is damaged.",
+                            FileState::Unsupported(reason) => reason,
                             _ => "Its file, or one that takes turns with it, could not be read.",
                         };
                         json!({"zone": names.of(Thing::Zone(id)), "reason": reason})

@@ -392,3 +392,55 @@ fn what_a_step_of_the_hand_costs() {
         );
     }
 }
+
+/// A mouse lets go of Play, and a key does not. So a second press is an end, too.
+#[test]
+fn a_second_press_of_play_ends_the_sample_in_each_mode() {
+    let mut rig = Rig::new("Anna");
+    let (_, slot, id, _) = quiet_loop(&mut rig);
+    let plays = |rig: &Rig| matches!(rig.core.preview, crate::sounds::Preview::Zone { .. });
+    for mode in [0., 1.] {
+        rig.turn_knobs(slot, &[(2040, Some(mode))]).unwrap();
+        rig.tick();
+        rig.preview_zone(id, true);
+        assert!(plays(&rig), "{mode}");
+        rig.preview_zone(id, true);
+        assert!(!plays(&rig), "{mode}");
+        rig.preview_zone(id, true);
+        rig.preview_zone(id, false);
+        assert_eq!(plays(&rig), mode == 1., "only Classic ends with the hand");
+        rig.stop_sample(None);
+    }
+}
+
+/// Before the thread listens to them, the window waits.
+#[test]
+fn many_samples_take_no_more_time_for_each_to_map_than_few() {
+    let quickest = |count: u64| {
+        let mut rig = Rig::new("Anna");
+        let (_, slot, _) = sampler(&mut rig, &[second(FILE, 0)]);
+        rig.edit(|e| {
+            (0..count).try_for_each(|n| {
+                let whole = Zone::new(FILE, 3 * SECOND);
+                let zone = Zone {
+                    start: n,
+                    end: n + 300,
+                    ..whole
+                };
+                e.add_zone(slot, zone).map(drop)
+            })
+        })
+        .unwrap();
+        let time = |_| {
+            let begin = Instant::now();
+            let search = rig.map_by_pitch(slot, None).unwrap();
+            let time = begin.elapsed();
+            drop(search);
+            time
+        };
+        (0..8).map(time).min().unwrap()
+    };
+    // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
+    let [few, many] = [500, 8_000].map(quickest);
+    assert!(many < 100 * few, "{few:?} and {many:?}");
+}

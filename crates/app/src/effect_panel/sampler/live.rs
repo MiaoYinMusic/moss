@@ -156,7 +156,7 @@ impl Alive for Sounding {
 /// The filter of a preset and the envelope of its level.
 pub(super) fn sketch(values: &BTreeMap<u16, f64>, size: (f32, f32)) -> Sketch {
     let filter = Filter::of(values, size, false).line(0.);
-    let amp = Amp::of(values, size, false).line();
+    let amp = Amp::of(values, has_release(values), size, false).line();
     Sketch::default()
         .line(filter, 1.2, Ink::Behind)
         .line(amp, 1.2, Ink::Front)

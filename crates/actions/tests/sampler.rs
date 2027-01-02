@@ -447,7 +447,7 @@ fn an_agent_learns_which_samples_were_left_out() {
         })
     });
     let all = zones(&mut band);
-    let done = job(&mut band, map);
+    let done = job(&mut band, map.clone());
     let wanted = [
         (1, "Its file is damaged."),
         (
@@ -457,6 +457,21 @@ fn an_agent_learns_which_samples_were_left_out() {
         (3, "Its file is damaged."),
     ];
     let wanted = wanted.map(|(n, reason)| json!({"zone":all[n]["id"],"reason":reason}));
+    assert_eq!(done["result"]["left_out"], json!(wanted), "{done}");
+
+    // Somebody gives the sample another file before the agent asks.
+    let number = act(&mut band, json!([map])).unwrap()["job"].as_u64();
+    let (_, s) = &mut band;
+    let (good, other) = (files[0].zone, files[1]);
+    s.edit(|e| {
+        let zone = Zone {
+            file: good.file,
+            ..other.zone
+        };
+        e.change_zone(other.id, zone)
+    })
+    .unwrap();
+    let done = finish_job(&mut band, number.unwrap());
     assert_eq!(done["result"]["left_out"], json!(wanted), "{done}");
 }
 

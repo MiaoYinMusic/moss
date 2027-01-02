@@ -664,7 +664,8 @@ fn a_typed_key_changes_places_with_the_slice_that_has_it(cx: &mut TestAppContext
     assert_eq!(stand.told(), [PanelEvent::Slice(slice(4), Key(41))]);
     assert_eq!(roots(cx), [41, 40]);
     click(cx, "play-sample");
-    assert_eq!(stand.told(), [PanelEvent::Preview(slice(4), true)]);
+    let hand = [true, false].map(|down| PanelEvent::Preview(slice(4), down));
+    assert_eq!(stand.told(), hand);
 }
 
 #[gpui::test]

@@ -69,7 +69,7 @@ pub(super) const SAMPLER: Family = Family {
 };
 
 /// The pages, as `Open::page`.
-const SAMPLE: u8 = 0;
+pub(super) const SAMPLE: u8 = 0;
 pub(super) const MAPPING: u8 = 1;
 const MODULATION: u8 = 2;
 
@@ -119,11 +119,16 @@ fn is_low(layout: Layout) -> bool {
 /// How the device plays just now, which decides on the loop, the slices and Play. A curve can have
 /// moved it away from the tabs, and the session hears and writes a sample in this mode, too.
 pub(super) fn mode_now(panel: &Panel, cx: &App) -> f64 {
-    let (_, live) = panel.family.as_ref().expect("the window of a Sampler");
-    live.read(cx).shown().heard[&MODE]
+    heard_now(panel, cx)[&MODE]
 }
 
-/// Whether the envelopes do something when a key goes up.
+/// The same for all knobs.
+fn heard_now<'a>(panel: &Panel, cx: &'a App) -> &'a BTreeMap<u16, f64> {
+    let (_, live) = panel.family.as_ref().expect("the window of a Sampler");
+    live.read(cx).shown().heard
+}
+
+/// Whether the envelopes do something when a key goes up, if these numbers are heard.
 fn has_release(values: &BTreeMap<u16, f64>) -> bool {
     values[&MODE] == CLASSIC || values[&GATE] != 0.
 }
