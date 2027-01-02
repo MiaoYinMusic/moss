@@ -264,8 +264,8 @@ pub struct MidiPlayer {
     held: Option<Held>,
     /// See [`stand`](Self::stand).
     pub(super) stands: Option<Ticks>,
-    /// Whether voices have gone or come without an edge, so that the windows do not know it.
-    is_unseen: bool,
+    /// Why voices have gone or come without an edge, until the windows know it.
+    unseen: Option<MidiLightKind>,
     // Scratch for moving just the keyboard across a discontinuity.
     saved_voices: Vec<[Voice; 2]>,
     saved_edges: BinaryHeap<Reverse<Edge>>,
@@ -509,7 +509,7 @@ impl Default for MidiPlayer {
             goes_on: None,
             held: None,
             stands: None,
-            is_unseen: true,
+            unseen: Some(MidiLightKind::Clear),
             saved_voices: vec![[Voice::default(); 2]; 128 * (MAX_MIDI_FX + 1)],
             saved_edges: BinaryHeap::with_capacity(CAPACITY),
         }
@@ -562,7 +562,7 @@ impl MidiPlayer {
         self.carried = None;
         self.goes_on = None;
         self.held = None;
-        self.is_unseen = true;
+        self.unseen = Some(MidiLightKind::Clear);
     }
 
     /// For a player that takes the place of `old` with another chain, on the same clock.
@@ -869,7 +869,7 @@ impl MidiPlayer {
         lights: Option<&MidiLights>,
         mut emit: impl FnMut(Ticks, u8, u8),
     ) {
-        if self.is_unseen && lights.is_some() {
+        if self.unseen.is_some() && lights.is_some() {
             let first = live.first().map_or(until, |e| e.0.min(until));
             let first = first.min(self.next(score, playing));
             self.show_all(score, self.chase.map_or(first, |c| c.0), lights);
@@ -940,13 +940,14 @@ impl MidiPlayer {
 
     /// After a jump and the like.
     fn show_all(&mut self, score: &MidiScore, tick: Ticks, lights: Option<&MidiLights>) {
-        let Some(lights) = lights.filter(|_| std::mem::take(&mut self.is_unseen)) else {
+        let Some((lights, kind)) = lights.and_then(|lights| Some((lights, self.unseen.take()?)))
+        else {
             return;
         };
         lights.show(MidiLight {
             tick,
             passed: 0,
-            kind: MidiLightKind::Clear,
+            kind,
         });
         for (passed, stage) in score.chain.stages.iter().enumerate() {
             if stage.is_arp() && self.sounds(passed) {
@@ -1109,7 +1110,7 @@ impl MidiPlayer {
                     }
                     pair[PLAN] = Voice::default();
                 }
-                self.is_unseen = true;
+                self.unseen.get_or_insert(MidiLightKind::RegionEnd);
                 self.count_owed();
                 for i in 0..score.chain.stages.len() {
                     if !self.holds(LIVE, i..i + 2) {

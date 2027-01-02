@@ -77,7 +77,7 @@ pub(in crate::effect_panel) struct Strikes {
     /// Where the song stopped, until the player has said with a [`MidiLightKind::Clear`] that it
     /// knows of it.
     stopped: Option<Ticks>,
-    /// What was held before the last [`MidiLightKind::Clear`], which was at this time.
+    /// What was held before the lights were cleared last, which was at this time.
     cleared: (Ticks, Vec<Down>),
 }
 
@@ -278,7 +278,7 @@ impl Strikes {
     fn take(&mut self, light: MidiLight, place: usize, struck: &mut Vec<Down>) -> bool {
         let tick = light.tick;
         let (key, velocity) = match light.kind {
-            MidiLightKind::Clear => return self.clear(tick),
+            MidiLightKind::Clear | MidiLightKind::RegionEnd => return self.clear(tick),
             MidiLightKind::Begins => {
                 return light.passed == place && self.began.replace(tick) != Some(tick);
             }
@@ -406,6 +406,12 @@ mod tests {
         fn play(&mut self, until: Ticks) {
             let lights = Some(&self.lights);
             (self.player).run_lit(&self.score, until, true, &[], lights, |_, _, _| {});
+        }
+
+        fn stop(&mut self, at: Ticks) {
+            self.player.reset();
+            let lights = Some(&self.lights);
+            (self.player).run_lit(&self.score, at, false, &[], lights, |_, _, _| {});
         }
 
         /// Somebody strikes a key, or lets it go.
@@ -674,6 +680,27 @@ mod tests {
         assert_eq!(stand.asked.get(), asked);
     }
 
+    /// The player is over the end of the region and in the next one, and nobody will hear that.
+    #[test]
+    fn the_end_of_a_region_is_not_taken_for_the_stop() {
+        let mut stand = Stand::new(&[(0, Q, 60), (4 * Q, 5 * Q, 64)]);
+        let mut strikes = open(&stand);
+        stand.play(4 * Q + 1);
+        stand.picture(&mut strikes, Some(4 * Q - 1));
+        for _ in 0..2 {
+            stand.picture(&mut strikes, None);
+            assert_eq!(strikes.last.len(), 1);
+            assert!(strikes.held.is_empty());
+        }
+        stand.stop(4 * Q);
+        stand.picture(&mut strikes, None);
+        assert_eq!(strikes.last.len(), 1);
+        // Then a key of the keyboard counts again.
+        stand.press(8 * Q, 67, 100, false);
+        stand.picture(&mut strikes, None);
+        assert_eq!(strikes.last.len(), 2);
+    }
+
     /// The song stands at once, and the player hears of it a little later.
     #[test]
     fn what_the_player_was_ahead_with_waits_for_its_clear() {
@@ -686,9 +713,7 @@ mod tests {
             assert_eq!(strikes.last.len(), 1);
             assert_eq!(keys(&strikes.held), [60]);
         }
-        stand.player.reset();
-        let lights = Some(&stand.lights);
-        (stand.player).run_lit(&stand.score, Q, false, &[], lights, |_, _, _| {});
+        stand.stop(Q);
         stand.picture(&mut strikes, None);
         assert!(strikes.held.is_empty());
         assert_eq!(strikes.last.len(), 1);
