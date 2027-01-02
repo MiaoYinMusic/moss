@@ -387,6 +387,10 @@ impl Gathering<'_> {
             self.keep(clip.id);
             self.region(clip);
         }
+        // Only now, because one region can still play a take that is gone from the others.
+        for folder in project.clips.values().filter_map(|it| project.takes_of(it)) {
+            self.names(folder);
+        }
         for clip in project.all_played() {
             for source in project.sources_of(clip) {
                 if project.recording(source).is_none() {
@@ -492,7 +496,10 @@ impl Gathering<'_> {
                 self.keep(*part);
             }
         }
-        // The names of the others count these.
+    }
+
+    /// The names of the takes and comps count the deleted ones.
+    fn names(&mut self, folder: &crate::TakeFolder) {
         if let Some(members) = self.project.members.get(&folder.id) {
             members.takes.iter().for_each(|take| self.mark(*take, &[]));
             members.comps.iter().for_each(|comp| self.mark(*comp, &[]));
