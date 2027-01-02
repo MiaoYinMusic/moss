@@ -58,7 +58,7 @@ In Synth, drag the first and last points of the Amp or Filter envelope for attac
 
 ### Use Drums
 
-Click the name of the kit to load one of 14 kits, or step through them with the arrows beside it. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
+Click the name of the kit to choose one of 14 kits. A click tries a kit, Return keeps it and Escape brings the old one back. Or step through them with the arrows beside it. A kit sets all knobs of all pads. All kits are equally loud on the same beat, so you compare the sounds and not the levels. Cmd-Z brings the old one back.
 
 In a song with these Drums, use the same version of Moss together. Older versions know only Tune, Decay, Tone, Level and Pan of each pad. A kit loaded there turns these five and leaves all other knobs, so what you hear is neither the old kit nor the new one. Load a kit here to set everything again.
 
