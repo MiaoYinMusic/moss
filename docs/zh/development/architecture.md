@@ -118,7 +118,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
         └ 混音器、检查器、钢琴卷帘、音频编辑器、项目音频、成员、历史记录、共享……（只认识自己的数据）
 ```
 
-- **`application`** 同时只运行一个项目会话。通过“文件 → 打开”切换项目时，Moss 先加载并锁定选中的项目文件夹，再关闭当前会话。旧会话释放键盘和音频设备后，新会话才开始。启动时指定的项目、“文件”菜单、访达里双击都走 `application::perform`。启动时没有指定项目，就由 `projects::startup` 打开上次的项目或启动窗口。
+- **`application`** 同时只运行一个项目会话。通过“文件 → 打开…”切换项目时，Moss 先加载并锁定选中的项目文件夹，再关闭当前会话。旧会话释放键盘和音频设备后，新会话才开始。启动时指定的项目、“文件”菜单、访达里双击都走 `application::perform`。启动时没有指定项目，就由 `projects::startup` 打开上次的项目或启动窗口。
 
   会失败的事先检查，免得白白关掉手上的项目。键盘要在任何插件之前打开，见 `midi-input`。退出 Moss 时不运行 Rust 的析构函数（`Drop`），收尾工作必须从 `on_app_quit` 里调用。
 - **`ProjectWindow::tick`** 每 10 ms 调用 `Session::tick`，它返回的 `Changed` 说明什么变了，presenters 只更新受影响的视图。
@@ -127,7 +127,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 - **命令**都在 `commands/mod.rs` 的一张表里，菜单、键盘命令、弹出菜单和插件窗口传回来的按键共用这张表。单个字符的键盘命令不用 GPUI 的 key binding，因为按住不放时它会重复触发，打字时也会触发。⇧⌘H 和 ⇧⌘G 也不用，这样按住多久都只创建一个 Track Stack。X11 不会说明按住的键正在重复，所以键盘命令和音乐键入都调用 `moss-ui-kit` 的 `is_held`。插件窗口可能会传回自己用过的键，因此只能触发一小部分命令。
 - **音乐键入**在 macOS 上，如果 AppKit 在按下和松开时都提供了物理按键码，就用这个码匹配两次事件。即使 ⌘ 改变了松开时报告的字母，音符也会结束。
 - **提示**：`workspace.complain` 和 `Session` 的通知显示成一条横幅，几秒后消失，并留在右侧的“消息”里。
-- **本机设置**：窗口布局、缩放、循环范围、自动插入的范围和开关、主音量随项目保存在本机的项目设置里。音频设备、预备拍、名字、颜色、个人收藏和插件分组、模板、用户给自带设备存的预置和它们的星标都存在配置文件夹里（在 Mac 上默认 `~/Library/Application Support/Moss`，在 Linux 上默认 `~/.local/share/Moss`，`--profile` 可以换，这样一台电脑上能开两个独立的 Moss）。
+- **本机设置**：窗口布局、缩放、循环范围、自动插入的范围和开关、主音量随项目保存在本机的项目设置里。音频设备、预备拍、名字、颜色、个人收藏和插件分组、模板、用户给自带设备存的预置和它们的星标都存在配置文件夹里（在 Mac 上默认 `~/Library/Application Support/Moss`，在 Windows 上默认 `%LOCALAPPDATA%\Moss`，在 Linux 上默认 `~/.local/share/Moss` 或 `$XDG_DATA_HOME` 里的 `Moss`，`--profile` 可以换，这样一台电脑上能开两个独立的 Moss）。
 - **文件面板**都经过 `file_dialogs.rs`，脚本才能替用户选文件。用脚本操作 Moss 的方法见 [界面测试](ui-tests.md)。
 - **图标**全部自己画，在 `ui-kit/src/icons.rs`。
 - **颜色**在 `ui-kit/src/theme.rs`。
@@ -178,7 +178,7 @@ application     整个 app：配置文件夹、键盘、插件列表、启动窗
 在共用的浏览器里选中预置后，先在本机试用。按 Esc 或执行撤销可结束试用，历史里不会新增一步。编辑声音会先保留试用中的预置。只打开“保存为…”不会保留它，保存时才会，而且要等文件写好。文件写不了时，试用继续，历史里不会新增一步。给试用中的预置改名只改它的文件：试用以新名字继续，在用户保留它之前，声音和名字都不会进入乐曲。浏览器关闭时，名称旁的箭头每按一次就载入一个预置。“复原”需要一个可读取且已改动的预置，“保存”还要求它是自己的预置。窗口把保存结果交给浏览器。保存失败时，浏览器会说明原因，保留表单和已输入的名称，方便重试。
 每个窗口都用 `family/homes.rs` 里的 `every_number_has_one_home` 测试。把各个页面、各块，以及让两个数值换位置的设定交给它。它用中英文检查所有尺寸：每个数值都有控件，不会同时出现两次，看得到的都能用 Tab 选到。`own` 里的数值也算它所调节的旋钮的控件。
 窗口做好后，在 `Family::of` 注册设备。
-两个合成器没有 `Family`。Wave Synth 有自己的页面和弧线，`wave/face.rs` 用 `parts/look.rs` 里的部件，在自己的位置上画旋钮和字段。旧的 Synth 和铃声示例一样，用 `moss-ui-kit` 的普通控件。
+两个合成器没有 `Family`。Wave Synth 只在用 `MOSS_WAVE_SYNTH=1` 启动时才有，它有自己的页面和弧线，`wave/face.rs` 用 `parts/look.rs` 里的部件，在自己的位置上画旋钮和字段。旧的 Synth 和铃声示例一样，用 `moss-ui-kit` 的普通控件。
 在 Mac 或没有屏幕的 Linux 上，用 `--mute --show effect-reverb --capture PATH 0` 截取混响窗口。加上 `MOSS_CAPTURE_SCALE=1`，可查看每点只有一个像素时的画面，细线可能会消失。截取中文界面需要支持中文的字体。各窗口的图片名称写在自己的 `captures::ROWS` 中，由 `capture.rs` 汇总。
 用 `effect-reverb-presets` 查看主显示区下方的浏览器，用 `effect-drums-presets` 查看右侧的浏览器，用 `effect-gain-presets` 查看窄窗口的浏览器。`effect-compressor-listen` 显示所有人都听到检测信号时的提示。`effect-velocity` 和 `effect-randomizer` 分别显示这两个 MIDI 效果器。
 `effect-drums` 和 `effect-drums-small` 显示鼓机的两种窗口尺寸。`effect-drums-shape`、`effect-drums-sounds`、`effect-drums-menu` 和 `effect-drums-mix` 分别显示打开的功能块、声音卡片、打击垫菜单和混音页。

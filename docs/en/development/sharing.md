@@ -47,11 +47,11 @@ The server has six jobs.
 5. Synchronize clocks.
 6. Relay call audio without storing it.
 
-Each Mac merges documents and renders audio locally.
+Each computer merges documents and renders audio locally.
 
 **A change gets a number only if everybody can read it.** The server cannot take a change out of a history again, and whoever cannot read one stops there, because leaving it out would make another song of it. So `Log::append` reads each new change as far as `Change::from_bytes` does and refuses one that is damaged. [change_check.rs](../../../crates/sharing/src/change_check.rs) does it on its own, because the server knows nothing of the project model. A test in `project-session` shares songs of all released versions through it, and another one compares both readers with many damaged changes. What somebody has done in an alternative stands behind a change that does nothing. The server reads that, too, or nobody could go on in that alternative. Only whoever shares a song may bring one that has such an alternative already. A format that is newer than the server passes unread. If nobody can read a change all the same, `moss-server --history` finds it and [ends the history before it](../guide/sharing-server-linux.md#if-nobody-can-read-a-change).
 
-**A change leaves time for all later ones.** The later change wins, so there must always be a later time. No clock shows one after the year 3084, and nobody makes four billion changes before the others have them. The server refuses a change from far behind that. This also keeps songs editable for people with an older Moss, while a newer one [sees to it itself](project-model.md#when-two-people-edit-at-once). Whoever shares a song brings all that is in it, so a song that has such a change already can be shared again.
+**A change leaves time for all later ones.** The later change wins, so there must always be a later time. No clock shows one after the year 3084, and nobody makes four billion changes before the others have them. The server refuses a change from far after that. This also keeps songs editable for people with an older Moss, while a newer one [sees to it itself](project-model.md#when-two-people-edit-at-once). Whoever shares a song brings all that is in it, so a song that has such a change already can be shared again.
 
 **Files leave the last part of every limit to edits.** That is a twentieth of the limit, but at most 200 MB per project and 1 GB for the whole server. Nothing takes a finished file away, so otherwise a few long recordings would also stop the edits of everybody until the server has more space.
 
@@ -159,7 +159,7 @@ AudioInput ─► VoiceIn ─► Gate ─► Encoder ─► VoiceConnection::say
 
   On an international route with 16% loss and a 192 ms round trip, speech arrived 0.9 seconds late on average. The slowest 5% arrived 2.5 seconds late. Conversation was impossible [Measured].
 - **Drop old audio to keep delay down.** For each listener the server queues up to 100 ms per speaker. When full it drops the oldest packet. This neither disconnects the listener nor slows anyone else down.
-- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses. Only macOS has this codec so far, so there are no calls on Linux.
+- **The system Opus codec** handles one packet every 20 ms at 48 kHz mono. It targets 32 kbit/s. Measurements showed about 36 kbit/s and less than 0.3 ms per packet to encode and decode combined [Measured]. The decoder conceals lost packets and fades out after several consecutive losses. Only macOS has this codec so far, so there are no calls on Linux and Windows.
 - **Uploads and downloads yield to speech.** They slow down to one chunk at a time and return to full speed 2 seconds after speech ends. Otherwise data queued in routers adds 200–500 ms of voice delay [Measured].
 - **Wear headphones.** Otherwise collaborators hear their own echo and the song from your speakers. Moss avoids system echo cancellation because it ducks other sounds and can lower normal recordings on the same microphone by more than 25 dB [Source].
 - When listening on Bluetooth headphones, avoid their microphone. Opening it lowers music quality and volume [Source]. Choose another input in Settings. Moss does not switch automatically.
