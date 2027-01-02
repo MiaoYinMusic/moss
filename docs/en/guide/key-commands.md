@@ -377,7 +377,7 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Plug-in slot menu | Right-click a plug-in / a group of your own | Same | Choose its groups or make a new one / rename, move or delete the group |
 | Built-in effects | Drag a knob, an EQ point or a grip in a picture / ⇧-drag / ⌥-click / double-click | Drag a knob, an EQ point or a grip in a picture / Shift-drag / Alt-click / double-click | Adjust / fine-tune / reset to default / type a value. Double-click an EQ point to type its Frequency. The wheel over a point also turns Frequency. Esc during a drag gives back the value from before |
 | EQ, when Tab has reached the points | ← and → / ↑ and ↓ / ⌥↑ and ⌥↓ / Return / ⌫ | Left and Right / Up and Down / Alt+Up and Alt+Down / Enter / Del | Choose the band / turn Gain, or Q on a cut / turn Q / type Frequency / turn the band off |
-| Panel header of a built-in instrument or effect | Click Presets or the current preset name, then point at a line | Same | Load settings for a purpose, or see what a preset is good for. A click tries the preset, Return keeps it and Esc gives back what was there |
+| Panel header of a built-in instrument or effect | Click Presets or the current preset name, then point at a line | Same | Load settings for a purpose, or see what a preset is good for. A click tries the preset, Return keeps it and Esc gives back what was there. In the Synth, a click loads the preset at once, and the list has no descriptions |
 | Built-in effects | Right-click a knob | Same | Show or delete its automation |
 
 ## Import, export and bounce
