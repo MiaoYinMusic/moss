@@ -4285,6 +4285,57 @@ fn a_trimmed_half_stays_when_the_same_cut_of_somebody_else_is_taken_back() {
     });
 }
 
+/// Ben, Carla and Dan cut a region at the same place, and Carla loops her half until a fixed time.
+/// Dan has moved the region by a bar before. Ben's cut is taken back with his move of a section,
+/// which crosses Anna's, and the end of the loop still goes along with what Dan has moved.
+#[test]
+fn a_loop_goes_along_when_the_same_cut_of_somebody_else_is_taken_back() {
+    let mut band = Band::new(4);
+    let [anna, ben, carla, dan] = [0, 1, 2, 3];
+    let e = &mut band.editors[anna];
+    let sections = ["Intro", "Verse", "Chorus", "Outro"];
+    let [_, verse, chorus, outro] = sections.map(|name| e.add_song_section(name, 4 * BAR).unwrap());
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.chords(track, 0, 2 * BAR);
+    band.sync_all();
+    for (who, e) in band.editors.iter_mut().enumerate() {
+        e.settle_crossings().unwrap();
+        e.set_clock_correction(1000 * who as i64);
+    }
+    band.editors[anna]
+        .move_song_sections(&[chorus], Some(verse))
+        .unwrap();
+    band.sync(anna);
+    band.sync(dan);
+    band.editors[ben]
+        .group("Cut and move", |e| {
+            e.split_clips(&[clip], BAR)?;
+            e.move_song_sections(&[outro], Some(verse))
+        })
+        .unwrap();
+    let e = &mut band.editors[carla];
+    let half = e.split_clips(&[clip], BAR).unwrap()[0];
+    e.loop_clips(&[half], Loop::Until(4 * BAR)).unwrap();
+    let e = &mut band.editors[dan];
+    let start = BAR;
+    e.move_clips(&[ClipTarget { clip, track, start }]).unwrap();
+    e.split_clips(&[clip], 2 * BAR).unwrap();
+    for who in [ben, carla, dan, ben] {
+        band.sync(who);
+    }
+    assert!(!band.editors[ben].settle_crossings().unwrap().is_empty());
+    band.sync(ben);
+    for _ in 0..3 {
+        for who in [carla, anna, ben, dan] {
+            band.sync(who);
+            band.editors[who].settle_crossings().unwrap();
+        }
+    }
+    band.sync_all();
+    let expected = [(BAR, 2 * BAR), (2 * BAR, 5 * BAR)];
+    assert_eq!(regions(&band.editors[anna]), expected);
+}
+
 /// Without this one half goes with its section, and the other one stays in what is there
 /// now. The same for music behind the last section, which goes along with the end.
 #[test]
