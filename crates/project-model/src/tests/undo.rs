@@ -2295,6 +2295,212 @@ fn what_its_maker_took_back_does_not_return_with_the_undo_of_a_deletion() {
     }
 }
 
+/// Ben deletes a region after Carla has gone back to the song that still had it, but his step is
+/// with the others before hers. The song goes by the time, so it stays deleted, and the undo of
+/// Anna's older deletion must go by the time, too.
+#[test]
+fn a_deletion_counts_by_its_time_and_not_by_when_it_arrives() {
+    for is_later in [true, false] {
+        let mut band = Band::new(3);
+        let track = band.editors[0].audio_track();
+        let take = band.editors[0].add_recording(track, two_bars(1), 0, 0, "Take");
+        let clip = take.unwrap();
+        band.sync_all();
+        let is_there = |band: &Band| band.editors[0].project().clip(clip).is_some();
+        let with_it = band.editors[0].history().last().unwrap().id;
+        band.editors[0].delete_clips(&[clip]).unwrap();
+        band.sync(0);
+        band.sync(2);
+        // Ben knows of neither.
+        let (ben, carla) = (1, 2);
+        band.editors[if is_later { ben } else { carla }].set_clock_correction(1000);
+        band.editors[carla].go_back_to(with_it).unwrap();
+        band.editors[ben].delete_clips(&[clip]).unwrap();
+        let [first, second] = if is_later { [ben, carla] } else { [carla, ben] };
+        band.sync(first);
+        band.sync(second);
+        band.sync_all();
+        assert_eq!(is_there(&band), !is_later);
+        if !is_later {
+            // Carla has brought it back after both, so this deletion is Anna's alone.
+            band.editors[0].set_clock_correction(2000);
+            band.editors[0].delete_clips(&[clip]).unwrap();
+            undo(&mut band.editors[0]).unwrap();
+            band.sync_all();
+            assert!(is_there(&band));
+            continue;
+        }
+        let why = undo(&mut band.editors[0]).unwrap();
+        band.sync_all();
+        assert!(!is_there(&band), "Ben's deletion is gone");
+        assert!(why.contains("Ben has also deleted it"), "{why}");
+        undo(&mut band.editors[ben]).unwrap();
+        band.sync_all();
+        assert!(is_there(&band));
+    }
+}
+
+/// Carla's Go Back is older than Ben's deletion, but her redo of it is newer and has brought the
+/// region back. So a last deletion is Anna's alone, and her undo brings the region back.
+#[test]
+fn a_redo_counts_by_its_own_time() {
+    let mut band = Band::new(3);
+    let [anna, ben, carla] = [0, 1, 2];
+    let track = band.editors[anna].audio_track();
+    let take = band.editors[anna].add_recording(track, two_bars(1), 0, 0, "Take");
+    let clip = take.unwrap();
+    band.sync_all();
+    let is_there = |band: &Band| band.editors[anna].project().clip(clip).is_some();
+    let with_it = band.editors[anna].history().last().unwrap().id;
+    band.editors[anna].delete_clips(&[clip]).unwrap();
+    band.sync(anna);
+    band.sync(carla);
+    band.editors[carla].go_back_to(with_it).unwrap();
+    band.editors[ben].set_clock_correction(1000);
+    band.editors[ben].delete_clips(&[clip]).unwrap();
+    undo(&mut band.editors[carla]).unwrap();
+    band.editors[carla].set_clock_correction(2000);
+    band.editors[carla].redo(UndoScope::Edits).unwrap();
+    band.sync(ben);
+    band.sync(carla);
+    band.sync_all();
+    assert!(is_there(&band));
+    band.editors[anna].set_clock_correction(3000);
+    band.editors[anna].delete_clips(&[clip]).unwrap();
+    undo(&mut band.editors[anna]).unwrap();
+    assert!(is_there(&band));
+}
+
+/// Anna redoes her deletion, and the song still goes by Ben's, which is newer. That does not make
+/// his any newer: after Carla's Go Back only Anna's redo is left, and she can undo it.
+#[test]
+fn a_redo_makes_nothing_of_others_newer() {
+    let mut band = Band::new(3);
+    let [anna, ben, carla] = [0, 1, 2];
+    let track = band.editors[anna].audio_track();
+    let take = band.editors[anna].add_recording(track, two_bars(1), 0, 0, "Take");
+    let clip = take.unwrap();
+    band.sync_all();
+    let is_there = |band: &Band| band.editors[anna].project().clip(clip).is_some();
+    let with_it = band.editors[anna].history().last().unwrap().id;
+    band.editors[anna].delete_clips(&[clip]).unwrap();
+    band.editors[ben].set_clock_correction(1000);
+    band.editors[ben].delete_clips(&[clip]).unwrap();
+    band.sync(anna);
+    band.sync(ben);
+    band.sync_all();
+    undo(&mut band.editors[anna]).unwrap();
+    band.sync_all();
+    assert!(!is_there(&band));
+    band.editors[carla].set_clock_correction(2000);
+    band.editors[carla].go_back_to(with_it).unwrap();
+    band.editors[anna].set_clock_correction(3000);
+    band.editors[anna].redo(UndoScope::Edits).unwrap();
+    band.sync(carla);
+    band.sync_all();
+    undo(&mut band.editors[anna]).unwrap();
+    assert!(is_there(&band));
+}
+
+/// Ben's agent has cut a region and deleted the half. He undoes the deletion alone, redoes it and
+/// undoes it again, and the cut stays. So the redo is no deletion of the half any more, and Anna
+/// gets it back when she undoes her own.
+#[test]
+fn a_redo_of_one_action_does_not_count_when_it_is_undone_again() {
+    let mut band = Band::new(3);
+    let [anna, ben, carla] = [0, 1, 2];
+    let e = &mut band.editors[anna];
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let clip = e.chords(track, 0, 2 * BAR);
+    band.sync_all();
+    let ok = |_: &Project| Ok(());
+    let e = &mut band.editors[ben];
+    let (ids, half) = as_agent(e, |e| {
+        e.group("Cut and delete", |e| {
+            e.begin_action("split_regions");
+            let half = e.split_clips(&[clip], BAR)?[0];
+            e.begin_action("delete_regions");
+            e.delete_clips(&[half])?;
+            Ok(half)
+        })
+        .unwrap()
+    });
+    e.undo_agent_actions(&ids, agent(2), &[1], &[2], ok)
+        .unwrap();
+    let with_it = e.history().last().unwrap().id;
+    band.sync_all();
+    let is_there = |band: &Band| band.editors[anna].project().clip(half).is_some();
+    assert!(is_there(&band));
+    band.editors[anna].delete_clips(&[half]).unwrap();
+    band.sync(anna);
+    band.sync(carla);
+    band.editors[carla].set_clock_correction(1000);
+    band.editors[carla].go_back_to(with_it).unwrap();
+    band.sync(carla);
+    // Ben knows of neither.
+    let e = &mut band.editors[ben];
+    e.set_clock_correction(2000);
+    e.undo_agent_changes(&[with_it], agent(3), 2).unwrap();
+    e.undo_agent_actions(&ids, agent(4), &[1], &[2], ok)
+        .unwrap();
+    band.sync_all();
+    assert!(is_there(&band));
+    band.editors[anna].set_clock_correction(3000);
+    band.editors[anna].delete_clips(&[half]).unwrap();
+    undo(&mut band.editors[anna]).unwrap();
+    band.sync_all();
+    assert!(is_there(&band));
+}
+
+/// Ben's agent has moved a region twice in one step, and he undoes the second move. Carla deletes it
+/// and undoes that. It is where the first move had put it and has followed no section, so it stays
+/// there when Anna undoes her move of the sections.
+#[test]
+fn a_region_stays_where_one_action_has_put_it_when_the_sections_go_back() {
+    let mut band = Band::new(3);
+    let [anna, ben, carla] = [0, 1, 2];
+    let e = &mut band.editors[anna];
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let intro = e.add_song_section("Intro", 4 * BAR).unwrap();
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[anna];
+    e.move_song_sections(&[verse], Some(intro)).unwrap();
+    // Ben does not know of that yet.
+    let e = &mut band.editors[ben];
+    e.set_clock_correction(1000);
+    let clip = e.add_midi_clip(track, 0, BEAT, "Riff").unwrap();
+    let (ids, ()) = as_agent(e, |e| {
+        e.group("Two moves", |e| {
+            e.begin_action("move_regions");
+            e.move_clips(&[to(clip, track, BAR)])?;
+            e.begin_action("move_regions");
+            e.move_clips(&[to(clip, track, 2 * BAR)])
+        })
+        .unwrap();
+    });
+    band.sync_all();
+    band.editors[ben]
+        .undo_agent_actions(&ids, agent(2), &[1], &[2], |_| Ok(()))
+        .unwrap();
+    // And Carla not of his undo.
+    let e = &mut band.editors[carla];
+    e.set_clock_correction(2000);
+    e.group("Move and delete", |e| {
+        e.move_clips(&[to(clip, track, 3 * BAR)])?;
+        e.delete_clips(&[clip])
+    })
+    .unwrap();
+    band.sync(carla);
+    band.sync(ben);
+    band.sync_all();
+    for who in [carla, anna] {
+        undo(&mut band.editors[who]).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[anna].span(clip).0, BAR);
+    }
+}
+
 /// One takes back what they have made while the other one uses it. The other one is told, and
 /// a redo brings back all of both.
 #[test]

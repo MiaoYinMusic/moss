@@ -299,7 +299,9 @@ impl Editor {
         for write in placed.collect::<Vec<_>>() {
             let region = write.object;
             let has = |field| todo.wanted.contains_key(&(region, field));
-            if has(Field::LEFT) && !has(Field::PLACEMENT) {
+            // If a split is taken back, its half has no place any more. Nobody has put it there.
+            let has_place = matches!(write.value, Value::Placement(_));
+            if has_place && has(Field::LEFT) && !has(Field::PLACEMENT) {
                 let entry = self.document.entry(region, Field::PLACEMENT);
                 let tie = entry.and_then(|entry| {
                     let step = self.history.step(entry.stamp)?;

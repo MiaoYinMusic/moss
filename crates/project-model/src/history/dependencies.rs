@@ -413,7 +413,27 @@ impl Editor {
                 continue;
             };
             let placed = self.document.entry(object, field);
-            if placed.is_some_and(|e| e.origin >= id || !self.history.contains(e.stamp)) {
+            // Coming back, it has gone along with sections that whoever put it there did not know
+            // to be moved. The step has not written that, so it is not taken back with it.
+            let has_followed = placed.is_some_and(|e| {
+                let put = self.history.place(e.origin);
+                let put = put.filter(|put| e.stamp == entry.stamp && !self.is_known(at, *put));
+                put.is_some_and(|put| {
+                    let change = &self.history.steps[put].change;
+                    let is_it = |w: &&Write| (w.object, w.field) == (object, field);
+                    let written = change.writes.iter().find(is_it);
+                    // If only the last action of an agent's step is undone, it is where an earlier
+                    // one had put it, and has not followed anything.
+                    let is_of_action = || {
+                        let actions = change.actions();
+                        let mut writes = actions.iter().flat_map(|action| action.writes(change));
+                        writes.any(|w| is_it(&w) && w.value == e.value)
+                    };
+                    written.is_some_and(|w| w.value != e.value) && !is_of_action()
+                })
+            });
+            let is_later = placed.is_some_and(|e| e.origin >= id) && !has_followed;
+            if is_later || placed.is_some_and(|e| !self.history.contains(e.stamp)) {
                 continue;
             }
             let Some(came_back) = self.history.place(entry.stamp) else {
@@ -432,7 +452,7 @@ impl Editor {
                     let deletes = writes.iter().filter(|w| w.deletes());
                     deletes.map(|w| w.object).collect()
                 });
-                *place < at && deletes.contains(&deleted)
+                (*place < at || has_followed) && deletes.contains(&deleted)
             });
             back.extend(place.map(|place| (object, field, place)));
         }

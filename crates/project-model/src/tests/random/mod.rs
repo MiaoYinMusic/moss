@@ -10,6 +10,7 @@ mod song_sharing;
 mod stack_regions;
 mod templates;
 mod wave_synth;
+mod whole_undo;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;

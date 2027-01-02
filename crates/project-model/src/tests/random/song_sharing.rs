@@ -202,13 +202,39 @@ impl Session {
         }
     }
 
-    fn exchange(&mut self) {
+    /// One of them is online for a moment. Without `settles` the changes only meet, in any order.
+    /// With it they come in the order of the server, and what cannot stand is taken back, as in
+    /// a session.
+    fn meet(&mut self, who: usize, all: bool, settles: bool) {
+        self.upload(who);
+        if !settles {
+            return self.deliver(who, all);
+        }
+        let mut missing = std::mem::take(&mut self.missing[who]);
+        missing.sort_unstable();
+        let missing = missing.into_iter();
+        let arriving = missing.map(|index| (index as u64 + 1, self.changes[index].clone()));
+        self.editors[who].receive(arriving).unwrap();
+        self.editors[who].settle_crossings().unwrap();
+        self.upload(who);
+    }
+
+    fn exchange(&mut self, settles: bool) {
         for who in 0..3 {
             self.upload(who);
         }
-        for who in 0..3 {
-            self.deliver(who, true);
+        let mut is_quiet = false;
+        for _ in 0..20 {
+            let before = self.changes.len();
+            for who in 0..3 {
+                self.meet(who, true, settles);
+            }
+            is_quiet = self.changes.len() == before;
+            if is_quiet {
+                break;
+            }
         }
+        assert!(is_quiet, "they never come to an end");
         let history = self.editors[0].history();
         for who in 0..3 {
             let e = &self.editors[who];
@@ -246,7 +272,7 @@ impl Session {
     }
 }
 
-fn explained(error: EditError) {
+pub(super) fn explained(error: EditError) {
     assert!(!matches!(error, EditError::Disk(_)), "{error}");
     match &error {
         EditError::UndoBlocked {
@@ -271,46 +297,8 @@ fn explained(error: EditError) {
     assert!(!error.to_string().trim().is_empty(), "{error:?}");
 }
 
-fn undo_all(e: &mut Editor) {
-    let before = e.document().clone();
-    let others: HashSet<_> = e
-        .history()
-        .iter()
-        .filter(|step| {
-            (step.author.person != e.me() || step.author.agent.is_some())
-                && matches!(
-                    step.kind,
-                    ChangeKind::Edit | ChangeKind::Mixer | ChangeKind::Plugin
-                )
-        })
-        .map(|step| step.id)
-        .collect();
-    loop {
-        match e.undo(UndoScope::Everything) {
-            Ok(_) => {}
-            Err(EditError::NothingToUndo) => break,
-            Err(err @ EditError::UndoBlocked { .. }) => {
-                explained(err);
-                e.skip_undo(UndoScope::Everything).unwrap();
-            }
-            Err(err) => panic!("{err}"),
-        }
-    }
-    for (object, record) in before.objects() {
-        for (field, entry) in record.entries() {
-            if others.contains(&entry.stamp) {
-                assert_eq!(
-                    e.document().value(object, field),
-                    &entry.value,
-                    "{object:?} {field:?}"
-                );
-            }
-        }
-    }
-}
-
-fn song(seed: u64, steps: usize) {
-    eprintln!("song seed {seed}");
+fn song(seed: u64, steps: usize, settles: bool) {
+    eprintln!("song seed {seed}, settles: {settles}");
     let mut s = Session::empty(SplitMix64(seed), 3);
     let root = std::env::temp_dir().join(format!("moss-song-{}-{seed}", std::process::id()));
     // An earlier process with the same number may have left one behind.
@@ -331,7 +319,7 @@ fn song(seed: u64, steps: usize) {
             .unwrap();
         e.add_send_to_new_bus(audio, "Room").unwrap();
     }
-    s.exchange();
+    s.exchange(settles);
     for step in 1..=steps {
         let who = s.below(3);
         let result = match s.below(64) {
@@ -353,12 +341,11 @@ fn song(seed: u64, steps: usize) {
         }
         check_lists(s.editors[who].project());
         if s.is_online[who] {
-            s.upload(who);
-            s.deliver(who, false);
+            s.meet(who, false, settles);
             check_lists(s.editors[who].project());
         }
         if step % 100 == 0 {
-            s.exchange();
+            s.exchange(settles);
         }
     }
     // Leave one independent, visible edit each, even if Go Back just
@@ -369,14 +356,14 @@ fn song(seed: u64, steps: usize) {
         .enumerate()
         .map(|(i, e)| e.group(NAMES[i], |e| e.add_marker(BAR, NAMES[i])).unwrap())
         .collect();
-    s.exchange();
+    s.exchange(settles);
     s.restart();
     for (i, e) in s.editors.iter().enumerate() {
         assert_eq!(e.undo_label(UndoScope::Everything), Some(NAMES[i]));
     }
     let who = s.below(3);
-    undo_all(&mut s.editors[who]);
-    s.exchange();
+    whole_undo::undo_all(&mut s.editors[who]);
+    s.exchange(settles);
     s.restart();
     for (i, id) in markers.iter().enumerate() {
         let present = s.editors[who]
@@ -392,9 +379,18 @@ fn song(seed: u64, steps: usize) {
 
 #[test]
 fn three_copies_of_a_song() {
-    song(42, 2_000);
+    song(42, 2_000, false);
 }
 
+/// These of the first 1,500 seeds are known to fail. As in a session:
+/// * 625: a split that has to number all sections again counts as a move of them, so what comes
+///   back follows the wrong half.
+/// * 1360: a section has come back with the undo of its second removal, and automation that
+///   comes back does not follow.
+///
+/// While the changes only meet: 33, 57, 288, 309, 700, 805, 843, 1046, 1097, 1215, 1314 and 1372.
+/// In 57 the undo of an older new section also moves what is in the song, into other sections.
+/// The others have not been traced.
 #[test]
 #[ignore = "long random sessions; set MOSS_SONG_SEED and MOSS_SEEDS to replay a range"]
 fn long_songs() {
@@ -407,6 +403,8 @@ fn long_songs() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(10);
     for seed in first..first + count {
-        song(seed, 3000);
+        for settles in [false, true] {
+            song(seed, 3000, settles);
+        }
     }
 }
