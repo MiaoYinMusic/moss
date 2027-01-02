@@ -420,6 +420,9 @@ impl Live {
 
     pub(in crate::effect_panel) fn forget(&mut self, cx: &mut Context<Self>) {
         self.alive.forget();
+        // Nor does a curve of the other song move anything here. The next news say what one of
+        // this song does.
+        self.heard.extend(&self.values);
         // A history counts its pictures anew.
         self.kept.clear();
         cx.notify();
