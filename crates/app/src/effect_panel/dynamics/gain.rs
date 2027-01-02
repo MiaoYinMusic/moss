@@ -335,9 +335,12 @@ fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         .children(grips.into_iter().enumerate().filter_map(|(i, at)| {
             let at = at?;
             let turn = WidthAt::new(values, i);
-            let middle = px(CENTER + aside[i]);
+            // Near the ground, a place in points would round to the end of the fan, where nothing is
+            // further out. The ground itself has two ends, and the tip says which one.
+            let tip = f64::from((at.x - px(CENTER + aside[i])) / px(TIP));
+            let home = turn.place(values[&WIDTH]).copysign(tip);
             let pull = Pull::to(WIDTH_KEYS[i].into(), vec![WIDTH], at, move |to| {
-                let place = f64::from((to.x - middle) / px(TIP));
+                let place = home + f64::from((to.x - at.x) / px(TIP));
                 vec![(WIDTH, turn.width(place))]
             });
             Some(look::grip_at(params, at, Way::Across, pull))
