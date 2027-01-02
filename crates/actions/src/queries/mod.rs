@@ -1209,7 +1209,9 @@ impl ActionRunner {
             return Err(Problem::new("Give unused only for kind audio."));
         }
         if q.slots.is_some() && !matches!(q.kind.as_str(), "knobs" | "parameters") {
-            return Err(Problem::new("Give slots only for kind knobs or parameters."));
+            return Err(Problem::new(
+                "Give slots only for kind knobs or parameters.",
+            ));
         }
         if q.kind != "presets" && (q.category.is_some() || q.search.is_some()) {
             return Err(Problem::new(
