@@ -420,7 +420,7 @@ impl Alive for Transposer {
             recent,
             ..
         } = self;
-        wants.pictures |= strikes.hear_each(news, |strike, chain| {
+        wants.pictures |= strikes.hear_each_again(news, |strike, chain| {
             let note = strike.note;
             let setting = chain.and_then(|chain| Setting::at(chain, news.heard, note.tick));
             let way = Way {

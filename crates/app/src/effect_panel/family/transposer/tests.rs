@@ -879,6 +879,28 @@ fn a_held_note_keeps_its_way_when_the_key_changes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_held_note_takes_the_way_that_a_turned_knob_gives_it(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &[]);
+    desk.bench.notes = vec![held(60, 0., 4.)];
+    desk.play_to(1.);
+    for by in [12., 7.] {
+        // The engine replaces the player and goes on from here.
+        desk.bench.values.insert(BY, by);
+        desk.bench.play_from(1.);
+        desk.hear();
+        desk.own(|own| {
+            let map = own.map();
+            let ways = own.ways(&map, State::Playing);
+            let to = Some(60 + by as u8);
+            assert_eq!(ways.iter().map(|way| way.to).collect::<Vec<_>>(), [to]);
+            assert_eq!(own.strikes.sounds[0].key, 60 + by as u8);
+            assert_eq!(own.recent[&60].to, to);
+            assert_eq!(own.strikes.last.len(), 1);
+        });
+    }
+}
+
+#[gpui::test]
 fn a_note_far_away_is_drawn_in_the_octave_that_is_there(cx: &mut TestAppContext) {
     let mut desk = open(cx, &[(SCALE, 2.), (ROOT, 2.), (BY, 12.)]);
     desk.bench.notes = vec![held(102, 0., 2.)];
