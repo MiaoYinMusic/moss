@@ -468,8 +468,9 @@ fn grips(panel: &Panel, width: f32, cx: &Context<Panel>) -> Div {
         let as_steps = numbers.get(id) == 0.;
         names_of.push(look::name(params, at, &[id]));
         let length = length(id);
-        // "As Steps" is a number of its own, and the end of the lane stands where Steps says.
-        let value = move |to: Pos| match as_steps && to == at {
+        // "As Steps" is a number of its own. The end of the lane stands where Steps says, and it
+        // stays so until the hand comes to another step.
+        let value = move |to: Pos| match as_steps && length(to) == length(at) {
             true => vec![(id, 0.)],
             false => length(to),
         };
