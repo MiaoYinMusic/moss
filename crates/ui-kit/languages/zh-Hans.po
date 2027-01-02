@@ -10684,6 +10684,9 @@ msgctxt "reason"
 msgid "bundleEntry failed"
 msgstr "bundleEntry 失败"
 
+msgid "by {db} dB"
+msgstr "变化 {db} dB"
+
 msgctxt "why"
 msgid "cannot encode the Audio Unit settings"
 msgstr "音频单元的设置无法编码"
@@ -12214,6 +12217,10 @@ msgid "{n} bar shorter"
 msgid_plural "{n} bars shorter"
 msgstr[0] "短 {n} 小节"
 
+msgid "{n} change"
+msgid_plural "{n} changes"
+msgstr[0] "{n} 次更改"
+
 msgid "{n} change waiting to send"
 msgid_plural "{n} changes waiting to send"
 msgstr[0] "{n} 项更改等待发送"
@@ -12381,6 +12388,9 @@ msgstr "{tonic}小调"
 
 msgid "{track} selected"
 msgstr "已选择 {track}"
+
+msgid "{track} to {bus}"
+msgstr "{track} 到 {bus}"
 
 msgid "{value} %"
 msgstr "{value} %"
