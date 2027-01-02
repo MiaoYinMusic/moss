@@ -414,10 +414,11 @@ impl Editor {
             };
             let placed = self.document.entry(object, field);
             // Coming back, it has gone along with sections that whoever put it there did not know
-            // to be moved. The step has not written that, so it is not taken back with it.
+            // to be moved. The step has not written that, so it is not taken back with it. The same
+            // if it has gone along with an undo and its redo since.
             let has_followed = placed.is_some_and(|e| {
                 let put = self.history.place(e.origin);
-                let put = put.filter(|put| e.stamp == entry.stamp && !self.is_known(at, *put));
+                let put = put.filter(|put| e.stamp >= entry.stamp && !self.is_known(at, *put));
                 put.is_some_and(|put| {
                     let change = &self.history.steps[put].change;
                     let is_it = |w: &&Write| (w.object, w.field) == (object, field);
