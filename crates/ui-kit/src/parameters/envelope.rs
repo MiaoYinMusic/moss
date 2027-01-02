@@ -4,7 +4,6 @@ use super::{
     *,
 };
 use gpui::CursorStyle;
-use moss_sound_kit::Stage;
 use widgets::envelope::{Envelope, Handle};
 
 #[derive(Clone, Copy)]
@@ -64,17 +63,6 @@ fn short(p: &Parameter, value: f64) -> String {
     p.text((value * scale).round() / scale)
 }
 
-/// What an envelope is made of.
-#[derive(Clone, Copy)]
-pub struct EnvelopeKnobs {
-    /// Attack, Decay, Sustain and Release.
-    pub ids: [u16; 4],
-    /// Whether there is a Release now.
-    pub release: bool,
-    /// The level at a fraction of a stage, as `envelope_level` of the sound-kit.
-    pub level: fn(Stage, f64, f64) -> f64,
-}
-
 impl Parameters {
     /// What a hand moves in a drawing of an envelope: attack, decay, sustain, release and hold.
     /// Panics for an unknown parameter ID.
@@ -95,24 +83,9 @@ impl Parameters {
     }
 
     /// Panics for an unknown parameter ID.
-    pub fn envelope_card(
-        &self,
-        frame: Div,
-        name: &'static str,
-        knobs: EnvelopeKnobs,
-        dim: bool,
-        top: f32,
-    ) -> Div {
-        let EnvelopeKnobs {
-            ids,
-            release,
-            level,
-        } = knobs;
+    pub fn envelope_card(&self, frame: Div, name: &'static str, ids: [u16; 4], dim: bool) -> Div {
         let units = ids.map(|id| self.parameter(id).to_unit(self.value(id)));
-        let shape = Envelope {
-            level,
-            ..Envelope::adsr(units, 419., 76., release)
-        };
+        let shape = Envelope::adsr(units, 419., 76., true);
         let drawing = shape
             .drawing(dim)
             .id(("envelope", ids[0] as usize))
@@ -133,9 +106,7 @@ impl Parameters {
                 .text_size(px(11.))
                 .text_color(theme::text_dim())
                 .child(["A", "D", "S", "R"][i]);
-            if i == 3 && !release {
-                row = row.child(cell.child(letter).child("—"));
-            } else if let Some(editor) = self.editor(id) {
+            if let Some(editor) = self.editor(id) {
                 row = row.child(cell.child(editor));
             } else {
                 let p = self.parameter(id);
@@ -159,7 +130,7 @@ impl Parameters {
                     .child(name),
             )
             .child(
-                area(8., top, 419., 102.)
+                area(8., 28., 419., 102.)
                     .flex()
                     .flex_col()
                     .font_features(widgets::even_digits())

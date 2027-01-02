@@ -238,7 +238,7 @@ impl Panel {
                 name.child(name_of(parameter(id)))
             });
             let control = div().w(px(if is_switch { 104. } else { 112. })).h(px(24.));
-            let control = control.flex_none().child(params.control(id, true));
+            let control = control.flex_none().child(face::field(params, id));
             // A note has no use for the time in milliseconds, and the other way round.
             let waits = id == 6303 && params.value(6302) == 0.;
             let field = div().flex().items_center().gap(px(8.));
@@ -250,7 +250,13 @@ impl Panel {
             let waits = id == 6304 && params.value(6302) != 0.;
             let cell = area(12. + width * n as f32, 240., width, 138.);
             let cell = cell.when(waits, |d| d.opacity(0.4));
-            cell.child(params.dial(id, 78.))
+            let is_moved = self
+                .data
+                .wave
+                .modulations
+                .iter()
+                .any(|m| TARGETS[m.target] == id);
+            cell.child(face::knob(params, id, look::Ring::Large, 78., !is_moved))
         });
         let page = card(CARD, name).child(title).children(knobs);
         let mover = self.moved.as_ref().map(|_| {
@@ -274,7 +280,7 @@ impl Panel {
         let is_open = self.wave.effect == effect;
         let is_on = params.value(id) != 0.;
         let color = match (is_open, is_on) {
-            (true, _) => theme::accent(),
+            (true, _) => look::signal(!params.is_off(), look::LIT),
             (_, true) => theme::text(),
             _ => theme::text_dim(),
         };
@@ -282,7 +288,7 @@ impl Panel {
             .rounded(px(7.))
             .border_1()
             .border_color(match is_open {
-                true => theme::accent(),
+                true => look::signal(!params.is_off(), look::GREEN),
                 false => gpui::transparent_black(),
             })
             .cursor_pointer()
@@ -316,7 +322,7 @@ impl Panel {
         // The switch is no part of the tile, because a press on it opens nothing.
         placed(tile(place))
             .child(button)
-            .child(area(112., 7., 22., 22.).child(power(params, id)))
+            .child(area(112., 7., 22., 22.).child(face::power(params, id)))
     }
 
     /// What the tile of the first page says: the last two that are on.

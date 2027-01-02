@@ -62,7 +62,7 @@ pub(super) fn open(
             device: Some(DEVICE),
             ..Sound::default()
         };
-        let data = preview::data(DEVICE, SLOT, sound);
+        let data = stand::data(DEVICE, SLOT, sound);
         let mut panels = Panels::default();
         panels.open(data, cx);
         panels
@@ -428,6 +428,29 @@ fn a_curve_says_whether_auto_gain_works_and_a_band_moves(cx: &mut TestAppContext
         cx.run_until_parked();
         let has_hint = cx.debug_bounds("side-chain-hint").is_some();
         assert_eq!(has_hint, range == 0.);
+    }
+}
+
+/// The band has no Range, so nothing else in the window follows that curve.
+#[gpui::test]
+fn the_solo_button_follows_a_curve_that_makes_it_useless(cx: &mut TestAppContext) {
+    for (id, value) in [(BAND.on, 0.), (BAND.kind, f64::from(EqType::Tilt as u8))] {
+        let (panels, panel, cx) = open(cx);
+        let hear = |heard: BTreeMap<u16, f64>, cx: &mut VisualTestContext| {
+            panels.update(cx, |p, cx| p.hear(SLOT, &News::quiet(&heard), cx));
+            cx.run_until_parked();
+        };
+        hear(BTreeMap::new(), cx);
+        let count = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counts = count.clone();
+        let _watch =
+            cx.update(|_, cx| cx.observe(&panel, move |_, _| counts.set(counts.get() + 1)));
+        hear(BTreeMap::from([(id, value)]), cx);
+        assert!(cx.read(|cx| live::solo_refusal(panel.read(cx), cx).is_some()));
+        assert_eq!(count.get(), 1, "{id}: {value}");
+        // And it does not go on being drawn.
+        hear(BTreeMap::from([(id, value)]), cx);
+        assert_eq!(count.get(), 1, "{id}: {value}");
     }
 }
 
@@ -835,7 +858,7 @@ fn an_eq_behind_another_window_still_gets_news(cx: &mut TestAppContext) {
     let other = insert(&mut desk, Effect::Reverb);
     for (slot, family) in [
         (eq, &EQ),
-        (gain, &preview::NARROW),
+        (gain, &dynamics::gain::GAIN),
         (other, &reverb::REVERB),
     ] {
         desk.open(slot, family, cx);

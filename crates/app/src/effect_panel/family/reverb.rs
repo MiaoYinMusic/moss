@@ -378,6 +378,10 @@ impl Reverb {
 }
 
 impl Alive for Reverb {
+    fn forget(&mut self) {
+        self.sounding = Sounding::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let room = self.room(news.heard, news.song);
         self.sounding.hear(news, &room)
@@ -488,7 +492,7 @@ impl Alive for Reverb {
         ]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         card_frames(layout).into()
     }
 

@@ -3,7 +3,7 @@
 use crate::Ticks;
 use std::sync::atomic::{
     AtomicU64,
-    Ordering::{Acquire, Release},
+    Ordering::{Acquire, Relaxed, Release},
 };
 
 /// A note on its way through the effects of a track, or what an arpeggiator does with it.
@@ -21,27 +21,36 @@ pub struct MidiLight {
 pub enum MidiLightKind {
     /// Velocity 0 is a release.
     Note { key: u8, velocity: u8 },
+    /// After a Clear, a note that sounds already and is not struck now. Its tick is the one at
+    /// which it began, or that of the Clear if it is a key that the keyboard holds over the end
+    /// of a loop or over a turn of a knob.
+    Again { key: u8, velocity: u8 },
     /// The next effect is an arpeggiator and is at this step of its pattern, from zero on.
     Step(usize),
     /// The next effect is an arpeggiator, and at this tick its chord began, from which it counts.
     /// After a Clear it comes again, with the same tick.
     Begins,
-    /// Forget earlier lights. After a stop, jump or region end, what still sounds follows.
+    /// Forget earlier lights. After a stop, jump or region end, what still sounds follows, each
+    /// as an `Again`.
     /// After missed lights, this comes at the tick of the first light still available.
     Clear,
 }
 
 const RING: u64 = 256;
 /// In the place of a step, which has at most [`super::MIDI_STEPS`].
+const AGAIN: u64 = 61;
 const BEGINS: u64 = 62;
 const CLEAR: u64 = 63;
 /// The rest of a word is for the tick. That is enough for weeks.
 const TICK_BITS: u32 = 40;
+/// Of a cursor. That is enough for months of playing.
+const COUNT_BITS: u32 = 32;
 
 impl MidiLight {
     fn to_bits(self) -> u64 {
         let (key, velocity, step) = match self.kind {
             MidiLightKind::Note { key, velocity } => (key.into(), velocity.into(), 0),
+            MidiLightKind::Again { key, velocity } => (key.into(), velocity.into(), AGAIN),
             MidiLightKind::Step(step) => (0, 0, step as u64 + 1),
             MidiLightKind::Begins => (0, 0, BEGINS),
             MidiLightKind::Clear => (0, 0, CLEAR),
@@ -63,6 +72,10 @@ impl MidiLight {
                     key: small(0),
                     velocity: small(7),
                 },
+                AGAIN => MidiLightKind::Again {
+                    key: small(0),
+                    velocity: small(7),
+                },
                 BEGINS => MidiLightKind::Begins,
                 CLEAR => MidiLightKind::Clear,
                 step => MidiLightKind::Step(step as usize - 1),
@@ -77,14 +90,17 @@ impl MidiLight {
 #[derive(Debug)]
 pub struct MidiLights {
     ring: [AtomicU64; RING as usize],
+    /// The count begins at a number that no other lights of this run have.
     written: AtomicU64,
 }
 
 impl Default for MidiLights {
     fn default() -> Self {
+        static MADE: AtomicU64 = AtomicU64::new(0);
+        let number = MADE.fetch_add(1, Relaxed) + 1;
         Self {
             ring: [const { AtomicU64::new(0) }; RING as usize],
-            written: AtomicU64::new(0),
+            written: AtomicU64::new(number << COUNT_BITS),
         }
     }
 }
@@ -101,10 +117,19 @@ impl MidiLights {
         self.written.load(Acquire)
     }
 
-    /// The lights still available since this cursor. A gap is followed by a `Clear` at the tick
-    /// of the first light after it. If there is no light left, the cursor stays at the gap.
+    /// Whether this cursor is of these lights, and not of a track that was made anew since.
+    pub fn knows(&self, cursor: u64) -> bool {
+        cursor >> COUNT_BITS == self.now() >> COUNT_BITS
+    }
+
+    /// The lights still available since this cursor, or all of them if it is of others. A gap is
+    /// followed by a `Clear` at the tick of the first light after it. If there is no light left,
+    /// the cursor stays at the gap.
     pub fn read(&self, cursor: &mut u64, mut each: impl FnMut(MidiLight)) {
         let end = self.now();
+        if !self.knows(*cursor) {
+            *cursor = end >> COUNT_BITS << COUNT_BITS;
+        }
         // The place behind the last one may be written just now.
         let start = (*cursor).max(end.saturating_sub(RING - 1));
         for n in start..end {

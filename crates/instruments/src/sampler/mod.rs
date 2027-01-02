@@ -15,16 +15,18 @@ mod tone;
 mod voice;
 mod wear;
 
+pub use crate::wave::lfo::note_rate;
 pub use find_loop::{Loop, find_loop, steady_part};
 pub(crate) use map::Changes;
 pub use map::layer_gain;
 /// For [`stage_level`].
 pub use moss_sound_kit::Stage;
+pub use moves::{level_from, source_range};
 pub(crate) use parameters::KNOBS;
 pub use picture::worn;
 pub(crate) use presets::{good_for, knobs as preset_knobs, names as preset_names};
 pub use read::{loop_gains, room_for_fade};
-pub use shown::{Seen, View};
+pub use shown::{Seen, Swing, View};
 pub use tone::filter_response;
 pub use voice::{stage_level, velocity_gain};
 
@@ -57,7 +59,8 @@ use wear::Wear;
 /// 64 can play. The others fade beside them after they were replaced.
 const ROOM: usize = 80;
 
-pub(crate) fn create(
+/// Plays samples in a Sampler and gives its parameter and voice readings.
+pub fn create(
     rate: f64,
     values: &[(u16, f64)],
     samples: Vec<Sample>,
@@ -697,7 +700,7 @@ impl Player {
         }
         view.count = playing().count();
         if let Some(voice) = playing().next() {
-            (view.envelopes, view.lfos) = voice.passing();
+            (view.envelopes, view.lfos) = voice.passing(&self.patch);
         }
         shown.write(&view);
     }

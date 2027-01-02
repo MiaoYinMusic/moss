@@ -21,7 +21,10 @@ pub(super) struct Sounding {
     /// edge, because the keys would go with it.
     pub stays: Cell<Option<u16>>,
     pub cutting: Cutting,
-    heard: Heard,
+    /// The route that Tab returns to on the Modulation page.
+    pub route: Cell<Option<u16>>,
+    pub mapping: mapping::State,
+    pub heard: Heard,
     outlines: Outlines,
 }
 
@@ -32,6 +35,8 @@ impl Default for Sounding {
             end: Cell::new(START),
             stays: Cell::default(),
             cutting: Cutting::default(),
+            route: Cell::default(),
+            mapping: mapping::State::default(),
             heard: Heard::default(),
             outlines: Outlines::default(),
         }
@@ -47,7 +52,7 @@ impl Sounding {
             slices: now.slices.as_ref(),
             part: self.zoom.of(&now.view),
             rows: Rows::of(layout),
-            mode: number(MODE),
+            mode: shown.heard[&MODE],
             velocity: number(VELOCITY),
             offset: number(START_OFFSET),
             is_on: shown.is_on,
@@ -73,24 +78,53 @@ fn seen(shown: &Shown) -> Option<InHand> {
 }
 
 impl Alive for Sounding {
+    fn forget(&mut self) {
+        self.heard = Heard::default();
+        self.stays.set(None);
+        self.cutting.forget();
+        self.mapping.forget();
+    }
+
     fn let_go(&self, numbers: &BTreeMap<u16, f64>, shown: &Shown, is_kept: bool) {
         self.zoom.let_go(is_kept);
         cuts::let_go(self, numbers, shown, is_kept);
     }
 
     fn hear(&mut self, news: &News, open: Open) -> Wants {
-        Wants::pictures(self.heard.hear(news, open))
+        Wants::pictures(self.heard.hear(news, open, &self.mapping))
+    }
+
+    fn grounds(&self, shown: &Shown, layout: Layout) -> Vec<Frame> {
+        match shown.open.page {
+            SAMPLE => Vec::new(),
+            // Before the first sample there is one wide card with a button.
+            MAPPING if shown.data.zones.is_empty() => vec![layout.knobs()],
+            MAPPING => mapping::frames(layout).into(),
+            _ => modulation::frames(layout).into(),
+        }
     }
 
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture> {
+        match shown.open.page {
+            SAMPLE => {}
+            MAPPING => return mapping::pictures(shown, &self.heard.0, layout),
+            _ => return modulation::pictures(shown, &self.heard.0, &self.heard.1, layout),
+        }
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
+        if shown.before.is_none() {
+            // The wave is drawn before the controls, and both show the part where no hand pulls.
+            self.zoom.rests();
+        }
         let scene = self.scene(&now, shown, layout);
         scene.pictures(&self.outlines, &self.heard)
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
+        if shown.open.page == MAPPING {
+            return mapping::words(shown, &self.heard.0, layout);
+        }
         let Some(now) = seen(shown) else {
             return Vec::new();
         };
@@ -99,6 +133,14 @@ impl Alive for Sounding {
         let mut words = scene.words();
         words.extend(names.into_iter().flatten());
         words
+    }
+
+    fn arcs(&self, shown: &Shown) -> Vec<family::live::RingArc> {
+        if shown.open.page == SAMPLE {
+            matrix::arcs(shown)
+        } else {
+            Vec::new()
+        }
     }
 
     /// The other pages have cards of their own.
@@ -114,7 +156,7 @@ impl Alive for Sounding {
 /// The filter of a preset and the envelope of its level.
 pub(super) fn sketch(values: &BTreeMap<u16, f64>, size: (f32, f32)) -> Sketch {
     let filter = Filter::of(values, size, false).line(0.);
-    let amp = Amp::of(values, size, false).line();
+    let amp = Amp::of(values, has_release(values), size, false).line();
     Sketch::default()
         .line(filter, 1.2, Ink::Behind)
         .line(amp, 1.2, Ink::Front)

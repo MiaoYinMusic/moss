@@ -5,7 +5,7 @@ use super::room::{EDGE, REST};
 use super::*;
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
-use family::{example::tests::open_example, tests::drag};
+use family::{stand::open_window, tests::drag};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use std::time::Instant;
 
@@ -27,7 +27,7 @@ pub(super) fn open<'a>(
     cx: &'a mut TestAppContext,
     own: &[(u16, f64)],
 ) -> (Entity<Panels>, Entity<Panel>, &'a mut VisualTestContext) {
-    let (panels, cx) = open_example(cx, DEVICE, &REVERB);
+    let (panels, cx) = open_window(cx, DEVICE, &REVERB);
     panels.update(cx, |panels, cx| panels.set_values(7, &values(own), cx));
     hear(&panels, SONG, cx);
     let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
@@ -441,9 +441,14 @@ fn a_level_redraws_no_landscape(cx: &mut TestAppContext) {
         assert_eq!(made(&panel, cx), first);
     }
     // Width is no part of any picture, and the cuts are none of the length of the tail.
-    let values = values(&[(WIDTH, 60.)]);
-    panels.update(cx, |panels, cx| panels.set_values(7, &values, cx));
+    let wide = values(&[(WIDTH, 60.)]);
+    panels.update(cx, |panels, cx| panels.set_values(7, &wide, cx));
     assert_eq!(made(&panel, cx), first);
+    let longer = values(&[(WIDTH, 60.), (DECAY, 3.)]);
+    panels.update(cx, |panels, cx| panels.set_values(7, &longer, cx));
+    let after = made(&panel, cx);
+    assert_eq!(after[3], first[3] + 1, "the tail is made again");
+    assert_eq!(made(&panel, cx), after);
 }
 
 /// A picture is made again only when its numbers change, so they have to have all that is in it.
@@ -666,7 +671,7 @@ static OTHERS: Family = Family {
 
 #[gpui::test]
 fn the_hand_of_somebody_else_is_at_every_number(cx: &mut TestAppContext) {
-    let (panels, cx) = open_example(cx, DEVICE, &OTHERS);
+    let (panels, cx) = open_window(cx, DEVICE, &OTHERS);
     let mut seen = std::collections::BTreeSet::new();
     for synced in [0., 1.] {
         panels.update(cx, |panels, cx| {

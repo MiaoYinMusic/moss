@@ -2,7 +2,7 @@
 
 use crate::effect_panel::News;
 use moss_project_model::{
-    MidiLight, MidiLightKind, PlayNote, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
+    MidiChain, MidiLight, MidiLightKind, PlayNote, TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
 };
 use std::collections::VecDeque;
 
@@ -27,7 +27,7 @@ impl State {
     pub fn word(self) -> &'static str {
         match self {
             Self::Example => t!("Example"),
-            Self::Playing => t!("Playing"),
+            Self::Playing => t!("Playing" as midi_effect),
             Self::LastPlayed => t!("Last Played"),
         }
     }
@@ -63,6 +63,8 @@ pub(in crate::effect_panel) struct Strikes {
     pub began: Option<Ticks>,
     /// The newest at the end.
     pub last: Vec<Strike>,
+    /// The notes that were down together at the last strike, also when they are up again.
+    pub chord: Vec<Down>,
     reach: Ticks,
     cursor: Option<u64>,
     /// These are not heard yet.
@@ -71,6 +73,10 @@ pub(in crate::effect_panel) struct Strikes {
     at: Ticks,
     /// Where the song was in the last picture.
     playhead: Ticks,
+    was_playing: bool,
+    /// Where the song stopped, until the player has said with a [`MidiLightKind::Clear`] that it
+    /// knows of it.
+    stopped: Option<Ticks>,
     /// What was held before the last [`MidiLightKind::Clear`], which was at this time.
     cleared: (Ticks, Vec<Down>),
 }
@@ -85,11 +91,14 @@ impl Strikes {
             step: None,
             began: None,
             last: Vec::new(),
+            chord: Vec::new(),
             reach,
             cursor: None,
             waiting: VecDeque::new(),
             at: Ticks::MIN,
             playhead: Ticks::MIN,
+            was_playing: false,
+            stopped: None,
             cleared: (Ticks::MIN, Vec::new()),
         }
     }
@@ -104,11 +113,38 @@ impl Strikes {
         }
     }
 
+    pub fn forget(&mut self) {
+        *self = Self::new(self.reach);
+    }
+
     /// For [`Alive::hear`], with each picture. Returns whether something is different now. It
     /// asks for the chain only if a note has come in.
     ///
     /// [`Alive::hear`]: crate::effect_panel::family::live::Alive::hear
     pub fn hear(&mut self, news: &News) -> bool {
+        self.hear_strikes(news, AT_ONCE, |_, _| {})
+    }
+
+    /// Reports every new strike as it is heard, even when a chord is too large for the history.
+    pub fn hear_each(
+        &mut self,
+        news: &News,
+        each: impl FnMut(&Strike, Option<&MidiChain>),
+    ) -> bool {
+        self.hear_strikes(news, usize::MAX, each)
+    }
+
+    /// A Clear and its replacement lights can arrive in separate frames.
+    pub fn keeps(&self, note: Down) -> bool {
+        self.held.contains(&note) || self.cleared.1.contains(&note)
+    }
+
+    fn hear_strikes(
+        &mut self,
+        news: &News,
+        limit: usize,
+        mut each: impl FnMut(&Strike, Option<&MidiChain>),
+    ) -> bool {
         let Some(lights) = news.ask.lights() else {
             return self.clear(Ticks::MIN);
         };
@@ -118,41 +154,78 @@ impl Strikes {
             return self.clear(Ticks::MIN);
         };
         let cursor = self.cursor.get_or_insert_with(|| lights.now());
-        if lights.now() < *cursor {
-            // The track was made anew and counts from 0 again.
-            *cursor = 0;
+        if !lights.knows(*cursor) {
+            // The track was made anew, and nobody will hear these.
+            self.waiting.clear();
         }
         lights.read(cursor, |light| self.waiting.push_back(light));
 
         let playhead = (news.song.beat * TICKS_PER_QUARTER as f64).round() as Ticks;
-        let has_jumped_back = playhead < self.playhead;
-        self.playhead = playhead;
+        let before = std::mem::replace(&mut self.playhead, playhead);
+        let has_jumped_back = playhead < before;
+        let was_playing = std::mem::replace(&mut self.was_playing, news.song.is_playing);
+        let is_clear = |light: &MidiLight| light.kind == MidiLightKind::Clear;
+        let until_clear =
+            |waiting: &VecDeque<_>| waiting.iter().rposition(is_clear).map_or(0, |n| n + 1);
+        if news.song.is_playing {
+            self.stopped = None;
+        } else if was_playing {
+            self.stopped = Some(before.max(playhead));
+        }
+        // Those that the player was ahead with when it stopped wait for its Clear.
+        let stopping = self.stopped.filter(|_| until_clear(&self.waiting) == 0);
         // So many of them are over, wherever they are.
-        let mut past = if !news.song.is_playing {
+        let mut past = if let Some(stop) = stopping {
+            let heard = self.waiting.iter().take_while(|light| light.tick <= stop);
+            heard.count()
+        } else if !news.song.is_playing {
             self.waiting.len()
         } else if has_jumped_back {
-            let is_clear = |light: &MidiLight| light.kind == MidiLightKind::Clear;
-            self.waiting.iter().rposition(is_clear).map_or(0, |n| n + 1)
+            until_clear(&self.waiting)
         } else {
             0
         };
+        // Nobody heard those.
+        let stop = self.stopped.take_if(|_| stopping.is_none());
+        let mut stopped = stop.map_or(0, |_| until_clear(&self.waiting));
         let mut is_new = false;
         let mut struck = Vec::new();
+        let mut came = Vec::new();
         while let Some(&light) = self.waiting.front()
-            && (past > 0 || self.is_heard(light))
+            && (past > 0 || stopping.is_none() && self.is_heard(light))
         {
             self.waiting.pop_front();
             past = past.saturating_sub(1);
-            if light.kind != MidiLightKind::Begins {
-                self.at = light.tick;
+            match light.kind {
+                MidiLightKind::Begins => {}
+                MidiLightKind::Clear => self.at = light.tick,
+                // Behind a Clear it can have begun earlier.
+                _ => self.at = self.at.max(light.tick),
             }
+            if let MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity } =
+                light.kind
+                && velocity != 0
+                && light.passed == place + 1
+            {
+                came.push((light.tick, key, velocity));
+            }
+            let count = struck.len();
             is_new |= self.take(light, place, &mut struck);
+            if stopped > 0 && stop.is_some_and(|stop| light.tick > stop) {
+                struck.truncate(count);
+            }
+            if let Some(&note) = struck.get(count) {
+                let is_there = |old: &Down| old.tick == note.tick || self.held.contains(old);
+                (self.chord).retain(|old| old.key != note.key && is_there(old));
+                self.chord.push(note);
+            }
+            stopped = stopped.saturating_sub(1);
         }
         if !news.song.is_playing {
             self.at = Ticks::MIN;
         }
 
-        let from = struck.len().saturating_sub(AT_ONCE);
+        let from = struck.len().saturating_sub(limit);
         let chain = (self.reach > 0 && !struck.is_empty()).then(|| news.ask.chain());
         for &note in &struck[from..] {
             let end = note.tick + self.reach;
@@ -163,10 +236,30 @@ impl Strikes {
                 velocity: note.velocity,
                 hold: Default::default(),
             };
-            let chain = chain.as_ref().and_then(Option::as_ref);
-            let out = chain.map(|chain| chain.clone().plays(&[alone], end));
-            let out = out.unwrap_or_default();
-            self.last.push(Strike { note, out });
+            let chain = chain.clone().flatten().map(|chain| {
+                // While the song stands, the clock of the keyboard goes on without its key.
+                let key = chain.song_key(if news.song.is_playing {
+                    note.tick
+                } else {
+                    playhead
+                });
+                chain.with_key_at(note.tick, key)
+            });
+            let out = chain.clone().map(|chain| chain.plays(&[alone], end));
+            let mut out = out.unwrap_or_default();
+            for note in &mut out {
+                // A number can have been turned since. The lights say what the player played, and
+                // an echo of an earlier strike can have the same key.
+                let played = || came.iter().filter(|l| (l.0, l.1) == (note.start, note.key));
+                if !played().any(|light| light.2 == note.velocity)
+                    && let Some(light) = played().next()
+                {
+                    note.velocity = light.2;
+                }
+            }
+            let strike = Strike { note, out };
+            each(&strike, chain.as_ref());
+            self.last.push(strike);
         }
         self.last.drain(..self.last.len().saturating_sub(KEPT));
         is_new
@@ -194,7 +287,9 @@ impl Strikes {
                 let step = if is_own { Some(step) } else { self.step };
                 return std::mem::replace(&mut self.step, step) != step;
             }
-            MidiLightKind::Note { key, velocity } => (key, velocity),
+            MidiLightKind::Note { key, velocity } | MidiLightKind::Again { key, velocity } => {
+                (key, velocity)
+            }
         };
         let mut note = Down {
             key,
@@ -203,12 +298,15 @@ impl Strikes {
         };
         let is_in = light.passed == place;
         if is_in && velocity != 0 {
-            // Behind a Clear comes what is still held, and that is no new strike.
+            // Behind a Clear comes what is still held, and that is no new strike. But a jump can
+            // lead into another note of the same key.
             let (cleared, before) = &mut self.cleared;
-            let place = before.iter().position(|old| old.key == key);
-            match place.filter(|_| *cleared == tick) {
-                Some(n) if before[n].tick <= tick => note = before.remove(n),
-                _ => struck.push(note),
+            let is_again = matches!(light.kind, MidiLightKind::Again { .. });
+            let is_same =
+                |old: &Down| is_again && old.key == key && (old.tick == tick || tick == *cleared);
+            match before.iter().position(is_same) {
+                Some(n) => note = before.remove(n),
+                None => struck.push(note),
             }
         }
         let notes = if is_in {
@@ -244,7 +342,8 @@ mod tests {
     use super::*;
     use crate::effect_panel::{Ask, Song};
     use moss_project_model::{
-        MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, MidiScore, Performance,
+        KeySignature, MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, MidiScore,
+        Performance,
     };
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -279,6 +378,10 @@ mod tests {
         /// key.
         fn new(notes: &[(Ticks, Ticks, u8)]) -> Self {
             let chain = MidiChain::alone(MidiEffect::Transposer, &BTreeMap::from([(3020, 12.)]));
+            Self::with(chain, notes)
+        }
+
+        fn with(chain: MidiChain, notes: &[(Ticks, Ticks, u8)]) -> Self {
             let notes = notes.iter().map(|&(start, end, key)| PlayNote {
                 start,
                 end,
@@ -341,6 +444,22 @@ mod tests {
     }
 
     #[test]
+    fn chinese_distinguishes_playing_notes_from_playing_the_song() {
+        const TEST: &str = concat!(
+            "effect_panel::parts::strikes::tests::",
+            "chinese_distinguishes_playing_notes_from_playing_the_song"
+        );
+        if !crate::ui_tests::automation::in_each_language(TEST, &["zh-Hans"]) {
+            return;
+        }
+        assert_eq!(State::Playing.word(), "演奏中");
+        assert_eq!(t!("Playing"), "播放中");
+        assert!(t!("Click a key below to add a note").starts_with("点按下方琴键"));
+        assert!(t!("Click keys below to set Own Notes").starts_with("点按下方琴键"));
+        assert!(t!("Click keys to build the chord").starts_with("点按琴键"));
+    }
+
+    #[test]
     fn an_example_becomes_the_played_notes_and_then_last_played() {
         let mut stand = Stand::new(&[(Q, 2 * Q, 60), (Q, 3 * Q, 64)]);
         let mut strikes = open(&stand);
@@ -357,6 +476,25 @@ mod tests {
         assert!(stand.picture(&mut strikes, Some(3 * Q)));
         assert_eq!(strikes.state(), State::LastPlayed);
         assert_eq!(strikes.last.len(), 2);
+    }
+
+    #[test]
+    fn last_played_keeps_only_the_keys_held_together_at_the_last_strike() {
+        let mut stand = Stand::new(&[]);
+        let mut strikes = open(&stand);
+        for (tick, key, velocity) in [
+            (0, 60, 100),
+            (Q, 62, 100),
+            (2 * Q, 60, 0),
+            (3 * Q, 64, 100),
+            (4 * Q, 62, 0),
+            (4 * Q, 64, 0),
+        ] {
+            stand.press(tick, key, velocity, false);
+            stand.picture(&mut strikes, None);
+        }
+        assert_eq!(strikes.state(), State::LastPlayed);
+        assert_eq!(keys(&strikes.chord), [62, 64]);
     }
 
     #[test]
@@ -429,6 +567,64 @@ mod tests {
     }
 
     #[test]
+    fn only_the_loop_strikes_a_held_note_again() {
+        let start = Q / 2;
+        let mut stand = Stand::new(&[(start, 3 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.player.seek(&stand.score, Q);
+        stand.play(Q + 1);
+        stand.picture(&mut strikes, Some(Q));
+        assert_eq!(strikes.last.len(), 1);
+        assert_eq!(strikes.last[0].note.tick, start);
+
+        // A jump within the note restores it without striking it again.
+        stand.player.seek(&stand.score, 2 * Q);
+        stand.play(2 * Q + 1);
+        stand.picture(&mut strikes, Some(2 * Q));
+        assert_eq!(strikes.last.len(), 1);
+        assert_eq!(strikes.held, [strikes.last[0].note]);
+
+        // The loop goes back to before the start, so the next attack counts.
+        stand.player.seek(&stand.score, 0);
+        stand.play(start + 1);
+        stand.picture(&mut strikes, Some(start));
+        assert_eq!(strikes.last.len(), 2);
+        assert_eq!(strikes.last[1].note, strikes.last[0].note);
+    }
+
+    #[test]
+    fn a_jump_onto_the_next_note_of_a_held_key_strikes_it() {
+        let mut stand = Stand::new(&[(0, 2 * Q, 60), (3 * Q, 4 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(Q);
+        stand.picture(&mut strikes, Some(Q));
+        stand.player.seek(&stand.score, 3 * Q);
+        stand.play(3 * Q + 1);
+        stand.picture(&mut strikes, Some(3 * Q));
+        let ticks: Vec<_> = strikes.last.iter().map(|strike| strike.note.tick).collect();
+        assert_eq!(ticks, [0, 3 * Q]);
+        assert_eq!(strikes.held, [strikes.last[1].note]);
+    }
+
+    #[test]
+    fn a_loop_strikes_a_note_of_its_length_each_time_and_a_held_key_once() {
+        let mut stand = Stand::new(&[(Q, 3 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(2 * Q);
+        stand.press(2 * Q, 67, 90, true);
+        stand.picture(&mut strikes, Some(2 * Q));
+        for _ in 0..2 {
+            stand.play(3 * Q);
+            let down = stand.player.live_output(&stand.score);
+            (stand.player).position(&stand.score, Q, true, Some(3 * Q), down);
+            stand.play(Q + 1);
+            stand.picture(&mut strikes, Some(Q));
+        }
+        let struck: Vec<_> = strikes.last.iter().map(|strike| strike.note.key).collect();
+        assert_eq!(struck, [60, 67, 60, 60]);
+    }
+
+    #[test]
     fn a_key_that_is_held_over_the_end_of_a_region_is_struck_once() {
         let mut stand = Stand::new(&[(0, 4 * Q, 60)]);
         let mut strikes = open(&stand);
@@ -478,6 +674,46 @@ mod tests {
         assert_eq!(stand.asked.get(), asked);
     }
 
+    /// The song stands at once, and the player hears of it a little later.
+    #[test]
+    fn what_the_player_was_ahead_with_waits_for_its_clear() {
+        let mut stand = Stand::new(&[(0, Q, 60), (Q, 2 * Q, 64)]);
+        let mut strikes = open(&stand);
+        stand.play(Q + 1);
+        assert!(stand.picture(&mut strikes, Some(Q - 1)));
+        for _ in 0..2 {
+            stand.picture(&mut strikes, None);
+            assert_eq!(strikes.last.len(), 1);
+            assert_eq!(keys(&strikes.held), [60]);
+        }
+        stand.player.reset();
+        let lights = Some(&stand.lights);
+        (stand.player).run_lit(&stand.score, Q, false, &[], lights, |_, _, _| {});
+        stand.picture(&mut strikes, None);
+        assert!(strikes.held.is_empty());
+        assert_eq!(strikes.last.len(), 1);
+        // Then a key of the keyboard is a strike again, wherever its clock is.
+        stand.press(8 * Q, 67, 100, false);
+        stand.picture(&mut strikes, None);
+        assert_eq!(keys(&strikes.held), [67]);
+        assert_eq!(strikes.last.len(), 2);
+    }
+
+    #[test]
+    fn a_strike_while_the_song_stands_meets_the_key_of_that_place() {
+        let in_song_key = BTreeMap::from([(4289, 1.)]);
+        let chain = MidiChain::alone(MidiEffect::Transposer, &in_song_key)
+            .with_key_at(Q, KeySignature::parse("F# major").unwrap());
+        let mut stand = Stand::with(chain, &[]);
+        let mut strikes = open(&stand);
+        stand.player.stand(Some(0));
+        // The clock of the keyboard has long gone past the next key.
+        stand.press(8 * Q, 66, 100, false);
+        stand.picture(&mut strikes, None);
+        assert_eq!(keys(&strikes.sounds), [65]);
+        assert_eq!(strikes.last[0].out[0].key, 65);
+    }
+
     #[test]
     fn a_track_that_was_made_anew_is_heard_from_its_beginning() {
         let mut stand = Stand::new(&[]);
@@ -490,6 +726,29 @@ mod tests {
         stand.press(Q, 72, 100, false);
         assert!(stand.picture(&mut strikes, None));
         assert!(keys(&strikes.held).contains(&72));
+    }
+
+    #[test]
+    fn a_track_that_was_made_anew_during_the_song_leaves_nothing_of_the_old_one() {
+        let mut stand = Stand::new(&[(0, 4 * Q, 60)]);
+        let mut strikes = open(&stand);
+        stand.play(3 * Q);
+        stand.press(3 * Q, 72, 100, true);
+        stand.picture(&mut strikes, Some(Q));
+        assert_eq!(keys(&strikes.held), [60]);
+        assert!(!strikes.waiting.is_empty(), "the player is ahead");
+
+        // Its player has already shown as much as the one before.
+        let mut stand = Stand::new(&[(0, 4 * Q, 64)]);
+        stand.player.seek(&stand.score, Q);
+        stand.play(Q + 1);
+        for key in [67, 71] {
+            stand.press(Q + 1, key, 100, true);
+        }
+        stand.picture(&mut strikes, Some(Q + 2));
+        assert_eq!(keys(&strikes.held), [64, 67, 71]);
+        stand.picture(&mut strikes, Some(3 * Q + 2));
+        assert_eq!(keys(&strikes.held), [64, 67, 71]);
     }
 
     #[test]

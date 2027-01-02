@@ -356,12 +356,18 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 | Channel strip | Instrument slot | Same | Find Synth, Drums and Sampler under Moss. |
 | Sampler | Drag a file or audio region | Not on Windows and Linux yet | Drop on the panel, an empty instrument track header or empty space below the headers. Regions include track effects |
 | Sampler | Drag waveform handles or drag zone values vertically | Same | Trim, loop, crossfade, change pitch, velocity range or choke group |
+| Sampler, Mapping | Click a zone, then ← / → or ⌫ | Click a zone, then Left / Right or Del | Choose the previous or next zone, or remove the selected zone |
+| Sampler, Sample | Click the waveform, then Z | Same | Switch between the whole sample and a closer view |
 | Drums | Click a pad / ⌥-click / ⌥-drag / right-click | Click a pad / Alt-click / Alt-drag / right-click | Choose and hear it, louder near its top / only choose it / copy it to another pad / copy, paste or reset it |
 | Drums, when Tab has reached the pads | Arrow keys / Return / ⌘C and ⌘V | Arrow keys / Enter / Ctrl+C and Ctrl+V | Choose a pad / strike it / copy and paste it |
 | Arpeggiator, in the pattern | Drag / ⇧-drag / ⌥-drag / right-click the sign of a step | Drag / Shift-drag / Alt-drag / right-click the sign of a step | Draw the steps of this lane / give all of them the first value / set them back / choose what the step plays |
 | Arpeggiator, when Tab has reached the pattern | ← / → and ↑ / ↓, Page Up / Page Down / Return / ⌫ | Left / Right and Up / Down, Page Up / Page Down / Enter / Del | Choose a step and change its value, by 10 with the page keys / type the value, or open the menu in the lane Step / set it back |
 | Chord | Click a key above / a key below | Same | Choose the key that one plays / add a voice there or take it away |
 | Chord, when Tab has reached a keyboard | ← / → and ↑ / ↓ / Return / ⌫ | Left / Right and Up / Down / Enter / Del | Go by one key or by an octave / add a voice or take it away / only take it away |
+| Transposer, lower keyboard | Click a key / right-click it | Same | Add its tone to the scale or take it away / open the menu for the tone |
+| Transposer, when Tab has reached the lower keyboard | ← / → and ↑ / ↓ / Return | Left / Right and Up / Down / Enter | Go by one key or by an octave / add the selected tone to the scale or take it away |
+| Transposer | Drag the ruler grip left or right | Same | Set Transpose |
+| Velocity | Drag the Curve, Maximum or Minimum grips up or down / drag the Center grip left or right | Same | Set the curve, the velocity limits or the center |
 | Audio region | Right-click → Convert to New Sampler Track | Not on Windows and Linux yet | Choose Hits or Flex Markers. Moss mutes the original and creates a MIDI region on a new track to trigger slices at their original positions |
 | Mixer | + / − beside a multi-output instrument slot | Same | Connect the next available output pair to a new bus / remove the last output bus |
 | Mixer | Side Chain | Same | Choose a track, bus or None in the Compressor, Gate or EQ header or in the slot menu of a VST3 or CLAP effect with a side chain input |
@@ -376,7 +382,7 @@ On Windows and Linux, Moss cannot read audio files yet. Audio regions are silent
 
 ## Import, export and bounce
 
-Drag an audio or MIDI file over Tracks to see where each region will land and how long it is. Drag audio over a track header to see where Moss will create or fill a Sampler, or over the open Sampler to preview the waveform and duration before dropping.
+Drag an audio or MIDI file over Tracks to see where each region will land and how long it is. Drag audio over a track header to see where Moss will create or fill a Sampler, or over the open Sampler to see the file name and what dropping it will do.
 
 | Area | Key or gesture | Windows and Linux | Result |
 | --- | --- | --- | --- |

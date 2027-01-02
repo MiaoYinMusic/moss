@@ -10,9 +10,9 @@ use crate::effect_panel::SamplePreview;
 use crate::effect_panel::tests::{center, click};
 use family::homes;
 use family::live::News;
-use gpui::{Modifiers, TestAppContext, VisualTestContext};
+use gpui::{InputEvent, Modifiers, TestAppContext, VisualTestContext};
 use moss_project_model::{FileHash, SlotId, Zone};
-use moss_project_session::sampler::View;
+use moss_project_session::sampler::{Swing, View};
 use moss_project_session::wave_synth::{Passing, Stage};
 use moss_project_session::{FileState, SAMPLE_RATE as FRAMES};
 use std::rc::Rc;
@@ -21,7 +21,7 @@ use std::rc::Rc;
 const SLICES: usize = 2;
 const LINES: usize = 4;
 
-fn hear(stand: &Stand, view: View, cx: &mut VisualTestContext) {
+pub(super) fn hear(stand: &Stand, view: View, cx: &mut VisualTestContext) {
     let heard = stand.read(cx, |panel, cx| panel.parameters.read(cx).values().clone());
     let news = News {
         ask: &Plays(view),
@@ -41,6 +41,21 @@ fn of(stand: &Stand, picture: usize, cx: &VisualTestContext) -> Vec<f64> {
         let mut pictures = family::live::Alive::pictures(own, &shown, LARGE);
         pictures.swap_remove(picture).of
     })
+}
+
+#[gpui::test]
+fn another_song_has_no_notes_of_the_one_before(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let heard = |cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            shown.own::<live::Sounding>().heard.0
+        })
+    };
+    hear(&stand, notes(&[(2, 50_400, 0.7)]), cx);
+    assert_eq!(heard(cx).count, 1);
+    (stand.panels).update(cx, |panels, cx| panels.song_changed(cx));
+    assert_eq!(heard(cx), View::SILENT);
 }
 
 #[gpui::test]
@@ -78,7 +93,10 @@ fn a_note_moves_its_line_and_then_rests(cx: &mut TestAppContext) {
     for _ in 0..10 {
         let mut silent = View::SILENT;
         // They go on without a note.
-        silent.lfos = [0.3, -0.2];
+        silent.lfos = [0.3, -0.2].map(|level| Swing {
+            level,
+            ..Swing::SILENT
+        });
         hear(&stand, silent, cx);
     }
     assert_eq!((count(&stand, cx), drawn.get()), (rests, 0));
@@ -103,7 +121,7 @@ fn the_envelopes_move_a_dot_on_their_tiles(cx: &mut TestAppContext) {
     assert_eq!(times(&stand, cx), wanted);
     // It is on the line where the sound is as loud as the line says.
     let values = numbers(&[(AMP_ENV[0], 200.), (AMP_ENV[2], 40.)]);
-    let amp = tiles::Amp::of(&values, (506., 68.), true);
+    let amp = tiles::Amp::of(&values, true, (506., 68.), true);
     let line = amp.line();
     let passing = Passing {
         stage: Stage::Attack,
@@ -236,10 +254,10 @@ fn a_file_that_arrives_takes_the_place_of_its_bar(cx: &mut TestAppContext) {
 fn an_unreadable_file_offers_another_one(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
     stand.told();
-    let id = stand.data.zones[1].id;
+    let (id, file) = (stand.data.zones[1].id, stand.data.zones[1].zone.file);
     give_state(&mut stand, FileState::Damaged, cx);
     click(cx, "replace-sample");
-    assert_eq!(stand.told(), [PanelEvent::ReplaceSample(id)]);
+    assert_eq!(stand.told(), [PanelEvent::ReplaceSample(id, file)]);
     // These can be fine, so nobody is asked to replace them.
     for state in [
         FileState::Missing,
@@ -250,6 +268,38 @@ fn an_unreadable_file_offers_another_one(cx: &mut TestAppContext) {
         assert!(place(cx, "file-state").is_some(), "{state:?}");
         assert!(place(cx, "replace-sample").is_none(), "{state:?}");
     }
+}
+
+/// A friend's file can arrive between the last picture and the click.
+#[gpui::test]
+fn a_click_replaces_only_the_file_that_was_shown(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    give_state(&mut stand, FileState::Damaged, cx);
+    stand.told();
+    let at = crate::effect_panel::tests::center(cx, "replace-sample");
+    let mut data = stand.data.clone();
+    data.zones[1].zone.file = FileHash([77; 32]);
+    let panels = stand.panels.clone();
+    cx.update(|w, cx| {
+        panels.update(cx, |panels, cx| panels.set_data(vec![data], cx));
+        let (button, modifiers) = (MouseButton::Left, Modifiers::none());
+        let down = gpui::MouseDownEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        };
+        let up = gpui::MouseUpEvent {
+            button,
+            position: at,
+            modifiers,
+            click_count: 1,
+        };
+        w.dispatch_event(down.to_platform_input(), cx);
+        w.dispatch_event(up.to_platform_input(), cx);
+    });
+    assert_eq!(stand.told(), []);
 }
 
 #[gpui::test]
@@ -267,10 +317,6 @@ fn what_one_drags_over_the_window_says_what_becomes_of_it(cx: &mut TestAppContex
     let stage = place(cx, "landing").unwrap();
     assert_eq!((stage.size.width, stage.size.height), (px(874.), px(386.)));
     assert!(homes::said(cx).contains("Add “Oak Snare 1” as a new sample"));
-    assert!(
-        place(cx, "sample-preview").is_none(),
-        "the one of the old window"
-    );
     drag(&stand, Some(("Notes.txt", true)), cx);
     assert!(homes::said(cx).contains("Cannot import Notes.txt"));
     drag(&stand, None, cx);

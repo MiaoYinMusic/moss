@@ -134,12 +134,11 @@ impl Panel {
             div().ml(px(8.)).child(star)
         });
         let arrow = |id: &'static str, text: &'static str, sign, back| {
-            let face = button("", false).child(icon(sign, 14., theme::text()));
+            let face = look::plain_button(false, false).child(icon(sign, 14., theme::text()));
             let arrow = named(face, id.into(), text).on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |p, _, w, cx| p.step(back, w, cx)),
             );
-            let arrow = arrow.hover(|s| s.bg(theme::control_hover()));
             div().flex_none().size(px(28.)).child(arrow)
         };
         let arrows = div().ml(px(14.)).flex().gap(px(2.));
@@ -201,13 +200,12 @@ impl Panel {
         });
         let press =
             |id: &'static str, text, y, does: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                let button = named(button(text, false), id.into(), text);
-                let button = button
-                    .hover(|s| s.bg(theme::control_hover()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |p, _, w, cx| does(p, w, cx)),
-                    );
+                let face = look::plain_button(false, false).child(text);
+                let face = face.font_weight(FontWeight::SEMIBOLD);
+                let button = named(face, id.into(), text).on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |p, _, w, cx| does(p, w, cx)),
+                );
                 area(596., y, 90., 24.).child(button)
             };
         let save = press("preset-save", t!("Save"), 29., Self::save);

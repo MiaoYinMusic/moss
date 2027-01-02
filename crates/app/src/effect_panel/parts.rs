@@ -1,31 +1,22 @@
 //! The parts that the windows of Moss's own devices are made of.
 
-use super::{Rect, paint};
+use super::Rect;
 use crate::widgets::icons::{Icon, icon};
-use crate::widgets::parameters::{Parameters, area, around, centered, name_of, ring};
+use crate::widgets::parameters::{area, around};
 use crate::widgets::theme;
-use gpui::{Div, FontWeight, Stateful, StyleRefinement, Window, div, prelude::*, px, size};
-use moss_effects::{Kind, Unit};
+use gpui::{Div, FontWeight, Stateful, StyleRefinement, div, prelude::*, px};
 
 pub(super) mod arcs;
-pub(super) mod says;
-pub(super) mod shapes;
-// Only the examples use all of these until a device has its window.
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod light;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod look;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod notes;
 pub(super) mod over;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod pages;
 pub(super) mod reduction;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
+pub(super) mod says;
+pub(super) mod shapes;
 pub(super) mod strikes;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tags;
-#[cfg_attr(not(any(test, feature = "capture")), expect(dead_code))]
 pub(super) mod tiles;
 
 /// Where something is in the window: x, y, width and height.
@@ -76,59 +67,6 @@ pub(super) fn lit_softly(style: StyleRefinement) -> StyleRefinement {
     style.bg(theme::control_hover().opacity(0.3))
 }
 
-/// The switch of a part with this name.
-pub(super) fn power(params: &Parameters, id: u16, part: &str) -> Stateful<Div> {
-    let on = params.value(id) != 0.;
-    let (color, behind) = match on {
-        true => (theme::accent(), theme::accent_soft()),
-        false => (theme::text_dim(), theme::control()),
-    };
-    let face = centered().relative().flex_none().size(px(22.));
-    let face = face.rounded_full().cursor_pointer().bg(behind);
-    let name = format!("{part} {}", name_of(params.parameter(id)));
-    let switch = params.knob(face.child(icon(Icon::Power, 15., color)), id);
-    switch.aria_label(name)
-}
-
-/// The first line of a card: its switch, if it has one, and its name.
-pub(super) fn first_line(params: &Parameters, switch: u16, part: &'static str) -> Div {
-    let line = area(12., 10., 200., 24.).flex().items_center().gap(px(8.));
-    (line.child(power(params, switch, part))).child(heading(part))
-}
-
-/// A number or a choice in a field of its own, below its name.
-pub(super) fn field(params: &Parameters, id: u16) -> Div {
-    let name = div().text_size(px(11.)).text_color(theme::text_dim());
-    let value = div().w(px(88.)).max_w_full().h(px(26.));
-    centered()
-        .size_full()
-        .flex_col()
-        .gap(px(9.))
-        .child(name.child(name_of(params.parameter(id))))
-        .child(value.child(params.control(id, true)))
-}
-
-/// Knobs and fields beside each other.
-pub(super) fn row(params: &Parameters, frame: Div, ids: &[u16]) -> Div {
-    frame.flex().children(ids.iter().map(|&id| {
-        let cell = div().flex_1().min_w_0().h_full();
-        cell.child(match params.parameter(id).kind {
-            // Few steps, which one reads and not sees.
-            Kind::Range {
-                unit: Unit::Factor | Unit::Count | Unit::Semitones | Unit::WholeSemitones,
-                ..
-            }
-            | Kind::Choice(_)
-            | Kind::List { .. } => field(params, id),
-            Kind::Switch => {
-                let switch = div().w(px(88.)).h(px(26.)).child(params.control(id, true));
-                centered().size_full().child(switch)
-            }
-            Kind::Range { .. } => params.control(id, false),
-        })
-    }))
-}
-
 /// Shows a part in small, and opens it.
 pub(super) fn tile(text: impl Into<gpui::SharedString>) -> Div {
     div()
@@ -136,20 +74,4 @@ pub(super) fn tile(text: impl Into<gpui::SharedString>) -> Div {
         .cursor_pointer()
         .child(area(10., 8., 160., 16.).child(heading(text)))
         .child(area(178., 8., 16., 16.).child(icon(Icon::ChevronRight, 16., theme::text_dim())))
-}
-
-/// A knob with marks around it.
-pub(super) fn large_ring(b: Rect, unit: f32, line: f32, w: &mut Window) {
-    const MARKS: usize = 30;
-    let inside = Rect::centered_at(b.center(), size(px(76.), px(76.)));
-    ring(inside, unit, line, w);
-    for n in 0..=MARKS {
-        let at = n as f32 / MARKS as f32;
-        let (end, color) = match n % 5 {
-            0 => (44.5, theme::text_dim()),
-            _ => (42.5, theme::text_dim().opacity(0.45)),
-        };
-        let mark = [around(b, at, 40.5), around(b, at, end)];
-        paint::path(w, mark, 1.2, color);
-    }
 }

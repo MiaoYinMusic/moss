@@ -73,11 +73,23 @@ fn sharp(key: u8) -> bool {
 }
 
 impl Keys {
+    fn all(self) -> std::ops::Range<u8> {
+        let end = (u16::from(self.from) + u16::from(self.count)).min(128) as u8;
+        self.from..end
+    }
+
+    fn naturals(self) -> usize {
+        self.all().filter(|&key| !sharp(key)).count()
+    }
+
+    pub fn natural_width(self, width: f32) -> f32 {
+        width * self.naturals() as f32
+    }
+
     /// In note order. Paint the sharps after the naturals so they lie above them.
     pub(in crate::effect_panel) fn places(self, b: Rect) -> impl Iterator<Item = (u8, bool, Rect)> {
-        let end = (u16::from(self.from) + u16::from(self.count)).min(128) as u8;
-        let keys = self.from..end;
-        let naturals = keys.clone().filter(|&key| !sharp(key)).count().max(1);
+        let keys = self.all();
+        let naturals = self.naturals().max(1);
         let width = b.size.width / naturals as f32;
         let mut before = 0;
         keys.filter_map(move |key| {
@@ -109,11 +121,7 @@ impl Keys {
                 let look = look.map(|&(_, look)| look);
                 let is_inside = (marks.range).is_none_or(|(lo, hi)| (lo..=hi).contains(&key));
                 if is_inside || matches!(look, Some(Look::Pressed | Look::Sounds)) {
-                    let mut place = rect;
-                    if look == Some(Look::Pressed) {
-                        place.origin.y += px(TRAVEL);
-                        place.size.height -= px(TRAVEL);
-                    }
+                    let place = key_face(rect, look);
                     let colors = look.map_or(default, |look| look.colors(sharps));
                     face(&mut faces, place, colors);
                 } else {
@@ -147,6 +155,35 @@ impl Keys {
                 .filter_map(|(path, color)| filled(path?, [color; 2], on)),
             );
         }
+        shapes
+    }
+
+    /// Covers just the lit keys, leaving the resting keyboard in the picture below.
+    pub fn highlights(self, b: Rect, marks: &Marks, named: &[u8], on: bool) -> Vec<Shape> {
+        let mut dots = None;
+        let mut shapes = Vec::new();
+        for &(key, look) in &marks.lit {
+            let Some(rect) = self.place(b, key) else {
+                continue;
+            };
+            let mut path = PathBuilder::fill();
+            let face = key_face(rect, Some(look));
+            if sharp(key) {
+                rectangle(&mut path, face);
+            } else {
+                path.add_polygon(&self.corners(b, key, face, px(0.)), true);
+            }
+            shapes.extend(filled(path, look.colors(sharp(key)), on));
+            if marks.dots.contains(&key) {
+                let at = if named.contains(&key) {
+                    point(rect.center().x, rect.bottom() - px(21.))
+                } else {
+                    dot_place(key, false, rect)
+                };
+                circle_contour(dots.get_or_insert_with(PathBuilder::fill), at, px(2.));
+            }
+        }
+        shapes.extend(dots.and_then(|dots| filled(dots, [DARK; 2], on)));
         shapes
     }
 
@@ -220,20 +257,51 @@ impl Keys {
     pub fn names(self, at: Frame) -> Vec<(Frame, Div)> {
         let all = self.places(live::bounds(at));
         let all = all.filter(|(key, ..)| key % 12 == 0);
-        all.map(|(key, _, rect)| name_on(key, rect, 0., 0x29302e))
+        all.map(|(key, _, rect)| name_on(key, key_name(key), rect, 0., 0x29302e))
             .collect()
     }
 
     /// The same on a dark keyboard, where those that are `bright` have a name as well.
     pub fn names_on_dark(self, at: Frame, bright: &[u8]) -> Vec<(Frame, Div)> {
-        let all = self.places(live::bounds(at));
-        let names = all.filter_map(|(key, _, rect)| {
-            let is_bright = bright.contains(&key);
-            let ink = if is_bright { DARK } else { look::INK };
-            // One with an octave below 0 is a little wider than a narrow key.
-            is_named(key, is_bright).then(|| name_on(key, rect, 4., ink))
-        });
-        names.collect()
+        self.dark_names(at, bright, |key, is_bright| {
+            is_named(key, is_bright).then(|| key_name(key))
+        })
+    }
+
+    /// The names of a window with keys wide enough to name the accidentals when lit.
+    pub fn names_on_dark_with(
+        self,
+        at: Frame,
+        bright: &[u8],
+        name: impl Fn(u8) -> Option<String>,
+    ) -> Vec<(Frame, Div)> {
+        self.dark_names(at, bright, |key, is_bright| {
+            (key.is_multiple_of(12) || is_bright)
+                .then(|| name(key))
+                .flatten()
+        })
+    }
+
+    fn dark_names(
+        self,
+        at: Frame,
+        bright: &[u8],
+        name: impl Fn(u8, bool) -> Option<String>,
+    ) -> Vec<(Frame, Div)> {
+        self.places(live::bounds(at))
+            .filter_map(|(key, _, rect)| {
+                let is_bright = bright.contains(&key);
+                let ink = if is_bright { DARK } else { look::INK };
+                Some(name_on(key, name(key, is_bright)?, rect, 4., ink))
+            })
+            .collect()
+    }
+
+    /// A violet contour follows the part of the key above its neighbors.
+    pub fn hand_edge(self, b: Rect, key: u8, color: Hsla) -> Option<Shape> {
+        let mut edge = PathBuilder::fill();
+        self.outline(&mut edge, b, key, px(1.5));
+        Some((edge.build().ok()?, color.into()))
     }
 
     pub fn at(self, b: Rect, at: Pos) -> Option<(u8, f32)> {
@@ -247,6 +315,10 @@ impl Keys {
     pub fn place(self, b: Rect, key: u8) -> Option<Rect> {
         self.places(b)
             .find_map(|(note, _, rect)| (note == key).then_some(rect))
+    }
+
+    pub fn dot(self, b: Rect, key: u8) -> Option<Pos> {
+        Some(dot_place(key, false, self.place(b, key)?))
     }
 
     pub fn strip(self, b: Rect, (lo, hi): (u8, u8), lit: &[u8], on: bool) -> Vec<Shape> {
@@ -286,9 +358,11 @@ pub(in crate::effect_panel) struct Touch {
     /// Gets the key that is pressed and its velocity, which is higher near the foot of the key.
     /// Gets it again with `None` when the hand lets go, wherever that is.
     pub play: Rc<Play>,
+    pub menu: Option<Rc<KeyMenu>>,
 }
 
 pub(in crate::effect_panel) type Play = dyn Fn(u8, Option<u8>, &mut App);
+pub(in crate::effect_panel) type KeyMenu = dyn Fn(u8, Pos, &mut App);
 
 /// The device of this window plays what is touched.
 pub(in crate::effect_panel) fn sounding(cx: &Context<Panel>) -> Rc<Play> {
@@ -342,9 +416,40 @@ struct Finger {
     down: Option<u8>,
 }
 
+#[derive(IntoElement)]
+struct Sliding(Touch, f32, gpui::WeakEntity<Panel>);
+
+impl RenderOnce for Sliding {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.0.element(Some((self.1, self.2)), w, cx)
+    }
+}
+
 impl RenderOnce for Touch {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, keys, play, .. } = self;
+        self.element(None, w, cx)
+    }
+}
+
+impl Touch {
+    /// A piano that can be played by moving a finger from one key to the next.
+    pub fn sliding(self, wide: f32, cx: &Context<Panel>) -> impl IntoElement + use<> {
+        Sliding(self, wide, cx.weak_entity())
+    }
+
+    fn element(
+        self,
+        sliding: Option<(f32, gpui::WeakEntity<Panel>)>,
+        w: &mut Window,
+        cx: &mut App,
+    ) -> Stateful<Div> {
+        let Self {
+            id,
+            keys,
+            play,
+            menu,
+            ..
+        } = self;
         let last = play.clone();
         let finger = w.use_keyed_state(id, cx, move |_, cx| {
             // The picture has gone from under the hand, and nobody else would end the key.
@@ -359,9 +464,15 @@ impl RenderOnce for Touch {
         let edges = [(finger.read(cx).over, 1.), (self.cursor, 2.)];
         let place = Rc::new(Cell::new(Rect::default()));
         let seen = place.clone();
+        let wide = sliding.as_ref().map(|(wide, _)| *wide);
         // As the keyboard below is drawn for this display.
-        let key_at =
-            move |at: Pos, w: &Window| made_for(w.scale_factor(), || keys.at(seen.get(), at));
+        let key_at = move |at: Pos, w: &Window| {
+            let b = seen.get();
+            if wide.is_some_and(|wide| at.x >= b.left() + px(wide)) {
+                return None;
+            }
+            made_for(w.scale_factor(), || keys.at(b, at))
+        };
         let struck_at = key_at.clone();
         let lit = finger.clone();
         let light = move |to: Option<u8>, cx: &mut App| {
@@ -374,11 +485,28 @@ impl RenderOnce for Touch {
         };
         // It always listens, because a tap can end before the next picture.
         let (hand, ended) = (finger.clone(), play.clone());
-        let stop = widgets::pointer_tracker(move |at, _, cx| {
-            if at.is_none()
-                && let Some(key) = hand.update(cx, |finger, _| finger.down.take())
+        let next_at = key_at.clone();
+        let stop = widgets::pointer_tracker(move |at, w, cx| {
+            let Some(down) = hand.read(cx).down else {
+                return;
+            };
+            if let Some((_, owner)) = &sliding
+                && owner.upgrade().and_then(|panel| panel.read(cx).sounding) != Some(down)
             {
-                ended(key, None, cx);
+                hand.update(cx, |finger, _| finger.down = None);
+                return;
+            }
+            if let Some(at) = at {
+                if sliding.is_some()
+                    && let Some((key, depth)) = next_at(at, w)
+                    && key != down
+                {
+                    hand.update(cx, |finger, _| finger.down = Some(key));
+                    ended(key, Some(velocity(depth)), cx);
+                }
+            } else {
+                hand.update(cx, |finger, _| finger.down = None);
+                ended(down, None, cx);
             }
         });
         let left = light.clone();
@@ -406,8 +534,17 @@ impl RenderOnce for Touch {
                     left(None, cx);
                 }
             })
-            .on_mouse_down(MouseButton::Left, move |e, w, cx| {
-                if let Some((key, depth)) = struck_at(e.position, w) {
+            .on_any_mouse_down(move |e, w, cx| {
+                if widgets::wants_menu(e)
+                    && let Some(menu) = &menu
+                {
+                    if let Some((key, _)) = struck_at(e.position, w) {
+                        cx.stop_propagation();
+                        menu(key, e.position, cx);
+                    }
+                } else if e.button == MouseButton::Left
+                    && let Some((key, depth)) = struck_at(e.position, w)
+                {
                     cx.stop_propagation();
                     finger.update(cx, |finger, _| finger.down = Some(key));
                     play(key, Some(velocity(depth)), cx);
@@ -456,7 +593,7 @@ fn dot_place(key: u8, is_bright: bool, b: Rect) -> Pos {
 }
 
 /// The name of a key at its foot, in this color. It can be so much wider on each side.
-fn name_on(key: u8, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
+fn name_on(key: u8, name: String, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
     let [x, foot, wide] = [rect.left(), rect.bottom(), rect.size.width].map(f32::from);
     let text = div()
         .size_full()
@@ -468,8 +605,16 @@ fn name_on(key: u8, rect: Rect, beside: f32, ink: u32) -> (Frame, Div) {
         .font_weight(FontWeight::MEDIUM)
         .text_color(rgb(ink))
         .debug_selector(move || format!("key-name-{key}"))
-        .child(key_name(key));
+        .child(name);
     ((x - beside, foot - 17., wide + 2. * beside, 16.), text)
+}
+
+fn key_face(mut rect: Rect, look: Option<Look>) -> Rect {
+    if look == Some(Look::Pressed) {
+        rect.origin.y += px(TRAVEL);
+        rect.size.height -= px(TRAVEL);
+    }
+    rect
 }
 
 fn face(faces: &mut Vec<([u32; 2], PathBuilder)>, rect: Rect, colors: [u32; 2]) {
@@ -562,8 +707,14 @@ pub(in crate::effect_panel) fn range_card(
     beside: &[u16],
 ) -> Div {
     let name = placed((8., 8., 36., STRIP_HEIGHT)).flex().items_center();
+    // "Key Track" and "−127" need the room beside the two keys.
+    let datum = if beside.is_empty() {
+        look::datum
+    } else {
+        look::narrow_datum
+    };
     let fields = ids.iter().chain(beside);
-    let fields = fields.map(|&id| div().flex_1().min_w_0().child(look::datum(params, id)));
+    let fields = fields.map(|&id| div().flex_1().min_w_0().child(datum(params, id)));
     let fields = placed((8., 38., frame.2 - 16., 24.))
         .flex()
         .gap(px(4.))
@@ -615,7 +766,7 @@ pub(in crate::effect_panel) fn range_picture(
     ids: [u16; 2],
     lit: Vec<u8>,
 ) -> Picture {
-    let [low, high] = ids.map(|id| shown.heard[&id].round() as u8);
+    let [low, high] = ids.map(|id| shown.heard[&id].round().clamp(0., 127.) as u8);
     let on = shown.is_on;
     let of = [&low, &high].into_iter().chain(&lit);
     Picture {
@@ -653,10 +804,12 @@ pub(in crate::effect_panel) fn ticks_note(ticks: f64, bpm: f64) -> Note {
         says: Some(ms(count * per_tick)),
         tip: Some(t!("{count} ticks, follows the tempo", count)),
         typed: Some(Rc::new(move |text| {
-            if let Some(count) = text.trim().strip_suffix(t!("ticks")) {
-                return count.trim().parse().ok();
-            }
-            read_ms(text).map(|time| (time / per_tick).round())
+            let ticks = if let Some(count) = text.trim().strip_suffix(t!("ticks")) {
+                count.trim().parse().ok()
+            } else {
+                read_ms(text).map(|time| (time / per_tick).round())
+            };
+            ticks.filter(|count| count.is_finite())
         })),
         ..Note::default()
     }
@@ -694,6 +847,7 @@ mod tests {
                     id: "keys",
                     keys: KEYS,
                     cursor: None,
+                    menu: None,
                     play: Rc::new(play),
                 })
             }
@@ -935,6 +1089,15 @@ mod tests {
         assert_eq!(slow.says.as_deref(), Some(&*ms(1000.)));
         assert_eq!(slow.typed.unwrap()(&ms(1000.)), Some(960.));
         assert_eq!(ticks_note(19., 120.).says.unwrap(), ms(9.9));
+    }
+
+    #[test]
+    fn only_finite_tick_counts_can_be_typed() {
+        let read = ticks_note(480., 120.).typed.unwrap();
+        for count in ["NaN", "inf", "-inf", "1e999"] {
+            let text = format!("{count} {}", t!("ticks"));
+            assert_eq!(read(&text), None, "{text}");
+        }
     }
 
     #[test]

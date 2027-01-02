@@ -471,26 +471,40 @@ impl Scene<'_> {
         }
     }
 
-    /// Where each slice begins.
+    /// Where the open set is sliced, and where the other sets begin and end.
     fn sliced(&self, slices: &Slices) -> Picture {
         let (on, part, high) = (self.is_on, self.part, self.rows.high());
         let starts: Vec<_> = slices.all.iter().map(|piece| piece.1.start).collect();
+        let outside = slices.outside.clone();
         let (chosen, goes) = (slices.chosen, slices.goes);
-        let mut of = vec![part.first, part.span, high.into(), chosen as f64];
-        of.push(f64::from(u8::from(goes)));
-        of.extend(starts.iter().map(|start| *start as f64));
+        let mut of = vec![
+            part.first,
+            part.span,
+            high.into(),
+            chosen as f64,
+            f64::from(u8::from(goes)),
+            starts.len() as f64,
+        ];
+        of.extend(starts.iter().chain(&outside).map(|frame| *frame as f64));
         let draw = move |b: Rect| {
-            let line = |(n, start): (usize, &u64)| {
-                let x = place_of(part, *start as f64)?;
+            let border = |frame: u64, wide, color| {
+                let x = place_of(part, frame as f64)?;
                 let line = [(x, -5.), (x, high)];
+                straight(&on_picture(b, &line), wide, color)
+            };
+            let dim = signal(on, BORDERS).opacity(0.38);
+            let others = outside.iter().filter_map(|&frame| border(frame, 1., dim));
+            let line = |(n, start): (usize, &u64)| {
                 let (wide, color) = match n == chosen {
                     true if goes => (2., signal(on, PALE).opacity(0.35)),
                     true => (2., signal(on, PALE)),
                     false => (1., signal(on, BORDERS)),
                 };
-                straight(&on_picture(b, &line), wide, color)
+                border(*start, wide, color)
             };
-            starts.iter().enumerate().filter_map(line).collect()
+            others
+                .chain(starts.iter().enumerate().filter_map(line))
+                .collect()
         };
         Picture {
             at: self.rows.frame(),
@@ -507,9 +521,12 @@ impl Scene<'_> {
             if end - x < 31. || x + 29. >= WIDE {
                 return None;
             }
-            let ink = if n == slices.chosen { PALE } else { look::INK };
+            let ink = match n == slices.chosen {
+                true => signal(self.is_on, PALE),
+                false => rgb(look::INK).into(),
+            };
             let word = div().text_size(px(11.)).line_height(px(14.));
-            let word = word.font_weight(FontWeight::SEMIBOLD).text_color(rgb(ink));
+            let word = word.font_weight(FontWeight::SEMIBOLD).text_color(ink);
             let word = word.whitespace_nowrap().child(key_name(zone.root));
             Some(((LEFT + x + 9., self.rows.top - 14., 26., 14.), word))
         };

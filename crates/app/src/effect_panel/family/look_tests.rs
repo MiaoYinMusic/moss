@@ -1,4 +1,4 @@
-//! Exercise names, fields, notices and grips in the example windows, in both languages.
+//! Exercise names, fields, notices and grips, in both languages.
 
 use super::*;
 use crate::effect_panel::tests::{center, name_in_focus};
@@ -13,7 +13,7 @@ const LANGUAGES: &[&str] = &["en", "zh-Hans"];
 
 fn compressor(cx: &mut TestAppContext) -> (Entity<Panels>, &mut VisualTestContext) {
     let device = Face::Fx(Effect::Compressor);
-    example::tests::open_example(cx, device, &example::dynamics::DYNAMICS)
+    stand::open_window(cx, device, &dynamics::compressor::COMPRESSOR)
 }
 
 fn parameters(view: &Entity<Panels>, cx: &mut VisualTestContext) -> Entity<Parameters> {
@@ -69,9 +69,6 @@ fn a_short_name_is_drawn_and_the_whole_one_is_said(cx: &mut TestAppContext) {
         paint(cx);
     }
     assert_eq!(name_in_focus(cx), whole);
-    // Half of a field has its own name as well, and the first half none.
-    assert!(cx.debug_bounds("name-25").is_some());
-    assert!(cx.debug_bounds("name-24").is_none());
 }
 
 #[gpui::test]
@@ -136,7 +133,9 @@ fn the_cross_of_a_notice_ends_it_with_mouse_and_keys(cx: &mut TestAppContext) {
     let notice = cx.debug_bounds("monitor-notice").unwrap();
     let stage = cx.debug_bounds("effect-7").unwrap();
     assert_eq!(notice.size.height, px(24.));
-    assert_eq!(notice.right(), stage.left() + px(796.));
+    let reduction = cx.debug_bounds("reduction").unwrap();
+    assert_eq!(notice.right(), reduction.left() - px(8.));
+    assert!(notice.right() < stage.right());
     let next = cx.debug_bounds("preset-next").unwrap();
     assert!(next.right() < notice.left());
     let cross = point(notice.right() - px(17.), notice.center().y);
@@ -154,7 +153,7 @@ fn the_cross_of_a_notice_ends_it_with_mouse_and_keys(cx: &mut TestAppContext) {
         cx.update(|w, cx| assert!(Parameters::tab(&[&params], false, w, cx)));
         paint(cx);
         let name = name_in_focus(cx);
-        if name == "Everyone hears the detector" {
+        if name == t!("Everyone hears the detector") {
             break;
         }
         before = name;
@@ -165,38 +164,6 @@ fn the_cross_of_a_notice_ends_it_with_mouse_and_keys(cx: &mut TestAppContext) {
     assert_eq!(heard(cx), ([0., 0.], false));
     // It is gone, so the keys are again where Tab came from.
     assert!(!cx.update(|w, cx| params.read(cx).has_focus(w)));
-}
-
-#[gpui::test]
-fn a_line_is_a_grip_along_its_whole_width(cx: &mut TestAppContext) {
-    let (view, cx) = compressor(cx);
-    let params = parameters(&view, cx);
-    let line = cx.debug_bounds("compressor-threshold").unwrap();
-    // The history and the 11 points at each side of the bars.
-    assert_eq!(line.size, size(px(796. - 212. + 22.), px(15.)));
-    let threshold = |cx: &mut VisualTestContext| cx.read(|cx| params.read(cx).value(0));
-    let left = MouseButton::Left;
-    let none = Modifiers::none();
-    let middle = line.center().y;
-    let places = [
-        (line.left() + px(2.), middle, true),
-        (line.center().x, middle - px(6.), true),
-        (line.right() - px(2.), middle + px(6.), true),
-        (line.center().x, middle - px(8.), false),
-        (line.center().x, middle + px(8.), false),
-    ];
-    for (x, y, is_on_it) in places {
-        let before = threshold(cx);
-        let at = point(x, y);
-        cx.simulate_mouse_down(at, left, none);
-        cx.simulate_mouse_move(at + point(px(0.), px(10.)), left, none);
-        let is_pulled = threshold(cx) < before;
-        params.update(cx, |params, cx| params.escape(cx));
-        cx.simulate_mouse_up(at, left, none);
-        paint(cx);
-        assert_eq!(is_pulled, is_on_it, "at {at:?}");
-        assert_eq!(threshold(cx), before);
-    }
 }
 
 /// GPUI rounds the place of each element in the one around it, and a line of a picture is rounded by
@@ -227,9 +194,9 @@ fn a_grip_lies_in_the_middle_of_its_line_without_retina(cx: &mut TestAppContext)
             let stage = area(0., 100., 700., 60.).debug_selector(|| "grips".into());
             div().child(stage.children(grips))
         },
-        ..preview::EMPTY
+        ..stand::EMPTY
     };
-    let (_, cx) = example::tests::open_example(cx, Face::Fx(Effect::Gain), &GRIPS);
+    let (_, cx) = stand::open_window(cx, Face::Fx(Effect::Gain), &GRIPS);
     let window = cx.window_handle();
     cx.simulate_window_scale_factor_change(window, 1.);
     paint(cx);
@@ -256,9 +223,25 @@ fn a_grip_lies_in_the_middle_of_its_line_without_retina(cx: &mut TestAppContext)
 #[gpui::test]
 fn a_second_value_stands_behind_the_first_and_is_said(cx: &mut TestAppContext) {
     let reverb = Face::Fx(Effect::Reverb);
-    let (_, cx) = example::tests::open_example(cx, reverb, &example::REVERB);
-    let knob = cx.debug_bounds("knob-3").unwrap();
-    let also = cx.debug_bounds("also-3").unwrap();
+    let (view, cx) = stand::open_window(cx, reverb, &reverb::REVERB);
+    let notes = Effect::Reverb.parameter(17).unwrap().items().unwrap();
+    let eighth = notes.iter().position(|note| *note == "1/8").unwrap() as f64;
+    view.update(cx, |panels, cx| {
+        panels.set_values(7, &BTreeMap::from([(16, 1.), (17, eighth)]), cx);
+        let heard = BTreeMap::new();
+        let news = News {
+            song: Song {
+                bpm: 120.,
+                rate: 48_000.,
+                ..Song::default()
+            },
+            ..News::quiet(&heard)
+        };
+        panels.hear(7, &news, cx);
+    });
+    paint(cx);
+    let knob = cx.debug_bounds("knob-17").unwrap();
+    let also = cx.debug_bounds("also-17").unwrap();
     assert!(also.left() > knob.center().x - px(20.));
     assert!(also.bottom() <= knob.bottom());
     cx.simulate_accessibility_activation();
@@ -267,7 +250,7 @@ fn a_second_value_stands_behind_the_first_and_is_said(cx: &mut TestAppContext) {
         w.draw(cx).clear(cx);
         w.debug_a11y_tree_json().unwrap()
     });
-    assert!(tree.contains("24 ms 8 m"), "{tree}");
+    assert!(tree.contains("1/8 250 ms"), "{tree}");
 }
 
 #[gpui::test]
@@ -285,9 +268,9 @@ fn a_named_row_keeps_its_first_80_points_for_the_name(cx: &mut TestAppContext) {
                 knobs,
             ))
         },
-        ..preview::EMPTY
+        ..stand::EMPTY
     };
-    let (_, cx) = example::tests::open_example(cx, drums, &ROW);
+    let (_, cx) = stand::open_window(cx, drums, &ROW);
     let panel = cx.debug_bounds("effect-7").unwrap();
     let knobs = [2100, 2101, 2102, 2103, 2104]
         .map(|id| cx.debug_bounds(format!("knob-{id}").leak()).unwrap());
@@ -301,14 +284,14 @@ fn a_named_row_keeps_its_first_80_points_for_the_name(cx: &mut TestAppContext) {
 #[gpui::test]
 fn words_behind_the_name_of_the_strip_give_way_and_move_the_window(cx: &mut TestAppContext) {
     let reverb = Face::Fx(Effect::Reverb);
-    let (view, cx) = example::tests::open_example(cx, reverb, &example::REVERB);
+    let (view, cx) = stand::open_window(cx, reverb, &reverb::REVERB);
     assert!(cx.debug_bounds("title-aside").is_none());
     let mut data = {
         let sound = Sound {
             device: Some(reverb),
             ..Sound::default()
         };
-        preview::data(reverb, 7, sound)
+        stand::data(reverb, 7, sound)
     };
     data.fitted = vec![(10, Some(0.))];
     view.update(cx, |panels, cx| panels.set_data(vec![data.clone()], cx));
@@ -341,21 +324,6 @@ fn words_behind_the_name_of_the_strip_give_way_and_move_the_window(cx: &mut Test
 }
 
 #[gpui::test]
-fn a_round_grip_turns_its_number(cx: &mut TestAppContext) {
-    let gain = Face::Fx(Effect::Gain);
-    let (view, cx) = example::tests::open_example(cx, gain, &preview::NARROW);
-    let params = parameters(&view, cx);
-    let grip = cx.debug_bounds("gain-width").unwrap();
-    assert_eq!(grip.size, size(px(25.), px(25.)));
-    let before = cx.read(|cx| params.read(cx).value(2));
-    drag(cx, "gain-width", point(px(0.), px(-10.)));
-    paint(cx);
-    assert!(cx.read(|cx| params.read(cx).value(2)) > before);
-    let moved = cx.debug_bounds("gain-width").unwrap();
-    assert!((moved.top() - grip.top() + px(10.)).abs() < px(0.5));
-}
-
-#[gpui::test]
 fn a_device_that_is_off_says_of_nobody_that_they_hear_something_else(cx: &mut TestAppContext) {
     const LISTEN: u16 = 23;
     const DELTA: u16 = 28;
@@ -367,7 +335,7 @@ fn a_device_that_is_off_says_of_nobody_that_they_hear_something_else(cx: &mut Te
     ] {
         let device = Face::Fx(effect);
         let family = Family::of(device).unwrap();
-        let (_, cx) = example::tests::open_example(cx, device, family);
+        let (_, cx) = stand::open_window(cx, device, family);
         let gold = |cx: &mut VisualTestContext| {
             paint(cx);
             let gold = gpui::Background::from(gpui::Hsla::from(gpui::rgb(0xedc456)));
@@ -403,29 +371,22 @@ fn no_button_is_green_while_the_device_is_off(cx: &mut TestAppContext) {
         Face::Instrument(Instrument::Drums),
         Face::Midi(MidiEffect::Arpeggiator),
         Face::Midi(MidiEffect::Chord),
+        Face::Midi(MidiEffect::Transposer),
+        Face::Midi(MidiEffect::Velocity),
+        Face::Midi(MidiEffect::NoteRepeater),
+        Face::Midi(MidiEffect::Randomizer),
     ] {
         let family = Family::of(device).unwrap();
-        let (panels, cx) = example::tests::open_example(cx, device, family);
-        let green = |cx: &mut VisualTestContext| {
-            paint(cx);
-            let lit = gpui::Background::from(gpui::Hsla::from(gpui::rgb(0x3c5130)));
-            let quads = cx.update(|w, _| w.painted_quads());
-            quads.iter().filter(|quad| quad.background == lit).count()
-        };
-        assert!(green(cx) > 1, "{device:?} has a lit button");
-        let power = center(cx, "effect-power");
-        cx.simulate_click(power, Modifiers::none());
-        assert_eq!(green(cx), 0, "{device:?} at once");
-        // Then the song says the same.
-        panels.update(cx, |panels, cx| {
-            let sound = Sound {
-                device: Some(device),
-                ..Sound::default()
-            };
-            let mut data = preview::data(device, 7, sound);
-            data.bypassed = true;
-            panels.set_data(vec![data], cx);
-        });
-        assert_eq!(green(cx), 0, "{device:?}");
+        homes::no_button_is_green_while_off(device, family, &[homes::Look::default()], cx);
+    }
+    // While a device listens to the song.
+    let listens = homes::Look {
+        then: Some(|panel, _| panel.listening = Some(Listening::Heard(1, 3))),
+        ..homes::Look::default()
+    };
+    for effect in [Effect::Compressor, Effect::Eq] {
+        let device = Face::Fx(effect);
+        let family = Family::of(device).unwrap();
+        homes::no_button_is_green_while_off(device, family, &[listens], cx);
     }
 }

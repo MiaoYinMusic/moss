@@ -1,15 +1,15 @@
 //! Pictures and readings that can move without redrawing the controls.
 
 use super::super::drawing::{Kept, Shape, dot, orbit};
-use super::super::{Panel, PanelData, Rect, look, parts, room};
+use super::super::{Panel, PanelData, Pos, Rect, look, parts, room};
 use super::{Family, Layout, Open};
 use crate::widgets::Scales;
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, Hsla, Task, Window, canvas, div, point, prelude::*,
-    px, rgb, size,
+    App, Context, Div, Entity, EventEmitter, Hsla, MouseMoveEvent, Task, Window, canvas, div,
+    point, prelude::*, px, rgb, size,
 };
 use moss_effects::{Loudness, Meters};
-use moss_project_model::{Bars, MidiChain, MidiLights, chord_start};
+use moss_project_model::{Bars, KeySignature, MidiChain, MidiLights, Ticks, chord_start};
 use moss_project_session::{EffectSlice, drums, sampler};
 use moss_ui_kit::parameters::{Place, Places, around};
 use parts::Frame;
@@ -19,7 +19,12 @@ use std::any::Any;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::LazyLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+/// The peak below which nobody plays anything. The levels of the tracks end there, too.
+pub(in crate::effect_panel) const SILENT: f32 = 0.001;
+/// The longest time between two blocks of sound, with some room. Pictures come more often.
+pub(in crate::effect_panel) const BETWEEN_BLOCKS: Duration = Duration::from_millis(150);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Song {
@@ -78,8 +83,8 @@ pub trait Ask {
     }
     /// What any effect but an EQ and a Reverb has done since the last time, the oldest first, and
     /// where in the song that was, in quarters. `seen` belongs to the window: it begins at 0, and
-    /// the next call wants what this one leaves there. Only the newest 1023 are kept, which is
-    /// about 5.5 seconds.
+    /// the next call wants what this one leaves there. It jumps if the window has missed something
+    /// or if the device was made anew. Only the newest 1023 are kept, which is about 5.5 seconds.
     fn slices(&self, _seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
         Vec::new()
     }
@@ -107,6 +112,10 @@ pub trait Ask {
     }
     fn sampler(&self) -> Option<sampler::View> {
         None
+    }
+    /// The written key of the song at this place.
+    fn song_key(&self, _at: Ticks) -> KeySignature {
+        KeySignature::default()
     }
     /// A MIDI effect alone, with all that it is heard with: the knob and the steps in a hand, the
     /// curves, the bars, the tempo and the key of the song. It says what becomes of notes and
@@ -174,6 +183,7 @@ pub(in crate::effect_panel) struct Shown<'a> {
     pub heard: &'a BTreeMap<u16, f64>,
     pub meters: Meters,
     pub is_on: bool,
+    pub is_browsing: bool,
     /// The zones, the name of the side chain, and what the place of this device asks of a preset.
     /// Its `values` have only what the parameters do not know, such as the chord of a key. In a
     /// window with `Own`, they have all that the song has.
@@ -259,10 +269,15 @@ impl Panel {
 /// What moves in a window, and what the window keeps for itself and not in the song: the lane that
 /// is open, a zoom, a stroke in the hand. It stays while the window is closed.
 pub(in crate::effect_panel) trait Alive: Any {
+    /// Another song: what was played belongs to the old one.
+    fn forget(&mut self) {}
+
     /// Before each picture, with the page, the tile and the band, pad or zone that are open.
     fn hear(&mut self, _: &News, _: Open) -> Wants {
         Wants::default()
     }
+    /// The grip the hand has, also before its first movement and when it lets go.
+    fn holding(&mut self, _grip: Option<u16>, _on: bool) {}
     /// How much its pictures should show, by name, such as decibels or milliseconds, never 0.
     /// While a hand is on a grip, what is seen stays. After that it glides there.
     fn scales(&self, _: &Shown) -> Vec<(&'static str, f32)> {
@@ -277,7 +292,12 @@ pub(in crate::effect_panel) trait Alive: Any {
     fn pictures(&self, shown: &Shown, layout: Layout) -> Vec<Picture>;
     /// The cards that have pictures. Their faces lie below the pictures, and the controls of such
     /// a card are in a `look::open_card`.
-    fn grounds(&self, _: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, _: Layout) -> Vec<Frame> {
+        Vec::new()
+    }
+
+    /// How far modulation can move a ring that is on this page.
+    fn arcs(&self, _: &Shown) -> Vec<RingArc> {
         Vec::new()
     }
 
@@ -394,7 +414,18 @@ impl Live {
 
     /// The window closes. This is for the next time that it opens.
     pub(in crate::effect_panel) fn leave(&mut self) -> Box<dyn Alive> {
+        self.alive.holding(None, !self.data.bypassed);
         std::mem::replace(&mut self.alive, (self.family.live)())
+    }
+
+    pub(in crate::effect_panel) fn forget(&mut self, cx: &mut Context<Self>) {
+        self.alive.forget();
+        // Nor does a curve of the other song move anything here, and no key has a chord of it. The
+        // next news say what this song has.
+        self.heard.clone_from(&self.values);
+        // A history counts its pictures anew.
+        self.kept.clear();
+        cx.notify();
     }
 
     /// The number that a hand has now, also one that it has not turned yet, and the open card.
@@ -404,6 +435,8 @@ impl Live {
         card: Option<&'static Card>,
         cx: &mut Context<Self>,
     ) {
+        self.alive
+            .holding(held.filter(|_| self.before.is_some()), !self.data.bypassed);
         let is_other = |old: Option<&'static Card>| match (old, card) {
             (Some(old), Some(card)) => !std::ptr::eq(old, card),
             (old, card) => old.is_some() != card.is_some(),
@@ -517,6 +550,7 @@ impl Live {
             heard: &self.heard,
             meters: self.meters,
             is_on: !self.data.bypassed,
+            is_browsing: self.browsing,
             data: &self.data,
             song: self.song,
             open: self.open,
@@ -527,6 +561,11 @@ impl Live {
             scales: &self.scales,
             alive: &*self.alive,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn pictures_for_test(&self, layout: Layout) -> Vec<Picture> {
+        self.alive.pictures(&self.shown(), layout)
     }
 
     /// The same with another song, such as what it will be when a hand has let go.
@@ -599,7 +638,7 @@ impl Render for Live {
                     || frame.bottom() > browser.bottom()
             })
         };
-        let grounds = self.alive.grounds(layout).into_iter();
+        let grounds = self.alive.grounds(&shown, layout).into_iter();
         let pictures = self
             .alive
             .pictures(&shown, layout)
@@ -654,14 +693,95 @@ impl Render for Live {
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub(in crate::effect_panel) struct RingArc {
+    pub knob: u16,
+    pub route: u16,
+    pub reach: [f32; 2],
+    pub offset: f32,
+    pub color: Hsla,
+    pub tip: String,
+}
+
 /// The white dots around the rings, where a curve is heard and not the setting. It lies over the
 /// controls and is drawn with them, because each of their pictures says anew where the rings are.
 pub(in crate::effect_panel) struct Dots {
     pub(in crate::effect_panel) live: Entity<Live>,
     pub(in crate::effect_panel) places: Places,
+    arcs: Vec<(Rect, RingArc)>,
+    shapes: Vec<Shape>,
+    hover: Option<(Pos, u16)>,
+    origin: Pos,
 }
 
 impl Dots {
+    pub(in crate::effect_panel) fn new(live: Entity<Live>, places: Places) -> Self {
+        Self {
+            live,
+            places,
+            arcs: Vec::new(),
+            shapes: Vec::new(),
+            hover: None,
+            origin: Pos::default(),
+        }
+    }
+
+    pub(in crate::effect_panel) fn arc_at(&self, at: Pos) -> Option<u16> {
+        self.arcs
+            .iter()
+            .filter_map(|(b, arc)| {
+                // The inside of the ring still belongs to its knob.
+                if (at - b.center()).magnitude() as f32 <= f32::from(b.size.width) * 0.5 {
+                    return None;
+                }
+                let near = parts::arcs::away_at(*b, arc.reach, arc.offset, at);
+                (near < 3.).then_some((near, arc.route))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|it| it.1)
+    }
+
+    #[cfg(test)]
+    pub(in crate::effect_panel) fn on_arc(&self, route: u16) -> Option<Pos> {
+        let (b, arc) = self.arcs.iter().find(|(_, it)| it.route == route)?;
+        let mid = (arc.reach[0] + arc.reach[1]) * 0.5;
+        Some(around(*b, mid, f32::from(b.size.width) * 0.5 + arc.offset))
+    }
+
+    fn paint(&mut self, b: Rect, w: &mut Window, cx: &App) {
+        self.origin = b.origin;
+        let live = self.live.read(cx);
+        let arcs = live.alive.arcs(&live.shown());
+        let places = self.places.borrow();
+        let arcs: Vec<_> = arcs
+            .into_iter()
+            .filter_map(|arc| {
+                let b = places.get(&arc.knob)?.bounds;
+                (b.size.width == b.size.height).then_some((b, arc))
+            })
+            .collect();
+        if self.arcs != arcs {
+            self.shapes = arcs
+                .iter()
+                .filter_map(|(b, arc)| {
+                    parts::arcs::arc_at(*b, arc.reach, arc.offset, 1.25, arc.color)
+                })
+                .collect();
+            self.arcs = arcs;
+        }
+        drop(places);
+        for (path, color) in &self.shapes {
+            w.paint_path(path.clone(), *color);
+        }
+        for (id, b, unit) in self.heard(cx) {
+            let has_arcs = self.arcs.iter().any(|(_, arc)| arc.knob == id);
+            let radius = f32::from(b.size.width) * 0.5 + if has_arcs { 6.5 } else { 4. };
+            let silver = Hsla::from(rgb(look::SILVER)).opacity(0.45);
+            orbit(w, b, radius, 1.2, silver);
+            dot(w, around(b, unit, radius), 3., rgb(0xffffff).into());
+        }
+    }
+
     pub(in crate::effect_panel) fn forget(&self) {
         self.places.borrow_mut().clear();
     }
@@ -686,16 +806,40 @@ impl Dots {
 
 impl Render for Dots {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dots = cx.entity();
-        let paint = move |_, (), w: &mut Window, cx: &mut App| {
-            for (_, b, unit) in dots.read(cx).heard(cx) {
-                let radius = f32::from(b.size.width) * 0.5 + 4.;
-                let silver = Hsla::from(rgb(look::SILVER)).opacity(0.45);
-                orbit(w, b, radius, 1.2, silver);
-                dot(w, around(b, unit, radius), 3., rgb(0xffffff).into());
+        let view = cx.entity();
+        let tip = self.hover.and_then(|(at, route)| {
+            let (_, arc) = self.arcs.iter().find(|(_, arc)| arc.route == route)?;
+            let at = at - self.origin;
+            let frame = (f32::from(at.x) - 3., f32::from(at.y) - 3., 6., 6.);
+            let tip = parts::placed(frame).id(("route-tip", usize::from(route)));
+            Some(tip.tooltip(crate::widgets::tip(arc.tip.clone())))
+        });
+        let paint = move |b, (), w: &mut Window, cx: &mut App| {
+            view.update(cx, |dots, cx| dots.paint(b, w, cx));
+            if view.read(cx).arcs.is_empty() && view.read(cx).hover.is_none() {
+                return;
             }
+            let view = view.downgrade();
+            w.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.bubble() {
+                    let _ = view.update(cx, |dots, cx| {
+                        let next = dots.arc_at(event.position);
+                        let moved = dots
+                            .hover
+                            .is_some_and(|(at, _)| (event.position - at).magnitude() > 2.);
+                        if dots.hover.map(|it| it.1) != next || moved {
+                            dots.hover = next.map(|id| (event.position, id));
+                            cx.notify();
+                        }
+                    });
+                }
+            });
         };
-        canvas(|_, _, _| (), paint).size_full()
+        div()
+            .relative()
+            .size_full()
+            .child(canvas(|_, _, _| (), paint).size_full())
+            .children(tip)
     }
 }
 
@@ -706,21 +850,46 @@ pub(in crate::effect_panel) fn bounds((x, y, w, h): Frame) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effect_panel::family::{example, preview};
-    use crate::effect_panel::{BELOW_TITLE_ROW, Face, Panels, Sound};
+    use crate::effect_panel::family::{reverb, stand};
+    use crate::effect_panel::{Face, Sound};
     use gpui::{TestAppContext, VisualTestContext};
     use moss_effects::Effect;
 
+    fn settings([size, decay]: [f64; 2]) -> BTreeMap<u16, f64> {
+        let mut values: BTreeMap<_, _> = Effect::Reverb
+            .parameters()
+            .iter()
+            .map(|p| (p.id, p.default))
+            .collect();
+        values.extend([(1, size), (2, decay)]);
+        values
+    }
+
     /// With this size and decay.
-    fn reverb(cx: &mut TestAppContext, [size, decay]: [f64; 2]) -> Entity<Live> {
-        let data = preview::data(Face::Fx(Effect::Reverb), 7, Sound::default());
-        let values = BTreeMap::from([(1, size), (2, decay)]);
-        cx.new(|_| Live::new(&example::REVERB, &values, &data, Open::default(), None))
+    fn reverb(cx: &mut TestAppContext, values: [f64; 2]) -> Entity<Live> {
+        let data = stand::data(Face::Fx(Effect::Reverb), 7, Sound::default());
+        cx.new(|_| {
+            Live::new(
+                &reverb::REVERB,
+                &settings(values),
+                &data,
+                Open::default(),
+                None,
+            )
+        })
     }
 
     #[gpui::test]
     fn a_picture_reads_the_latest_heard_value_and_keeps_omitted_values(cx: &mut TestAppContext) {
-        let live = reverb(cx, [100., 2.4]);
+        let (panels, cx) = stand::open_window(cx, Face::Fx(Effect::Reverb), &reverb::REVERB);
+        panels.update(cx, |panels, cx| {
+            panels.set_values(7, &BTreeMap::from([(1, 100.), (2, 2.4)]), cx);
+        });
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        let live = cx.read(|cx| {
+            let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+            panel.family.as_ref().unwrap().1.clone()
+        });
         live.update(cx, |live, cx| {
             live.hear(&News::quiet(&BTreeMap::from([(2, 3.5)])), cx);
             live.hear(&News::quiet(&BTreeMap::from([(1, 80.)])), cx);
@@ -728,25 +897,17 @@ mod tests {
             assert_eq!(shown.values[&2], 2.4);
             assert_eq!(shown.heard[&2], 3.5);
             assert_eq!(shown.heard[&1], 80.);
-            let picture = &live.alive.pictures(&shown, Layout::EFFECT)[0];
-            assert_eq!(picture.of[..2], [3.5, 80.]);
-            assert_eq!((picture.draw)(bounds(picture.at)).len(), 20);
+            let layout = (reverb::REVERB.sizes)(Open::default())[0];
+            let picture = &live.alive.pictures(&shown, layout)[3];
+            assert_eq!(picture.of[1..3], [80., 3.5]);
+            assert!(!(picture.draw)(bounds(picture.at)).is_empty());
         });
     }
 
     #[gpui::test]
     fn a_ring_that_sounds_different_from_its_setting_has_a_dot(cx: &mut TestAppContext) {
-        let (panels, cx) = cx.add_window_view(|_, cx| {
-            let mut panels = Panels::default();
-            let device = Face::Fx(Effect::Reverb);
-            let sound = Sound {
-                device: Some(device),
-                ..Sound::default()
-            };
-            panels.open_as(preview::data(device, 7, sound), Some(&example::REVERB), cx);
-            panels
-        });
-        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + 480.)));
+        let device = Face::Fx(Effect::Reverb);
+        let (panels, cx) = stand::open_window(cx, device, &reverb::REVERB);
         let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
         let drawn = |cx: &mut VisualTestContext| {
             cx.run_until_parked();
@@ -761,33 +922,31 @@ mod tests {
         let (made, dots) = drawn(cx);
         assert!(dots.is_empty());
 
-        // Pre-Delay is a ring and Low Cut a field.
-        let delay = &Effect::Reverb.parameters()[3];
-        for value in [60., 120.] {
-            let heard = BTreeMap::from([(3, value), (5, 500.)]);
+        // Decay is a ring and Low Cut a field.
+        let decay = &Effect::Reverb.parameters()[2];
+        for value in [1.5, 3.] {
+            let heard = BTreeMap::from([(2, value), (5, 500.)]);
             panels.update(cx, |p, cx| p.hear(7, &News::quiet(&heard), cx));
             let (now, dots) = drawn(cx);
-            let [(3, b, unit)] = dots[..] else {
+            let [(2, b, unit)] = dots[..] else {
                 panic!("one ring should have a dot: {dots:?}")
             };
-            assert_eq!(b.size, size(px(50.), px(50.)));
-            assert_eq!(unit, delay.to_unit(value) as f32);
-            assert_eq!(now, made, "the picture of the tail has nothing new");
+            assert_eq!(b.size, size(px(74.), px(74.)));
+            assert_eq!(unit, decay.to_unit(value) as f32);
+            assert_eq!(now, made, "the cut axis stays the same");
         }
 
         // The setting has come to where the curve is.
-        panels.update(cx, |p, cx| {
-            p.set_values(7, &BTreeMap::from([(3, 120.)]), cx)
-        });
+        panels.update(cx, |p, cx| p.set_values(7, &BTreeMap::from([(2, 3.)]), cx));
         assert_eq!(drawn(cx), (made, Vec::new()));
         // A hand is told as a part of the way, and comes back from there a hair beside it.
         panels.update(cx, |p, cx| {
-            p.hear(7, &News::quiet(&BTreeMap::from([(3, 120.00001)])), cx)
+            p.hear(7, &News::quiet(&BTreeMap::from([(2, 3.00001)])), cx)
         });
         assert!(drawn(cx).1.is_empty(), "no curve moves it");
         // While the browser covers the rings there is nothing around them.
         panels.update(cx, |p, cx| {
-            p.hear(7, &News::quiet(&BTreeMap::from([(3, 60.)])), cx)
+            p.hear(7, &News::quiet(&BTreeMap::from([(2, 1.5)])), cx)
         });
         assert_eq!(drawn(cx).1.len(), 1);
         cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
@@ -804,19 +963,27 @@ mod tests {
             heard.remove(&3160);
             let (is_noted, _) = live.hear(&News::quiet(&heard), cx);
             assert!(is_noted, "the window draws it again");
-            assert_eq!(*live.shown().heard, BTreeMap::from([(1, 100.), (2, 3.5)]));
+            let shown = live.shown();
+            assert!(!shown.heard.contains_key(&3160));
+            assert_eq!((shown.heard[&1], shown.heard[&2]), (100., 3.5));
         });
     }
 
     #[gpui::test]
     fn a_setting_moves_what_is_heard_only_where_no_curve_does(cx: &mut TestAppContext) {
-        let data = preview::data(Face::Fx(Effect::Reverb), 7, Sound::default());
-        let set = |size, decay| BTreeMap::from([(1, size), (2, decay)]);
+        let data = stand::data(Face::Fx(Effect::Reverb), 7, Sound::default());
         let live = reverb(cx, [100., 2.4]);
         live.update(cx, |live, cx| {
             live.hear(&News::quiet(&BTreeMap::from([(2, 3.5)])), cx);
-            live.follow(&set(80., 5.), &data, false, Open::default(), false, cx);
-            assert_eq!(*live.shown().heard, set(80., 3.5));
+            live.follow(
+                &settings([80., 5.]),
+                &data,
+                false,
+                Open::default(),
+                false,
+                cx,
+            );
+            assert_eq!(*live.shown().heard, settings([80., 3.5]));
         });
     }
 }

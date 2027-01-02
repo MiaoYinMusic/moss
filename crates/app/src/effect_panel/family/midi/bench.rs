@@ -4,12 +4,12 @@ use super::*;
 use live::{Ask, News, Song};
 use moss_effects::Meters;
 use moss_project_model::{
-    MidiChain, MidiEffect, MidiLights, MidiPlayer, Performance, PlayNote, TICKS_PER_QUARTER,
-    TICKS_PER_WHOLE, Ticks,
+    KeySignature, MidiChain, MidiEffect, MidiInput, MidiLights, MidiPlayer, Performance, PlayNote,
+    TICKS_PER_QUARTER, TICKS_PER_WHOLE, Ticks,
 };
+use std::cell::Cell;
 use std::time::Instant;
 
-const BPM: f64 = 120.;
 /// The song ends here.
 const END: Ticks = 64 * TICKS_PER_WHOLE;
 
@@ -18,9 +18,17 @@ pub(in crate::effect_panel::family) struct Bench {
     effect: MidiEffect,
     pub values: BTreeMap<u16, f64>,
     pub beat: f64,
+    pub bpm: f64,
     pub is_playing: bool,
     /// What the song plays into it.
     pub notes: Vec<PlayNote>,
+    /// The key changes of this song, for the picture and the score.
+    pub keys: Vec<(Ticks, KeySignature)>,
+    /// The chain of a song with curves. It is asked in place of `values`, which are then what the
+    /// curves have now.
+    pub song: Option<MidiChain>,
+    /// How often the window has asked for the chain.
+    pub asked: Cell<usize>,
     lights: MidiLights,
     player: MidiPlayer,
 }
@@ -35,6 +43,21 @@ pub(in crate::effect_panel::family) fn held(key: u8, from: f64, to: f64) -> Play
         velocity: 100,
         hold: Default::default(),
     }
+}
+
+/// A chord played by hand, with small gaps between its strikes.
+#[cfg(test)]
+pub(in crate::effect_panel::family) fn staggered_chord() -> [(Ticks, MidiInput); 6] {
+    let beat = TICKS_PER_QUARTER;
+    [
+        (0, 60, 84),
+        (beat / 100, 64, 84),
+        (beat / 50, 67, 84),
+        (beat, 60, 0),
+        (beat, 64, 0),
+        (beat, 67, 0),
+    ]
+    .map(|(tick, key, velocity)| (tick, MidiInput::Key { key, velocity }))
 }
 
 #[cfg(feature = "capture")]
@@ -100,9 +123,48 @@ pub(in crate::effect_panel::family) fn drag(
     }
 }
 
+/// Goes on with the Tab key to one of the stops in the picture.
+#[cfg(feature = "capture")]
+pub(in crate::effect_panel::family) fn tab(w: &mut Window, cx: &mut App) {
+    w.draw(cx).clear(cx);
+    for _ in 0..6 {
+        w.dispatch_keystroke(gpui::Keystroke::parse("tab").expect("the Tab key"), cx);
+        w.focus_next(cx);
+        w.refresh();
+        w.draw(cx).clear(cx);
+    }
+}
+
+#[cfg(feature = "capture")]
+/// Lets go of what [`drag`] holds, at the place where its way ended.
+pub(in crate::effect_panel::family) fn let_go(
+    panels: &Entity<Panels>,
+    (x, y): (f32, f32),
+    w: &mut Window,
+    cx: &mut App,
+) {
+    use gpui::{MouseButton, MouseUpEvent, PlatformInput};
+    let window = panels.read(cx).get(1).expect("the window");
+    let origin = window.origin.expect("the window has a place");
+    let event = MouseUpEvent {
+        position: origin + point(px(x), px(y)),
+        button: MouseButton::Left,
+        click_count: 1,
+        ..MouseUpEvent::default()
+    };
+    w.dispatch_event(PlatformInput::MouseUp(event), cx);
+    w.refresh();
+    w.draw(cx).clear(cx);
+}
+
 impl Ask for Bench {
+    fn song_key(&self, at: Ticks) -> KeySignature {
+        self.chain_of_song().song_key(at)
+    }
+
     fn chain(&self) -> Option<MidiChain> {
-        Some(MidiChain::alone(self.effect, &self.values))
+        self.asked.set(self.asked.get() + 1);
+        Some(self.chain_of_song())
     }
 
     fn lights(&self) -> Option<&MidiLights> {
@@ -124,8 +186,12 @@ impl Bench {
             effect,
             values,
             beat: 0.,
+            bpm: 120.,
             is_playing: false,
             notes: Vec::new(),
+            keys: Vec::new(),
+            song: None,
+            asked: Cell::new(0),
             lights: MidiLights::default(),
             player: MidiPlayer::default(),
         }
@@ -133,9 +199,13 @@ impl Bench {
 
     /// Plays until this beat.
     pub fn play_to(&mut self, beat: f64) {
+        self.play_with_keys(beat, &[]);
+    }
+
+    pub fn play_with_keys(&mut self, beat: f64, keys: &[(Ticks, MidiInput)]) {
         let score = self.score();
         let (until, lights) = (self.player_at(beat), Some(&self.lights));
-        (self.player).run_lit(&score, until, true, &[], lights, |_, _, _| {});
+        (self.player).run_lit(&score, until, true, keys, lights, |_, _, _| {});
         (self.beat, self.is_playing) = (beat, true);
     }
 
@@ -157,12 +227,20 @@ impl Bench {
         self.is_playing = false;
     }
 
+    fn chain_of_song(&self) -> MidiChain {
+        let alone = || MidiChain::alone(self.effect, &self.values);
+        let chain = self.song.clone().unwrap_or_else(alone);
+        self.keys
+            .iter()
+            .fold(chain, |chain, &(at, key)| chain.with_key_at(at, key))
+    }
+
     fn score(&self) -> moss_project_model::MidiScore {
         let music = Performance {
             notes: self.notes.clone(),
             ..Performance::default()
         };
-        MidiChain::alone(self.effect, &self.values).score(&music, [END])
+        self.chain_of_song().score(&music, [END])
     }
 
     /// All that comes out of these notes.
@@ -182,7 +260,7 @@ impl Bench {
             meters: Meters::default(),
             song: Song {
                 beat: self.beat,
-                bpm: BPM,
+                bpm: self.bpm,
                 rate: 48_000.,
                 is_playing: self.is_playing,
             },

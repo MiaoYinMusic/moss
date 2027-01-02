@@ -240,6 +240,18 @@ fn a_key_with_a_chord_has_its_dot_until_the_chord_goes(cx: &mut TestAppContext) 
     assert!(desk.above(Look::Asleep).is_empty());
 }
 
+/// A window behind two others waits some pictures for its news.
+#[gpui::test]
+fn no_key_has_a_chord_of_the_alternative_before(cx: &mut TestAppContext) {
+    let mut desk = open(cx, &two_keys());
+    (desk.panels).update(desk.cx, |panels, cx| panels.song_changed(cx));
+    desk.paint();
+    let dots = desk.with_shown(|own, shown| marks_above(own, shown).dots);
+    assert!(dots.is_empty(), "{dots:?}");
+    let voices = (desk.cx).read(|cx| desk.panel.read(cx).numbers(cx).values().clone());
+    assert!(voices.values().all(|pitch| *pitch == NONE), "{voices:?}");
+}
+
 #[gpui::test]
 fn a_key_without_a_chord_says_that_it_is_silent(cx: &mut TestAppContext) {
     let mut desk = open(cx, &two_keys());

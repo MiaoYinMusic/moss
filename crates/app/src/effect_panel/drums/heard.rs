@@ -9,6 +9,9 @@ use std::time::Duration;
 #[derive(Default)]
 pub(super) struct Heard {
     hits: Option<[u32; PADS.len()]>,
+    /// The next answer is the first one in another song, and then what was hit before that.
+    is_other_song: bool,
+    before_song: Option<[u32; PADS.len()]>,
     lights: [Light; PADS.len()],
     /// Another pad with the same number of Choke was hit after it.
     is_cut: [bool; PADS.len()],
@@ -28,6 +31,13 @@ fn rounded(value: f32, step: f32) -> f32 {
 }
 
 impl Heard {
+    pub fn forget(&mut self) {
+        *self = Self {
+            is_other_song: true,
+            ..Self::default()
+        };
+    }
+
     /// Returns true if the window looks different now. The strike of the chosen pad is over at
     /// `end`, in seconds.
     pub fn hear(&mut self, news: &News, open: Open, end: f64) -> bool {
@@ -62,19 +72,28 @@ impl Heard {
             }
         }
 
+        if std::mem::take(&mut self.is_other_song) {
+            self.before_song = Some(view.hits);
+        }
+        let mut velocities = view.velocities;
+        for (pad, velocity) in velocities.iter_mut().enumerate() {
+            if (self.before_song).is_some_and(|hits| hits[pad] == view.hits[pad]) {
+                *velocity = 0;
+            }
+        }
         let now = chosen(open);
         let age = view.ages[now].max(0.);
-        let is_heard = view.velocities[now] > 0 && !self.is_cut[now] && f64::from(age) < end;
+        let is_heard = velocities[now] > 0 && !self.is_cut[now] && f64::from(age) < end;
         let at = is_heard.then_some(age);
         let reduction = rounded(view.reduction, 0.1);
         let levels = (view.levels).map(|it| rounded(20. * it.max(1e-6).log10(), 0.5));
         let is_new = self.at != at
             || self.reduction != reduction
-            || self.velocities[now] != view.velocities[now]
+            || self.velocities[now] != velocities[now]
             || open.page == MIX && self.levels != Some(levels);
         self.at = at;
         self.reduction = reduction;
-        self.velocities = view.velocities;
+        self.velocities = velocities;
         self.levels = Some(levels);
         is_new
     }

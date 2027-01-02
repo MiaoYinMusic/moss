@@ -27,6 +27,14 @@ pub trait Handle: 'static {
     fn is_knob(&self) -> bool {
         false
     }
+    /// Whether its owner reads the keys at this stop, such as arrows that go to the next place.
+    fn reads_keys(&self) -> bool {
+        false
+    }
+    /// A press takes the keys from the tracks, because Delete means a thing in this picture then.
+    fn brings_keys(&self) -> bool {
+        false
+    }
     /// Whether a press is for this handle. It leaves the others to its owner.
     fn takes(&self, _: &MouseDownEvent) -> bool {
         true
@@ -36,6 +44,10 @@ pub trait Handle: 'static {
         None
     }
     fn drag(&self) -> Box<Movement>;
+    /// A direct drag uses pointer distance and leaves modifiers at the press to its owner.
+    fn direct_drag(&self) -> bool {
+        false
+    }
     /// What the hand does instead if it has pressed with Option. Without that such a press sets the
     /// numbers back.
     fn other_drag(&self) -> Option<Box<Movement>> {
@@ -72,12 +84,13 @@ impl Parameters {
         }
         let id = target.id();
         let p = self.parameter(id);
+        let brings = matches!(&target, Target::Handle(h) if h.brings_keys());
         if let Target::Handle(h) = &target
             && let Some(key) = h.focus_stop()
         {
-            self.focus_named(key, w, cx);
+            self.focus_named(key, brings, w, cx);
         } else {
-            self.focus_knob(id, w, cx);
+            self.focus_knob(id, brings, w, cx);
         }
         if widgets::wants_menu(e) {
             cx.emit(Edit::Menu { id, at: e.position });
@@ -96,7 +109,8 @@ impl Parameters {
             Target::Handle(h) if e.modifiers.alt => h.other_drag(),
             _ => None,
         };
-        if e.modifiers.alt && other.is_none() {
+        let direct = matches!(&target, Target::Handle(h) if h.direct_drag());
+        if e.modifiers.alt && other.is_none() && !direct {
             let ids = match target {
                 Target::Handle(h) => h.ids().to_vec(),
                 _ => vec![id],
@@ -106,7 +120,7 @@ impl Parameters {
             self.turn(vec![(id, p.value_of(index))], true, cx);
         } else if p.kind == Kind::Switch {
             self.turn(vec![(id, 1. - value)], true, cx);
-        } else if e.click_count == 2 && !ring_choice {
+        } else if e.click_count == 2 && !ring_choice && !direct {
             self.type_beside(id, Some(e.position - self.origin.get()), w, cx);
         } else if p.items().is_some() && !is_pulled {
             self.open_choices(id, cx);
@@ -150,6 +164,7 @@ impl Parameters {
                 held,
                 last: e.position,
                 distance: Pos::default(),
+                fine_with_shift: !direct,
                 ring_start: ring_choice.then_some(e.position),
                 turns: vec![],
                 song,
@@ -173,7 +188,26 @@ impl Parameters {
 
     /// Opens the field for a value. Panics for an unknown parameter ID.
     pub fn type_value(&mut self, id: u16, w: &mut Window, cx: &mut Context<Self>) {
-        self.open_field(id, self.says(id), w, cx, move |this, text, cx| {
+        self.type_with(id, self.says(id), w, cx);
+    }
+
+    /// Begins editing a number with the character that was pressed in its place.
+    pub fn type_from(&mut self, id: u16, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.is_some() {
+            return;
+        }
+        self.type_with(id, text.clone(), w, cx);
+        // A character supplied by the user is already a change, and typing continues after it.
+        if let Some(edit) = &mut self.edit {
+            edit.initial = None;
+            edit.editor
+                .field
+                .update(cx, |field, cx| field.set_value(text, false, cx));
+        }
+    }
+
+    fn type_with(&mut self, id: u16, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        self.open_field(id, text, w, cx, move |this, text, cx| {
             let Some(value) = this.read_value(id, text) else {
                 return false;
             };
@@ -243,6 +277,13 @@ impl Parameters {
         // Of a choice that lies open, only the chosen item stands for it.
         let is_part = matches!(&target, Target::Tab(_, i) if p.item(value) != *i);
         let is_grip = matches!(&target, Target::Handle(h) if !h.is_knob());
+        if !is_grip && !self.is_asked() {
+            let mut own = self.stops.own_keys.borrow_mut();
+            match &target {
+                Target::Handle(h) if h.reads_keys() => own.insert(id),
+                _ => own.remove(&id),
+            };
+        }
         let element = element.id(key.clone());
         let element = match is_part {
             true => element,
@@ -313,16 +354,6 @@ impl Parameters {
 
     /// Panics for an unknown parameter ID.
     pub fn control(&self, id: u16, compact: bool) -> Div {
-        self.sized(id, compact, 42.)
-    }
-
-    /// A knob whose ring is so wide, with its name and its value.
-    /// Panics for an unknown parameter ID.
-    pub fn dial(&self, id: u16, ring: f32) -> Div {
-        self.sized(id, false, ring)
-    }
-
-    fn sized(&self, id: u16, compact: bool, width: f32) -> Div {
         let p = self.parameter(id);
         let value = self.value(id);
         let root = centered().relative().size_full().flex_col();
@@ -404,7 +435,7 @@ impl Parameters {
                     .child(
                         div()
                             .relative()
-                            .size(px(width))
+                            .size(px(42.))
                             .when(quiet, |ring| ring.opacity(0.45))
                             .child(
                                 canvas(|_, _, _| (), move |b, _, w, _| ring(b, unit, 3., w))
@@ -433,7 +464,7 @@ impl Parameters {
         };
         let p = self.parameter(id);
         let items = self.items(id);
-        let open = p.item(self.value(id));
+        let open = self.turned_line(id, p.item(self.value(id)));
         let cols = columns(items.len());
         let rows = items.len().div_ceil(cols);
         let width = cols as f32 * 106. + 12.;
@@ -448,8 +479,8 @@ impl Parameters {
             .shadow_lg()
             .rounded(px(8.))
             .on_mouse_down_out(self.listener(|p, _, _, cx| p.close_menu(cx)));
-        for (i, &name) in items.iter().enumerate() {
-            let name = text::item_of(p, name);
+        for i in 0..items.len() {
+            let name = text::item_of(p, items[self.turned_line(id, i)]);
             let selected = open == i;
             let item = area(
                 6. + (i % cols) as f32 * 106.,
@@ -468,7 +499,7 @@ impl Parameters {
             .child(name)
             .on_mouse_down(
                 MouseButton::Left,
-                self.listener(move |p, _, _, cx| p.choose(id, i, cx)),
+                self.listener(move |p, _, _, cx| p.choose_line(i, cx)),
             );
             let item = choices.keys.line(i, item);
             menu = menu.child(widgets::findable(item, format!("option-{i}"), name));
@@ -486,9 +517,11 @@ impl Parameters {
         let (items, chosen): (Vec<gpui::SharedString>, _) = match &choices.of {
             &Of::Knob(id) => {
                 let p = self.parameter(id);
-                let items = self.items(id).iter();
-                let items = items.map(|&item| text::item_of(p, item).into()).collect();
-                (items, Some(p.item(self.value(id))))
+                let all = self.items(id);
+                let lines = (0..all.len()).map(|line| all[self.turned_line(id, line)]);
+                let items = lines.map(|item| text::item_of(p, item).into()).collect();
+                let chosen = self.turned_line(id, p.item(self.value(id)));
+                (items, Some(chosen))
             }
             Of::Own(list) => (list.items.clone(), list.chosen),
         };
@@ -511,7 +544,13 @@ impl Parameters {
             let is_chosen = chosen == Some(i);
             let line = div().flex_none().h(ROW).flex().items_center();
             let sign = match &look {
-                Lines::Signs(sign) => Some(sign(i).flex_none()),
+                Lines::Signs(sign) => {
+                    let item = match choices.of {
+                        Of::Knob(id) => self.turned_line(id, i),
+                        Of::Own(_) => i,
+                    };
+                    Some(sign(item).flex_none())
+                }
                 _ => None,
             };
             let line = match look {
@@ -533,6 +572,20 @@ impl Parameters {
                     ),
             };
             let line = line
+                .when(
+                    matches!(&look, Lines::Groups(starts) if starts.contains(&i)),
+                    |d| {
+                        d.relative().child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px(6.))
+                                .right(px(6.))
+                                .h(px(1.))
+                                .bg(gpui::rgba(0xffffff24)),
+                        )
+                    },
+                )
                 .rounded(px(5.))
                 .cursor_pointer()
                 .whitespace_nowrap()
@@ -652,17 +705,18 @@ impl Parameters {
     /// A face for each item of a choice, which a press chooses. The chosen one is the stop for Tab.
     /// Panics if the ID is unknown or does not name a choice.
     pub fn each_item(&self, frame: Div, id: u16, face: impl Fn(&'static str, bool) -> Div) -> Div {
-        self.each_item_of(frame, id, usize::MAX, face)
+        self.each_item_of(frame, id, usize::MAX, |_, label, on| face(label, on))
     }
 
-    /// The same for the first `count` items. A later one is there only while it is chosen, such as
-    /// one that says what other numbers have made and that nobody can choose.
+    /// The same for the first `count` items, with the place of each for a button that has its own
+    /// picture. A later one is there only while it is chosen, such as one that says what other
+    /// numbers have made and that nobody can choose.
     pub fn each_item_of(
         &self,
         frame: Div,
         id: u16,
         count: usize,
-        face: impl Fn(&'static str, bool) -> Div,
+        face: impl Fn(usize, &'static str, bool) -> Div,
     ) -> Div {
         let items = self.parameter(id).items().expect("tabs need a choice");
         if !self.is_asked() {
@@ -674,7 +728,7 @@ impl Parameters {
         let items = items.filter(|(i, _)| *i < count || *i == open);
         frame.children(items.map(|(i, &label)| {
             let label = text::item_of(p, label);
-            self.target(face(label, open == i), Target::Tab(id, i))
+            self.target(face(i, label, open == i), Target::Tab(id, i))
         }))
     }
 

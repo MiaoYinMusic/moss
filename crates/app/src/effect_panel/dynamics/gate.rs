@@ -157,17 +157,20 @@ struct Gate {
 }
 
 impl Alive for Gate {
+    fn forget(&mut self) {
+        self.pass = Pass::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let listen = news.heard.get(&LISTEN).is_some_and(|value| *value != 0.);
         let controls = std::mem::replace(&mut self.listen, listen) != listen;
+        let output = |reading: &Reading| match listen {
+            true => reading.input - reading.begins,
+            false => reading.output,
+        };
+        let dot = |now: Now| [now.level, now.reduction];
         Wants {
-            pictures: self.pass.hear(news, |reading| {
-                if listen {
-                    reading.input - reading.begins
-                } else {
-                    reading.output
-                }
-            }),
+            pictures: self.pass.hear(news, dot, output),
             controls,
         }
     }
@@ -202,14 +205,14 @@ impl Alive for Gate {
         pictures
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         Layout::split(layout.cards(), Some(CARDS)).to_vec()
     }
 
     fn words(&self, shown: &Shown, layout: Layout) -> Vec<(Frame, Div)> {
         let plots = Plots::of(layout);
         let (x, y, w, h) = plots.history;
-        let mut words = status_words(layout, shown, self.pass.now);
+        let mut words = status_words(layout, shown, self.pass.now.map(|now| now.most));
         words.extend(self.pass.beat_words(plots.history));
         words.push(legend(plots.history, shown));
         let seen = shown.scale(SEEN);
@@ -253,7 +256,7 @@ fn notice_frame(layout: Layout) -> Frame {
 }
 
 fn status_words(layout: Layout, shown: &Shown, reduction: Option<f32>) -> Vec<(Frame, Div)> {
-    let reduction = reduction.filter(|_| shown.is_on && shown.song.is_playing);
+    let reduction = reduction.filter(|_| shown.is_on);
     let frame = reduction_frame(layout);
     let (number, y, _, h) = frame;
     let listening = shown.is_on && shown.heard[&LISTEN] != 0.;
@@ -305,8 +308,9 @@ fn state(duck: bool, reduction: Option<f32>) -> (&'static str, bool) {
     }
 }
 
+/// As the number beside the word says it.
 fn is_open(reduction: f32) -> bool {
-    reduction < 1.
+    tenths(reduction) < 10
 }
 
 fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {

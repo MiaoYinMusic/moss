@@ -7,6 +7,7 @@ use crate::presenters::effects::Effects;
 use gesture::{Hand, Phase};
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use live::{Picture, Wants};
+use midi::bench::{Bench, held};
 use moss_project_model::{
     DrawnSteps, MidiLightKind, SlotId, StepLane, TICKS_PER_WHOLE, Ticks, UndoScope,
 };
@@ -54,6 +55,7 @@ impl Alive for Follower {
 }
 
 static FOLLOWER: Family = Family {
+    sizes: |_| &[Layout::NARROW],
     live: || {
         Box::new(Follower {
             news: 0,
@@ -63,7 +65,7 @@ static FOLLOWER: Family = Family {
             cursor: None,
         })
     },
-    ..preview::NARROW
+    ..stand::EMPTY
 };
 
 /// What both have of the notes before this time, or before the last one of the player.
@@ -187,6 +189,100 @@ fn a_window_begins_with_what_comes_and_says_so(cx: &mut TestAppContext) {
     assert_eq!(state(&desk, cx), State::LastPlayed);
 }
 
+#[gpui::test]
+fn a_held_key_is_struck_once_while_a_knob_turns(cx: &mut TestAppContext) {
+    for plays in [false, true] {
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = (desk.rig).insert_midi_effect(desk.track, MidiEffect::Velocity, None);
+        let slot = slot.unwrap();
+        desk.rig.arm_track(desk.track, true);
+        desk.run();
+        desk.open(slot, &FOLLOWER, cx);
+        if plays {
+            // Behind the notes of the song.
+            desk.rig.play_from(64 * TICKS_PER_WHOLE);
+        }
+        desk.frame(100, cx);
+        desk.rig.play_live(LiveEvent::NoteOn {
+            key: 60,
+            velocity: 90,
+        });
+        desk.frame(100, cx);
+        let heard = |desk: &Desk, cx: &TestAppContext| {
+            desk.own(slot, cx, |own: &Follower| {
+                (own.strikes.held.clone(), own.strikes.last.len())
+            })
+        };
+        let before = heard(&desk, cx);
+        assert_eq!((before.0.len(), before.1), (1, 1));
+        for value in [20., 40.] {
+            desk.rig.turn_knobs(slot, &[(3030, Some(value))]).unwrap();
+            desk.frame(200, cx);
+            assert_eq!(heard(&desk, cx), before, "playing {plays}");
+        }
+        cx.update(|cx| desk.effects.close(slot, cx));
+        forget(&desk, cx);
+    }
+}
+
+#[gpui::test]
+fn midi_windows_show_their_examples_again_in_another_song(cx: &mut TestAppContext) {
+    for (effect, family) in [
+        (MidiEffect::Arpeggiator, &arpeggiator::ARPEGGIATOR),
+        (MidiEffect::Chord, &chord::CHORD),
+        (MidiEffect::Transposer, &transposer::TRANSPOSER),
+        (MidiEffect::Velocity, &velocity::VELOCITY),
+        (MidiEffect::NoteRepeater, &note_repeater::REPEATER),
+        (MidiEffect::Randomizer, &randomizer::RANDOMIZER),
+    ] {
+        let (panels, cx) = stand::open_window(cx, Face::Midi(effect), family);
+        let mut player = Bench::new(effect, &[]);
+        let tell = |cx: &mut VisualTestContext, player: &Bench| {
+            panels.update(cx, |panels, cx| {
+                panels.set_values(7, &player.values, cx);
+                panels.hear(7, &player.news(), cx);
+            });
+            cx.update(|w, cx| {
+                w.refresh();
+                w.draw(cx).clear(cx);
+            });
+        };
+        let pictures = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+                let (_, live) = panel.family.as_ref().unwrap();
+                let layout = (family.sizes)(Open::default())[0];
+                live.read(cx)
+                    .pictures_for_test(layout)
+                    .into_iter()
+                    .map(|picture| {
+                        let bounds = live::bounds(picture.at);
+                        let shapes = drawing::made_for(1., || (picture.draw)(bounds));
+                        let paths: Vec<_> = shapes
+                            .into_iter()
+                            .map(|shape| (drawing::places(&shape), shape.1))
+                            .collect();
+                        (picture.at, paths)
+                    })
+                    .collect::<Vec<_>>()
+            })
+        };
+        tell(cx, &player);
+        let example = pictures(cx);
+        // This high note also moves Chord's keyboard up by more than an octave.
+        player.notes.push(held(96, 0., 0.5));
+        for beat in [0.25, 8.] {
+            player.play_to(beat);
+            tell(cx, &player);
+        }
+        assert!(pictures(cx) != example, "{effect:?} after the note ends");
+
+        panels.update(cx, |panels, cx| panels.song_changed(cx));
+        tell(cx, &Bench::new(effect, &[]));
+        assert!(pictures(cx) == example, "{effect:?} in the new song");
+    }
+}
+
 struct Quiet;
 
 impl Alive for Quiet {
@@ -199,6 +295,7 @@ impl Alive for Quiet {
 const LANE: Frame = (16., 60., 80., 100.);
 
 static LANES: Family = Family {
+    sizes: |_| &[Layout::EFFECT],
     title: |_, _, _| Vec::new(),
     stage: |_, _, cx| {
         let lane = parts::placed(LANE).debug_selector(|| "steps".into());
@@ -207,7 +304,7 @@ static LANES: Family = Family {
     cards: |_, _, _| div(),
     notes: |_| BTreeMap::new(),
     live: || Box::new(Quiet),
-    ..example::REVERB
+    ..stand::EMPTY
 };
 
 fn draw_steps(panel: &mut Panel, press: &MouseDownEvent, _: &mut Window, cx: &mut Context<Panel>) {

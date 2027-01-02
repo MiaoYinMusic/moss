@@ -13,6 +13,55 @@ use parts::look::VIOLET;
 
 const ID: u128 = 2;
 
+/// A step of the wheel with the keys for zooming.
+pub(super) fn zoom_at(at: Pos, cx: &mut VisualTestContext) {
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(24.))),
+        modifiers: Modifiers {
+            alt: cfg!(target_os = "macos"),
+            control: true,
+            ..Modifiers::none()
+        },
+        touch_phase: gpui::TouchPhase::Started,
+        ..Default::default()
+    });
+}
+
+#[gpui::test]
+fn the_zoom_wheel_changes_the_view_at_each_grip_and_the_start_label(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    stand.set(cx, &[(START_OFFSET, 20.)]);
+    stand.told();
+    for selector in [START, END, LOOP_START, LOOP_END, CROSSFADE, START_OFFSET]
+        .map(|id| format!("grip-{id}"))
+        .into_iter()
+        .chain([format!("name-{START}")])
+    {
+        let frames = stand.data.zones[1].frames();
+        look_at(&stand, frames as f64 * 0.5, 1., cx);
+        let at = place(cx, selector.clone()).unwrap().center();
+        let before = part(&stand, cx);
+        zoom_at(at, cx);
+        paint(cx);
+        assert!(part(&stand, cx).span < before.span, "{selector}");
+        assert!(stand.told().is_empty(), "{selector}");
+    }
+}
+
+#[gpui::test]
+fn a_press_on_the_label_of_an_end_gives_it_the_keys(cx: &mut TestAppContext) {
+    let (stand, cx) = stand(cx);
+    for id in [START, END] {
+        let at = place(cx, format!("name-{id}")).unwrap().center();
+        cx.simulate_click(at, Modifiers::none());
+        paint(cx);
+        let panel = stand.panel(cx);
+        let focused = cx.update(|w, cx| panel.read(cx).numbers(cx).focused(w));
+        assert_eq!(focused, Some(id));
+    }
+}
+
 /// The second sample with room on all sides of each end.
 fn stand(cx: &mut TestAppContext) -> (Stand, &mut VisualTestContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
@@ -261,6 +310,44 @@ fn escape_in_a_pull_writes_nothing(cx: &mut TestAppContext) {
     assert!((grip(cx, LOOP_END).x - from.x).abs() < px(0.01));
 }
 
+/// Both ends have no room, so no number changes while the wave moves.
+#[gpui::test]
+fn escape_brings_the_wave_back_also_if_nothing_was_turned(cx: &mut TestAppContext) {
+    let (mut stand, cx) = stand(cx);
+    stand.change(cx, |data| {
+        let view = &mut data.zones[1];
+        (view.zone.start, view.zone.end) = (0, view.frames());
+    });
+    let frames = stand.data.zones[1].frames();
+    look_at(&stand, frames as f64, 6., cx);
+    stand.told();
+    let before = part(&stand, cx);
+    let thumb = place(cx, "wave-thumb").unwrap();
+    let drawn = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let (_, live) = panel.family.as_ref().unwrap();
+            live.read(cx).kept.made_of(0)
+        })
+    };
+    let picture = drawn(&stand, cx);
+    let from = grip(cx, END);
+    let wave = place(cx, "wave").unwrap();
+    let to = point(wave.left() - px(30.), from.y);
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::alt());
+    cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::alt());
+    paint(cx);
+    assert!(part(&stand, cx).first < before.first);
+    assert_ne!(drawn(&stand, cx), picture);
+    // The next picture has the wave and its bar at the old place.
+    assert!((stand.panels).update(cx, |panels, cx| panels.escape(cx)));
+    assert_eq!(place(cx, "wave-thumb"), Some(thumb));
+    assert_eq!(drawn(&stand, cx), picture);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
+    assert_eq!(part(&stand, cx), before, "one looks at the same part");
+    assert!((grip(cx, END).x - from.x).abs() < px(0.01));
+}
+
 #[gpui::test]
 fn a_friend_removes_the_zone_in_my_hand(cx: &mut TestAppContext) {
     let (mut stand, cx) = stand(cx);
@@ -340,11 +427,9 @@ fn whatever_takes_the_picture_away_ends_the_pull(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_ends_are_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext) {
-    let (stand, cx) = stand(cx);
-    let focused = |cx: &mut VisualTestContext| {
-        let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
-        cx.update(|w, cx| numbers.read(cx).focused(w))
-    };
+    let (mut stand, cx) = stand(cx);
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    let focused = |cx: &mut VisualTestContext| cx.update(|w, cx| numbers.read(cx).focused(w));
     let panel = stand.panel(cx);
     cx.update(|w, cx| panel.update(cx, |panel, cx| ends::focus(panel, START, w, cx)));
     paint(cx);
@@ -369,9 +454,13 @@ fn the_ends_are_one_stop_and_the_arrows_go_through_them(cx: &mut TestAppContext)
         cx.simulate_keystrokes(key);
         paint(cx);
         let told = stand.told();
-        let [PanelEvent::Zone(_, zone)] = told[..] else {
+        let [PanelEvent::Zone(id, zone)] = told[..] else {
             panic!("{key}: {told:?}");
         };
+        stand.change(cx, |data| {
+            let view = data.zones.iter_mut().find(|view| view.id == id);
+            view.unwrap().zone = zone;
+        });
         let end = zone.sustain.unwrap().1;
         assert_eq!(end as i64 - last as i64, way, "{key}");
         last = end;

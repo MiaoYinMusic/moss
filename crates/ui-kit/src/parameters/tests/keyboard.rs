@@ -684,6 +684,40 @@ fn a_turned_list_reverses_keys_wheel_and_ring(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_turned_list_opens_in_the_order_of_its_ring(cx: &mut TestAppContext) {
+    for has_field in [false, true] {
+        let (_, p, cx) = panel(cx, false);
+        let note = Note {
+            turned: true,
+            ..Default::default()
+        };
+        p.update(cx, |p, _| {
+            p.set_notes([(3, note)].into());
+            if has_field {
+                p.say_places();
+            }
+        });
+        cx.run_until_parked();
+        let mut events = cx.events::<Edit, _>(&p);
+        let open = |cx: &mut VisualTestContext| {
+            let at = center(cx, "knob-3");
+            cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+            cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        };
+        open(cx);
+        let first = center(cx, "option-0");
+        cx.simulate_mouse_down(first, MouseButton::Left, Modifiers::none());
+        assert_eq!(events.try_recv().unwrap(), turn(3, 4., true));
+        // The keys begin at the line of what is chosen, which now is the first one.
+        open(cx);
+        for press in ["down", "enter"] {
+            p.update(cx, |p, cx| p.menu_key(&keyboard_event(press), cx));
+        }
+        assert_eq!(events.try_recv().unwrap(), turn(3, 3., true));
+    }
+}
+
+#[gpui::test]
 fn a_choice_field_opens_its_list_on_the_press(cx: &mut TestAppContext) {
     let (_, p, cx) = panel(cx, false);
     let at = center(cx, "knob-3");

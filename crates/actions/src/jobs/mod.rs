@@ -9,7 +9,8 @@ use crate::{
 use moss_project_model::{ClipId, SlotId, TrackId, TrackKind, Zone, ZoneId};
 use moss_project_session::eq_bands::ThresholdFromSound;
 use moss_project_session::{
-    AgentEdit, FileImport, GainMethod, GainProcess, GainTarget, Joined, MatchLoudness, SampleSearch,
+    AgentEdit, FileImport, FileState, GainMethod, GainProcess, GainTarget, Joined, MatchLoudness,
+    SampleSearch,
 };
 use moss_project_session::{
     BounceRange, BounceSource, ExportOptions, FileFormat, FileKind, FileRate, FilesPerBounce,
@@ -182,6 +183,7 @@ impl Search {
         self,
         s: &Session,
         names: &mut crate::short_ids::ShortIds,
+        left_out: &[(ZoneId, FileState)],
         step: Option<u64>,
     ) -> Value {
         let project = s.project();
@@ -213,7 +215,20 @@ impl Search {
                     }
                     row
                 });
-                json!({"step": step, "zones": zones.collect::<Vec<_>>()})
+                let mut answer = json!({"step": step, "zones": zones.collect::<Vec<_>>()});
+                if !left_out.is_empty() {
+                    let rows = left_out.iter().map(|&(id, state)| {
+                        let reason = match state {
+                            FileState::Missing => "Its file has not arrived.",
+                            FileState::Damaged => "Its file is damaged.",
+                            FileState::Unsupported(reason) => reason,
+                            _ => "Its file, or one that takes turns with it, could not be read.",
+                        };
+                        json!({"zone": names.of(Thing::Zone(id)), "reason": reason})
+                    });
+                    answer["left_out"] = rows.collect();
+                }
+                answer
             }
         }
     }
@@ -1413,7 +1428,9 @@ impl Jobs {
                         .insert(number, Pending::Search(search, what, step));
                     return Ok(running(Some(progress)));
                 };
-                let answer = result.map(|changed| what.answer(s, names, changed.then_some(step)));
+                let answer = result.map(|changed| {
+                    what.answer(s, names, search.left_out(), changed.then_some(step))
+                });
                 Ok(done(answer.map_err(|e| e.to_string())))
             }
             Pending::Sample(task, slot, turn_of, step) => {

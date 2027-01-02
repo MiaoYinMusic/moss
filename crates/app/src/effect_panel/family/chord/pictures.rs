@@ -49,29 +49,8 @@ pub(super) fn from_for(stroke: &Stroke, now: u8) -> u8 {
     best.unwrap_or(now)
 }
 
-/// The middle of a key in the window, also of one that has no room there.
-fn far_middle(keys: Keys, key: u8) -> f32 {
-    let middle = |key| {
-        let place = keys.place(live::bounds(ABOVE), key);
-        place.map_or(0., |place| f32::from(place.center().x))
-    };
-    let octave = middle(keys.from + 12) - middle(keys.from);
-    let end = (keys.from + keys.count).min(128);
-    let (mut near, mut away) = (key, 0.);
-    while near < keys.from {
-        near += 12;
-        away -= octave;
-    }
-    while near >= end {
-        near -= 12;
-        away += octave;
-    }
-    middle(near) + away
-}
-
-/// The same, but not beyond the edge of the keyboard.
 pub(super) fn middle(keys: Keys, key: u8) -> f32 {
-    far_middle(keys, key).clamp(ABOVE.0, KEYS_RIGHT)
+    midi::middle(keys, ABOVE, key)
 }
 
 /// How many milliseconds the plot shows for a strum of so many ticks.
@@ -238,31 +217,9 @@ fn loudness(tone: &stroke::Tone) -> f32 {
     f32::from(tone.velocity) / 127.
 }
 
-/// A line from a key above to one of its notes below. It ends at the edge of the keyboards if one
-/// does not see that note.
 fn bow(keys: Keys, above: u8, below: u8) -> Vec<(f32, f32)> {
-    const STEPS: u8 = 12;
-    let (left, top, wide, high) = BETWEEN;
-    let [from, to] = [above, below].map(|key| far_middle(keys, key));
-    let places = (0..=STEPS).map(|n| {
-        let t = f32::from(n) / f32::from(STEPS);
-        let bent = t * t * (3. - 2. * t);
-        (from + (to - from) * bent, top + high * t)
-    });
-    let edge = if to < from { left } else { left + wide };
-    let mut line = Vec::<(f32, f32)>::new();
-    for (x, y) in places {
-        if (x - edge) * (from - edge) >= 0. {
-            line.push((x, y));
-            continue;
-        }
-        if let Some(&(before, high)) = line.last() {
-            let part = (edge - before) / (x - before);
-            line.push((edge, high + part * (y - high)));
-        }
-        break;
-    }
-    line
+    let ends = [above, below].map(|key| midi::far_middle(keys, ABOVE, i16::from(key)));
+    midi::bow(BETWEEN, ends)
 }
 
 fn is_seen(keys: Keys, key: u8) -> bool {
@@ -599,7 +556,8 @@ mod tests {
             assert!(line.iter().all(|(x, _)| (ABOVE.0..=KEYS_RIGHT).contains(x)));
         }
         // An octave is as wide outside as inside.
-        let octave = far_middle(keys, 96) - far_middle(keys, 84);
+        let far_middle = |key| midi::far_middle(keys, ABOVE, key);
+        let octave = far_middle(96) - far_middle(84);
         assert!((octave - (middle(keys, 72) - middle(keys, 60))).abs() < 0.01);
     }
 }

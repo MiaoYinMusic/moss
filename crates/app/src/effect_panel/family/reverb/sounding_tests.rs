@@ -311,6 +311,31 @@ fn after_the_tail_nothing_asks_for_a_picture(cx: &mut TestAppContext) {
     assert_eq!(made(&panel, cx), over);
 }
 
+#[test]
+fn another_song_has_no_crests_of_the_one_before() {
+    let mut bench = sending(&[(DECAY, 3.), (DUCKING, 9.)]);
+    let mut reverb = Reverb::default();
+    let hear = |reverb: &mut Reverb, bench: &Bench| {
+        reverb.hear(&bench.news(), Open::default());
+    };
+    for _ in 0..5 {
+        bench.play(silence);
+        hear(&mut reverb, &bench);
+    }
+    bench.play(hit(1000.));
+    hear(&mut reverb, &bench);
+    for n in 0..8 {
+        bench.play(|i| 0.5 * noise(n * FRAMES + i));
+        hear(&mut reverb, &bench);
+    }
+    assert!(reverb.sounding.level.db().is_some());
+    assert!(!reverb.sounding.crests().is_empty());
+
+    reverb.forget();
+    assert!(reverb.sounding.level.db().is_none());
+    assert!(reverb.sounding.crests().is_empty());
+}
+
 #[gpui::test]
 fn freeze_without_a_sound_to_hold_changes_no_picture(cx: &mut TestAppContext) {
     let mut bench = sending(&[]);

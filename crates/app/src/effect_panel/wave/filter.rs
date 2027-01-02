@@ -13,7 +13,8 @@ impl Panel {
     pub(super) fn filter(&self, body: Div, cx: &Context<Self>) -> Div {
         let params = self.parameters.read(cx);
         let sources = [4207, 4208, 4209, 4210].map(|id| {
-            let chip = button(name_of(parameter(id)), params.value(id) != 0.);
+            let is_lit = params.value(id) != 0.;
+            let chip = look::plain_button(params.is_off(), is_lit).child(params.name(id));
             let chip = chip
                 .relative()
                 .h(px(24.))
@@ -22,8 +23,8 @@ impl Panel {
             params.knob(chip, id)
         });
         let left = card(FILTER[0], group_of(4200))
-            .child(first_line(params, 4200))
-            .child(area(112., 10., 120., 24.).child(params.control(4201, true)))
+            .child(face::first_line(params, 4200))
+            .child(area(112., 10., 120., 24.).child(face::field(params, 4201)))
             .child(
                 area(252., 10., 320., 24.)
                     .flex()
@@ -43,7 +44,7 @@ impl Panel {
                 let ways = (Some((4202, RESPONSE.2)), Some((4203, RESONANCE)));
                 params.handle(picture, Pull::new("filter-curve".into(), ways.0, ways.1))
             })
-            .child(row(
+            .child(face::row(
                 params,
                 area(12., 204., 560., 110.),
                 &[4202, 4203, 4204, 4205, 4206],

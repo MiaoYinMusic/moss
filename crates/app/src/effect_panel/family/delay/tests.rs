@@ -6,7 +6,7 @@ use super::walls::{REST, ruler};
 use super::*;
 use crate::effect_panel::tests::center;
 use crate::ui_tests::automation::in_each_language;
-use family::example::tests::open_example;
+use family::stand::open_window;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_audio_engine::Transport;
 use std::time::Instant;
@@ -65,7 +65,7 @@ pub(super) fn open<'a>(
     family: &'static Family,
     own: &[(u16, f64)],
 ) -> (Entity<Panels>, Entity<Panel>, &'a mut VisualTestContext) {
-    let (panels, cx) = open_example(cx, DEVICE, family);
+    let (panels, cx) = open_window(cx, DEVICE, family);
     set(&panels, &values(own), cx);
     let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
     (panels, panel, cx)

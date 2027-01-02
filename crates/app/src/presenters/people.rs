@@ -12,8 +12,9 @@ use moss_project_session::{
 };
 use moss_ui_kit::words;
 
+use crate::presenters::mixer_history::{self, Folds};
 use crate::presenters::together::{Capsule, Shows, Together};
-use crate::project_window::history_panel::{HistoryEvent, HistoryLine, HistoryPanel};
+use crate::project_window::history_panel::{Fold, HistoryEvent, HistoryLine, HistoryPanel};
 use crate::project_window::people_panel::{
     CallData, PeopleData, PeopleEvent, PeoplePanel, PersonData, Place, Transfer, TransferKind,
     VoiceData,
@@ -323,11 +324,12 @@ impl People {
                     .map_or(std::slice::from_ref(&id), Vec::as_slice);
                 session.undo_changes(ids)
             }
+            HistoryEvent::UndoPart { id } => session.undo_changes(&[ChangeId::from_bytes(id)]),
         }
         .map_err(|e| SessionError::from(e).to_string())
     }
 
-    fn history_lines(&mut self, session: &Session) -> Vec<HistoryLine> {
+    pub(super) fn history_lines(&mut self, session: &Session) -> Vec<HistoryLine> {
         self.tasks.clear();
         let editor = session.editor();
         let history = session.history();
@@ -337,10 +339,22 @@ impl People {
             Default::default()
         };
         let given = labels_of_agents(&history);
+        let edits = editor.mixer_edits();
+        let Folds { folded, hidden } = mixer_history::fold(&history, &edits, &conflicts);
+        // The steps behind the newest one of each fold.
+        let parts = folded.iter().flat_map(|(newest, fold)| {
+            let older = fold.steps.iter().filter(move |id| *id != newest);
+            older.map(move |id| (*id, *newest))
+        });
+        let parts: HashMap<ChangeId, ChangeId> = parts.collect();
+        let mut shown_below: HashMap<ChangeId, Vec<HistoryLine>> = HashMap::new();
         let mut lines: Vec<HistoryLine> = Vec::with_capacity(history.len());
         let mut groups: HashMap<_, usize> = HashMap::new();
         // Reverse server order, including changes made in the same millisecond.
         for entry in history.into_iter().rev() {
+            if hidden.contains(&entry.id) {
+                continue;
+            }
             let id = entry.author.person;
             let you = id == editor.me();
             let conflict = conflicts.contains(&entry.id);
@@ -375,7 +389,13 @@ impl People {
             let colour = person_colour(session.project(), id, chosen);
             let saved = entry.kind == ChangeKind::Save;
             let given = given.get(&entry.id);
-            lines.push(HistoryLine {
+            // An agent says in its own words what a whole task has done.
+            let own = edits
+                .get(&entry.id)
+                .filter(|_| entry.author.agent.is_none());
+            let switched = own.and_then(|it| mixer_history::label_of_switches(&entry.label, it));
+            let own = own.map(|edits| mixer_history::detail(editor, edits));
+            let mut line = HistoryLine {
                 id: entry.id.to_bytes(),
                 person: PersonData {
                     id: id.to_bytes(),
@@ -399,7 +419,7 @@ impl People {
                     "Load MIDI FX Preset" => n!("Load MIDI FX Preset").0.into(),
                     _ => match given {
                         Some(given) => words::label(&entry.label, given),
-                        None => entry.label,
+                        None => switched.unwrap_or(entry.label),
                     },
                 },
                 time: UNIX_EPOCH + Duration::from_millis(entry.unix_ms),
@@ -408,10 +428,49 @@ impl People {
                 saved,
                 can_undo: undoable,
                 by_agent: given.is_some(),
-            });
+                detail: own,
+                fold: None,
+            };
+            if let Some(newest) = parts.get(&entry.id) {
+                line.fold = Some(Fold::Part {
+                    of: folded_id(&folded[newest]),
+                });
+                shown_below.entry(*newest).or_default().push(line);
+                continue;
+            }
+            if let Some(fold) = folded.get(&entry.id) {
+                let part = HistoryLine {
+                    fold: Some(Fold::Part {
+                        of: folded_id(fold),
+                    }),
+                    ..line.clone()
+                };
+                shown_below.entry(entry.id).or_default().push(part);
+                line.detail = Some(mixer_history::detail(editor, &fold.edits));
+                line.fold = Some(Fold::Whole {
+                    id: folded_id(fold),
+                    steps: fold.steps.len(),
+                });
+                if undoable {
+                    self.tasks.insert(entry.id, fold.steps.clone());
+                }
+            }
+            lines.push(line);
         }
-        lines
+        if shown_below.is_empty() {
+            return lines;
+        }
+        let below = |line: HistoryLine| {
+            let parts = shown_below.remove(&ChangeId::from_bytes(line.id));
+            std::iter::once(line).chain(parts.into_iter().flatten())
+        };
+        lines.into_iter().flat_map(below).collect()
     }
+}
+
+/// The oldest step. A fold keeps it when it grows.
+fn folded_id(fold: &mixer_history::Fold) -> [u8; 16] {
+    fold.steps[0].to_bytes()
 }
 
 /// An agent chooses its own words, and nobody translates them. Undo, Redo and Keep are words of
@@ -706,7 +765,7 @@ mod tests {
     use crate::presenters::support::Rig;
     use crate::widgets::theme;
     use gpui::{Hsla, TestAppContext, px, rgb, size};
-    use moss_project_model::{Agent, Editor, Person, PersonId, TrackKind};
+    use moss_project_model::{Agent, EditError, Editor, Person, PersonId, TrackKind, UndoScope};
 
     #[test]
     fn offline_people_and_older_clients_have_no_voice_controls() {
@@ -1217,6 +1276,147 @@ mod tests {
         assert_eq!((result.name.as_str(), result.pan), ("Keys", 0.));
     }
 
+    #[test]
+    fn moves_in_the_mixer_name_their_track_and_share_a_line() {
+        let mut rig = Rig::new("Anna");
+        let add = |rig: &mut Rig, name| {
+            (rig.edit(|e| e.add_track(TrackKind::Audio, name, None))).unwrap()
+        };
+        let (bass, drums) = (add(&mut rig, "Bass"), add(&mut rig, "Drums"));
+        let mut people = People::default();
+        // The label, the detail and the steps, without the parts of a fold.
+        let shown = |people: &mut People, rig: &Rig| {
+            let lines = people.history_lines(rig);
+            let lines = lines
+                .into_iter()
+                .take_while(|it| it.label != "New Audio Track");
+            let lines = lines.filter_map(|it| {
+                let steps = match it.fold {
+                    None => 1,
+                    Some(Fold::Whole { steps, .. }) => steps,
+                    Some(Fold::Part { .. }) => return None,
+                };
+                let detail = it.detail.unwrap_or_default();
+                Some((it.label, format!("{} {}", detail.of, detail.value), steps))
+            });
+            lines.collect::<Vec<_>>()
+        };
+        let row = |label: &str, detail: &str, steps| (label.to_owned(), detail.to_owned(), steps);
+        let edit = |rig: &mut Rig, edits: &dyn Fn(&mut Editor) -> Result<(), EditError>| {
+            rig.edit(|e| edits(e)).unwrap();
+        };
+        // Listening to one track after the other leaves nothing behind.
+        for track in [bass, drums] {
+            edit(&mut rig, &|e| e.mute_tracks(&[track], true));
+        }
+        for track in [bass, drums] {
+            edit(&mut rig, &|e| e.mute_tracks(&[track], false));
+        }
+        assert_eq!(shown(&mut people, &rig), []);
+        edit(&mut rig, &|e| e.mute_tracks(&[drums], true));
+        edit(&mut rig, &|e| e.set_volume(bass, -3.0));
+        edit(&mut rig, &|e| e.set_volume(bass, -6.04));
+        edit(&mut rig, &|e| e.set_pan(bass, 1.0));
+        let mixed = [
+            row("Change Pan", "Bass 0 → +63", 1),
+            row("Change Volume", "Bass 0.0 → -6.0 dB", 2),
+        ];
+        let muted = row("Mute Track", "Drums ", 1);
+        let lines = shown(&mut people, &rig);
+        assert_eq!(lines[..2], mixed);
+        assert_eq!(lines[2], muted);
+        assert_eq!(lines.len(), 3);
+
+        // Something else in between ends a fold.
+        edit(&mut rig, &|e| e.rename_track(drums, "Kit"));
+        edit(&mut rig, &|e| e.set_volume(bass, f64::NEG_INFINITY));
+        let lines = shown(&mut people, &rig);
+        assert_eq!(lines[0], row("Change Volume", "Bass -6.0 → −∞ dB", 1));
+        assert_eq!(lines[1].0, "Rename Track");
+        assert_eq!(lines[3], mixed[1]);
+        assert_eq!(lines[4].1, muted.1.replace("Drums", "Kit"));
+
+        // Undo takes back all of the line, or one part.
+        let all = people.history_lines(&rig);
+        let whole = |it: &&HistoryLine| {
+            it.label == "Change Volume" && matches!(it.fold, Some(Fold::Whole { .. }))
+        };
+        let id = all.iter().find(whole).unwrap().id;
+        edit(&mut rig, &|e| e.undo(UndoScope::Everything).map(drop));
+        people.history_lines(&rig);
+        (people.history_event(&mut rig, &HistoryEvent::UndoPart { id })).unwrap();
+        assert_eq!(rig.project().track(bass).unwrap().volume_db, -3.0);
+        edit(&mut rig, &|e| e.redo(UndoScope::Everything).map(drop));
+        assert_eq!(rig.project().track(bass).unwrap().volume_db, -6.04);
+        people.history_lines(&rig);
+        (people.history_event(&mut rig, &HistoryEvent::Undo { id })).unwrap();
+        assert_eq!(rig.project().track(bass).unwrap().volume_db, 0.0);
+        let lines = shown(&mut people, &rig);
+        assert_eq!(lines[0], row("Undo Change Volume", "Bass -6.0 → 0.0 dB", 1));
+
+        let send = rig.edit(|e| e.add_send_to_new_bus(bass, "Reverb"));
+        let (send, _) = send.unwrap();
+        for level in [-20.0, -12.0] {
+            edit(&mut rig, &|e| e.set_send_level(send, level));
+        }
+        let lines = shown(&mut people, &rig);
+        let detail = "Bass to Reverb -∞ → -12.0 dB".replace("-∞", "−∞");
+        assert_eq!(lines[0], row("Change Send Level", &detail, 2));
+    }
+
+    /// The window of a device says which knob it is. The line names the device and no track, also
+    /// for a send and a fader whose track has been renamed since.
+    #[test]
+    fn steps_in_devices_keep_their_own_names_between_moves_in_the_mixer() {
+        use moss_project_session::{Effect, FactoryDevice, MidiEffect};
+        let mut rig = Rig::new("Anna");
+        let keys = rig.edit(|e| e.add_track(TrackKind::Instrument, "Keys", None));
+        let keys = keys.unwrap();
+        let volume = |rig: &mut Rig, db| rig.edit(|e| e.set_volume(keys, db)).unwrap();
+        volume(&mut rig, -3.0);
+        for (device, knob) in [
+            (FactoryDevice::Fx(Effect::Eq), 0),
+            (FactoryDevice::Midi(MidiEffect::Chord), 3012),
+        ] {
+            let slot = match device {
+                FactoryDevice::Fx(effect) => rig.insert_effect(keys, effect, None),
+                FactoryDevice::Midi(effect) => rig.insert_midi_effect(keys, effect, None),
+                FactoryDevice::Instrument(_) => unreachable!(),
+            };
+            let slot = slot.unwrap();
+            rig.edit(|e| e.turn_knobs(slot, &[(knob, Some(3.0))]))
+                .unwrap();
+            let presets = rig.instrument_presets().all(device);
+            let preset = (presets.iter()).find(|it| !it.knobs().is_empty()).unwrap();
+            rig.load_instrument_preset(slot, preset).unwrap();
+            volume(&mut rig, -6.0);
+            volume(&mut rig, -3.0);
+        }
+        rig.edit(|e| e.rename_track(keys, "Piano")).unwrap();
+        let lines = People::default().history_lines(&rig);
+        let shown = lines.iter().filter_map(|it| {
+            let detail = it.detail.as_ref();
+            let detail = detail.map(|it| format!("{} {}", it.of, it.value));
+            let is_part = matches!(it.fold, Some(Fold::Part { .. }));
+            (!is_part).then_some((it.label.as_str(), detail.unwrap_or_default()))
+        });
+        let moved = |value: &str| ("Change Volume", format!("Piano {value}"));
+        let plain = |label| (label, String::new());
+        let expected = [
+            plain("Rename Track"),
+            moved("-3.0 dB"),
+            plain("Load Preset"),
+            plain("Change Chord"),
+            plain("Add Chord"),
+            moved("-3.0 dB"),
+            plain("Load Preset"),
+            plain("Change EQ"),
+            plain("Add EQ"),
+            moved("0.0 → -3.0 dB"),
+        ];
+        assert_eq!(shown.take(10).collect::<Vec<_>>(), expected);
+    }
+
     /// Nobody translates it, also not in the undo of a person.
     #[test]
     fn the_history_knows_which_words_an_agent_chose() {
@@ -1264,6 +1464,7 @@ mod tests {
             label: label.into(),
             is_undone: false,
             unix_ms: 0,
+            made_in: ChangeId::MAIN,
         };
         let history = [
             entry(1, ChangeKind::Edit, "Rename Track", None),

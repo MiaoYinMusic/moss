@@ -1,6 +1,6 @@
 //! The sound that the EQ window hears, and the controls that follow it.
 
-use super::super::live::{Picture, Wants};
+use super::super::live::{BETWEEN_BLOCKS, Picture, SILENT, Wants};
 use super::plot::{Curves, Plot};
 use super::*;
 use crate::effect_panel::spectrum::Spectrum;
@@ -9,19 +9,15 @@ use gpui::{FontWeight, SharedString, rgba};
 use moss_effects::{EqChannels, EqCurve};
 use parts::Frame;
 use std::cell::RefCell;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const SAMPLES: usize = 4096;
 /// As many of them end with the sound that is heard now.
 const NEWEST: usize = 480;
 /// The level at the bottom of the plot, where a spectrum ends.
 const FLOOR: f32 = -72.;
-/// The peak below which nobody plays anything.
-const SILENT: f32 = 0.001;
 /// What the engine says of a band that listens to nothing.
 const NOBODY_LISTENS: f32 = -120.;
-/// The longest time between two blocks of sound, with some room. Pictures come more often.
-const BETWEEN_BLOCKS: Duration = Duration::from_millis(150);
 /// How many dB the upper half of the plot has.
 const SCALE: &str = "scale";
 
@@ -30,14 +26,19 @@ pub(in crate::effect_panel) fn alone(panel: &Panel, cx: &App) -> Option<u16> {
 }
 
 pub(super) fn solo_refusal(panel: &Panel, cx: &App) -> Option<&'static str> {
-    let band = chosen(panel.open);
     let (_, live) = panel.family.as_ref().expect("an EQ family window");
-    let heard = live.read(cx).shown().heard;
     if panel.data.bypassed {
-        Some(t!("The EQ is off. Turn it on first."))
-    } else if heard[&band.on] == 0. {
+        return Some(t!("The EQ is off. Turn it on first."));
+    }
+    cannot_sound_alone(live.read(cx).shown().heard, chosen(panel.open))
+}
+
+/// What is heard counts, so a curve can be the reason, too.
+fn cannot_sound_alone(heard: &BTreeMap<u16, f64>, band: EqBand) -> Option<&'static str> {
+    let value = |id| plot::value(heard, id);
+    if value(band.on) == 0. {
         Some(t!("The band is off. Turn the band on first."))
-    } else if EqType::of(heard[&band.kind]) == EqType::Tilt {
+    } else if EqType::of(value(band.kind)) == EqType::Tilt {
         Some(t!("A Tilt has no range to hear alone"))
     } else {
         None
@@ -220,6 +221,8 @@ pub(super) struct Eq {
     is_playing: bool,
     /// Whether any band follows a sound, with the curves that are heard.
     follows: bool,
+    /// Why Solo does not work with the chosen band.
+    refusal: Option<&'static str>,
     /// The curves that are heard, and those of the knobs.
     curves: RefCell<[Option<Rc<Curves>>; 2]>,
     /// The response that the shoulders of a band ride on. It stands still while a hand has one.
@@ -234,6 +237,7 @@ impl Default for Eq {
             heard: Heard::default(),
             is_playing: false,
             follows: false,
+            refusal: None,
             curves: RefCell::default(),
             ride: RefCell::default(),
         }
@@ -298,6 +302,12 @@ pub(super) fn plot(shown: &Shown) -> Plot {
 }
 
 impl Alive for Eq {
+    fn forget(&mut self) {
+        self.heard = Heard::default();
+        self.is_playing = false;
+        self.ride.get_mut().take();
+    }
+
     fn hear(&mut self, news: &News, open: Open) -> Wants {
         let before = self.heard.movement();
         let is_other = self.heard.hear(news, self.analyzer);
@@ -306,12 +316,14 @@ impl Alive for Eq {
         // for the shoulders.
         let written = |movement: [f64; 8]| (movement[index(chosen(open))] * 10.).round();
         // Set from Sound works only while the song plays, and a side chain wants a Range.
-        let controls = (self.is_playing, self.follows);
-        (self.is_playing, self.follows) = (news.song.is_playing, any_follows(news.heard));
+        let controls = |eq: &Self| (eq.is_playing, eq.follows, eq.refusal);
+        let old = controls(self);
+        self.is_playing = news.song.is_playing;
+        self.follows = any_follows(news.heard);
+        self.refusal = cannot_sound_alone(news.heard, chosen(open));
         Wants {
             pictures: is_other || before != after,
-            controls: written(before) != written(after)
-                || controls != (self.is_playing, self.follows),
+            controls: written(before) != written(after) || old != controls(self),
         }
     }
 
@@ -319,7 +331,7 @@ impl Alive for Eq {
         vec![(SCALE, f32::from(self.scale))]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         vec![layout.knobs()]
     }
 

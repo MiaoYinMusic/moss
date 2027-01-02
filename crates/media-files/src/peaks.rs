@@ -116,6 +116,11 @@ impl Peaks {
             .min(self.levels.len().saturating_sub(1))
     }
 
+    /// How many frames a block of this level has. `range` looks at whole blocks.
+    pub fn block(&self, level: usize) -> usize {
+        BLOCK << (2 * (self.skipped + level))
+    }
+
     /// Append complete interleaved stereo frames. The last partial block is
     /// immediately visible, even before recording stops.
     pub fn append(&mut self, samples: &[f32]) -> Result<(), MediaError> {
@@ -300,6 +305,7 @@ mod tests {
         for level in 0..thin.levels() {
             let width = BLOCK << (2 * (level + 2));
             assert_eq!(thin.level_for(width), level);
+            assert_eq!(thin.block(level), width);
             for i in (0..full.frames()).step_by(width) {
                 assert_eq!(thin.range(level, i..i + 1), full.range(level + 2, i..i + 1));
             }

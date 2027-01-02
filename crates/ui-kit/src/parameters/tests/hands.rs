@@ -50,6 +50,50 @@ fn a_number_is_in_use_from_the_press_until_it_is_over(cx: &mut TestAppContext) {
     assert_eq!(in_use(&view, cx), NONE);
 }
 
+#[gpui::test]
+fn the_wheel_waits_until_the_hand_lets_go(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx);
+    let mut events = cx.events::<Edit, _>(&view);
+    let from = center(cx, "knob-2007");
+    let other = center(cx, "knob-2009");
+    let none = Modifiers::none();
+    let wheel = |cx: &mut VisualTestContext, position| {
+        cx.simulate_event(gpui::ScrollEvent {
+            position,
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
+            ..Default::default()
+        });
+    };
+    cx.simulate_mouse_down(from, MouseButton::Left, none);
+    assert_eq!(in_use(&view, cx), [Some(2007), None]);
+    let to = from - point(px(0.), px(9.));
+    cx.simulate_mouse_move(to, MouseButton::Left, none);
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        Edit::Turn {
+            finished: false,
+            ..
+        }
+    ));
+    let values = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).values().clone());
+    let held = values(cx);
+    wheel(cx, from);
+    wheel(cx, other);
+    assert_eq!(values(cx), held);
+    assert!(events.try_recv().is_err());
+    cx.simulate_mouse_up(to, MouseButton::Left, none);
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        Edit::Turn { finished: true, .. }
+    ));
+    wheel(cx, other);
+    assert_ne!(values(cx)[&2009], held[&2009]);
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        Edit::Turn { finished: true, .. }
+    ));
+}
+
 /// Somebody else holds these in a window that has no look of its own for it.
 #[gpui::test]
 fn a_frame_and_a_name_stand_where_somebody_else_is(cx: &mut TestAppContext) {

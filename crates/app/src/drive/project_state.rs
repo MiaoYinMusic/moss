@@ -255,6 +255,12 @@ fn write_track(
                 "    zone {} key {} frames {}..{} reverse {}",
                 z.file, z.root, z.start, z.end, z.reverse
             )?;
+            let ((low, high), (soft, hard)) = (z.keys, z.velocities);
+            writeln!(
+                out,
+                "    on keys {low}..{high} velocities {soft}..{hard} gain {} pan {} cents {} choke {}",
+                z.gain_db, z.pan, z.cents, z.choke
+            )?;
             if let Some((start, end)) = z.sustain {
                 writeln!(out, "    loop {start}..{end} fade {}", z.crossfade)?;
             }

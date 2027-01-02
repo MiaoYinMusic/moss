@@ -541,6 +541,10 @@ fn unmonitored(values: &Values, reading: &Reading) -> f32 {
 }
 
 impl Alive for Compressor {
+    fn forget(&mut self) {
+        self.pass = Pass::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let heard = |p: &Parameter| (p.id, news.heard.get(&p.id).copied().unwrap_or(p.default));
         let heard: Values = Effect::Compressor.parameters().iter().map(heard).collect();
@@ -551,7 +555,7 @@ impl Alive for Compressor {
             _ => unmonitored(&heard, reading),
         };
         Wants {
-            pictures: self.pass.hear(news, output),
+            pictures: self.pass.hear(news, |now| [now.level, 0.], output),
             controls,
         }
     }
@@ -576,7 +580,7 @@ impl Alive for Compressor {
         pictures
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         Layout::split(layout.cards(), Some(CARDS)).to_vec()
     }
 
@@ -825,7 +829,7 @@ fn threshold(layout: Layout, shown: &Shown) -> Picture {
 pub(in crate::effect_panel) mod captures {
     use super::*;
     use crate::effect_panel::capture::{FamilyCapture, open_list};
-    use bench::{Bench, Sound, drums, kick, preset, voice};
+    use bench::{Bench, Sound, drums, guitars, kick, preset, voice};
 
     const PLAIN: FamilyCapture =
         FamilyCapture::new(Face::Fx(Effect::Compressor), LAYOUT, &COMPRESSOR);
@@ -960,7 +964,24 @@ pub(in crate::effect_panel) mod captures {
                     let mut bench = Bench::new(Effect::Compressor, &data.values);
                     panels.set_data(vec![data], cx);
                     bench.show(7.98, (&drums, None), slot, panels, cx);
-                    bench.stand(480, &drums);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                }),
+                ..PLAIN
+            },
+        ),
+        (
+            "effect-compressor-live",
+            FamilyCapture {
+                prepare: Some(|panels, data, cx| {
+                    let data = preset(data, ("Drum Bus", "Drums"), &[(RATIO, 4.)]);
+                    let slot = data.slot;
+                    let mut bench = Bench::new(Effect::Compressor, &data.values);
+                    panels.set_data(vec![data], cx);
+                    bench.show(7.98, (&drums, None), slot, panels, cx);
+                    bench.stand(9_600, &|_| [0.; 2]);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                    bench.stand(9_600, &guitars);
                     bench.tell(|news| panels.hear(slot, news, cx));
                 }),
                 ..PLAIN
@@ -1047,7 +1068,7 @@ pub(in crate::effect_panel) mod captures {
 #[cfg(test)]
 mod tests {
     use super::bench::{Bench, RATE, drums, kick};
-    use super::test_parts::{paint, parameters, peak, room, tone, width};
+    use super::test_parts::{paint, parameters, peak, room, silence, tone, width};
     use super::*;
     use crate::effect_panel::family::homes::{self, Look};
     use crate::effect_panel::tests::{center, click};
@@ -1060,6 +1081,80 @@ mod tests {
 
     fn values(changes: &[(u16, f64)]) -> Values {
         test_parts::values(DEVICE, changes)
+    }
+
+    #[gpui::test]
+    fn another_alternative_begins_with_an_empty_history(cx: &mut TestAppContext) {
+        use crate::effect_panel::family::ask_tests::Desk;
+        use moss_project_model::ChangeId;
+        use std::time::Duration;
+
+        let (mut desk, _) = Desk::with(Instrument::Synth, cx);
+        let slot = desk.insert(Effect::Compressor);
+        let knobs = [
+            (THRESHOLD, Some(-50.)),
+            (RATIO, Some(10.)),
+            (LOOKAHEAD, Some(5.)),
+        ];
+        desk.rig.turn_knobs(slot, &knobs).unwrap();
+        desk.run();
+        let other = desk.rig.new_alternative("Slow").unwrap();
+        let device = desk.rig.effect_number(slot).unwrap();
+        desk.open(slot, &COMPRESSOR, cx);
+
+        for (closed, alternative) in [(true, ChangeId::MAIN), (false, other)] {
+            desk.play();
+            desk.frame(200, cx);
+            desk.frame(200, cx);
+            desk.own(slot, cx, |own: &Compressor| {
+                assert!(own.pass.last.is_some());
+                assert!(own.pass.max.is_some_and(|db| db > 0.));
+                assert!(own.pass.now.is_some());
+            });
+            if closed {
+                cx.update(|cx| {
+                    desk.effects
+                        .panels
+                        .update(cx, |p, cx| p.close(slot.raw(), cx))
+                });
+            }
+            // The device has played more than this window has read, even after it has gone quiet.
+            desk.rig.play_for(Duration::from_millis(400));
+            desk.rig.stop();
+            desk.rig.play_for(Duration::from_millis(500));
+            desk.rig.open_alternative(alternative).unwrap();
+            cx.update(|cx| desk.effects.panels.update(cx, |p, cx| p.song_changed(cx)));
+            assert_eq!(desk.rig.effect_number(slot), Some(device));
+
+            if closed {
+                desk.rig.play_for(Duration::from_secs(1));
+                desk.open(slot, &COMPRESSOR, cx);
+            }
+            desk.frame(40, cx);
+            desk.own(slot, cx, |own: &Compressor| {
+                assert!(own.pass.last.is_none());
+                assert!(own.pass.highest_level().is_none());
+                assert!(own.pass.max.is_none());
+                assert!(own.pass.now.is_none());
+            });
+        }
+
+        // What the song plays before the window opens again is its own.
+        cx.update(|cx| {
+            desk.effects
+                .panels
+                .update(cx, |p, cx| p.close(slot.raw(), cx))
+        });
+        desk.rig.open_alternative(ChangeId::MAIN).unwrap();
+        cx.update(|cx| desk.effects.panels.update(cx, |p, cx| p.song_changed(cx)));
+        desk.play();
+        desk.rig.play_for(Duration::from_millis(400));
+        desk.rig.stop();
+        desk.open(slot, &COMPRESSOR, cx);
+        desk.frame(40, cx);
+        desk.own(slot, cx, |own: &Compressor| {
+            assert!(own.pass.last.is_some())
+        });
     }
 
     #[test]
@@ -1181,6 +1276,43 @@ mod tests {
     const ALL: usize = 20;
 
     #[gpui::test]
+    fn the_reduction_and_both_dots_follow_a_live_tone_until_it_stops(cx: &mut TestAppContext) {
+        let changes = [(THRESHOLD, -24.), (ATTACK, 1.), (KNEE, 0.)];
+        let (panels, cx) = open(cx, &changes);
+        let mut bench = Bench::new(Effect::Compressor, &values(&changes));
+        let show = |bench: &Bench, cx: &mut VisualTestContext| {
+            panels.update(cx, |p, cx| bench.tell(|news| p.hear(7, news, cx)));
+            paint(cx);
+            assert!(cx.debug_bounds("reduction").is_some());
+            cx.read(|cx| {
+                let panel = panels.read(cx).get(7).unwrap().panel.read(cx);
+                let live = panel.family.as_ref().unwrap().1.read(cx);
+                assert!(!live.shown().song.is_playing);
+                let number = panel
+                    .own::<Compressor>(cx)
+                    .pass
+                    .now
+                    .as_ref()
+                    .map(|now| now.most);
+                let dots = [POINT, SMALL_POINT]
+                    .map(|id| (!live.kept.shapes(id).is_empty()).then(|| live.kept.made_of(id)[0]));
+                (number, dots)
+            })
+        };
+        let mut before = 0.;
+        for db in [-12., -6.] {
+            bench.stand(9_600, &tone(db));
+            let (number, dots) = show(&bench, cx);
+            let reduction = number.unwrap();
+            assert!(reduction > before + 2.);
+            before = reduction;
+            assert!(dots.into_iter().all(|dot| (dot.unwrap() - db).abs() < 0.1));
+        }
+        bench.stand(9_600, &silence);
+        assert_eq!(show(&bench, cx), (None, [None; 2]));
+    }
+
+    #[gpui::test]
     fn only_the_beat_of_now_is_drawn_again_and_at_rest_nothing(cx: &mut TestAppContext) {
         let (panels, cx) = open(cx, &[]);
         let live = cx.read(|cx| {
@@ -1222,11 +1354,11 @@ mod tests {
         bench.play(1_600, &tone(-20.), None);
         tell(&bench, cx);
         assert_eq!(made(cx), [2, HEAD, POINT, SMALL_POINT]);
-        bench.stand(1_600, &tone(-12.));
+        bench.stand(9_600, &silence);
         tell(&bench, cx);
         assert_eq!(made(cx), all);
         for _ in 0..10 {
-            bench.stand(1_600, &tone(-12.));
+            bench.stand(1_600, &silence);
             tell(&bench, cx);
             assert!(made(cx).is_empty());
         }
@@ -1553,5 +1685,120 @@ mod tests {
         let heard = [LISTEN, DELTA].map(|id| cx.read(|cx| params.read(cx).value(id)));
         assert_eq!(heard, [0., 0.]);
         assert!(cx.debug_bounds("monitor-notice").is_none());
+    }
+
+    #[test]
+    fn levels_are_joined_by_a_straight_line_in_decibels() {
+        struct TwoSlices;
+
+        impl Ask for TwoSlices {
+            fn slices(&self, _: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+                vec![
+                    (
+                        Some(0.005),
+                        EffectSlice {
+                            input: 0.1,
+                            ..EffectSlice::default()
+                        },
+                    ),
+                    (
+                        Some(0.045),
+                        EffectSlice {
+                            input: 1.,
+                            ..EffectSlice::default()
+                        },
+                    ),
+                ]
+            }
+        }
+
+        let mut compressor = Compressor::default();
+        let heard = BTreeMap::new();
+        let news = News {
+            song: Song {
+                beat: 0.045,
+                bpm: 120.,
+                rate: 24_000.,
+                is_playing: true,
+            },
+            ask: &TwoSlices,
+            ..News::quiet(&heard)
+        };
+        compressor.hear(&news, Open::default());
+        let levels = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = levels.clone();
+        let read = move |piece: &Piece<4>, _| {
+            let runs = piece.runs();
+            let columns = runs.iter().flat_map(|run| &run.columns);
+            seen.borrow_mut()
+                .extend(columns.map(|(_, levels)| levels[INPUT].round()));
+            Vec::new()
+        };
+        let pieces = compressor
+            .pass
+            .history
+            .pieces((0., 0., 800., 10.), &[], read);
+        (pieces[0].draw)(Rect::default());
+        assert_eq!(*levels.borrow(), [-20., -15., -10., -5., 0.]);
+    }
+
+    #[gpui::test]
+    fn the_browser_below_leaves_the_reduction_in_sight(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[]);
+        let panel = cx.read(|cx| panels.read(cx).get(7).unwrap().panel.clone());
+        cx.update(|w, cx| panel.update(cx, |p, cx| p.search(w, cx)));
+        paint(cx);
+        assert!(cx.read(|cx| panel.read(cx).is_browsing()));
+        let reduction = cx.debug_bounds("reduction").unwrap();
+        let browser = cx.debug_bounds("search-presets").unwrap();
+        // The browser begins eight points above its search.
+        assert!(reduction.bottom() <= browser.top() - px(8.));
+    }
+
+    #[gpui::test]
+    fn a_switch_and_one_button_of_a_row_each_turn_their_number(cx: &mut TestAppContext) {
+        let (panels, cx) = open(cx, &[(CHARACTER, 0.), (AUTO_RELEASE, 0.)]);
+        let mut events = cx.events(&panels);
+        for (button, turned) in [
+            ("knob-5", (AUTO_RELEASE, 1.)),
+            ("tab-20-1", (CHARACTER, 1.)),
+        ] {
+            click(cx, button);
+            let Ok(PanelEvent::Turn { knobs, .. }) = events.try_recv() else {
+                panic!("{button} should turn a number")
+            };
+            assert_eq!(knobs, [turned]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_line_is_a_grip_along_its_whole_width(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx, &[(THRESHOLD, -24.)]);
+        let params = parameters(&view, cx);
+        let line = cx.debug_bounds(grip(THRESHOLD)).unwrap();
+        assert_eq!(line.size, size(px(RIGHT - LEFT), px(15.)));
+        let threshold = |cx: &mut VisualTestContext| cx.read(|cx| params.read(cx).value(THRESHOLD));
+        let left = MouseButton::Left;
+        let none = Modifiers::none();
+        let middle = line.center().y;
+        let places = [
+            (line.left() + px(2.), middle, true),
+            (line.center().x, middle - px(6.), true),
+            (line.right() - px(2.), middle + px(6.), true),
+            (line.center().x, middle - px(8.), false),
+            (line.center().x, middle + px(8.), false),
+        ];
+        for (x, y, is_on_it) in places {
+            let before = threshold(cx);
+            let at = point(x, y);
+            cx.simulate_mouse_down(at, left, none);
+            cx.simulate_mouse_move(at + point(px(0.), px(10.)), left, none);
+            let is_pulled = threshold(cx) < before;
+            params.update(cx, |params, cx| params.escape(cx));
+            cx.simulate_mouse_up(at, left, none);
+            paint(cx);
+            assert_eq!(is_pulled, is_on_it, "at {at:?}");
+            assert_eq!(threshold(cx), before);
+        }
     }
 }

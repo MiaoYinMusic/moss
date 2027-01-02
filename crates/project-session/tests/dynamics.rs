@@ -138,6 +138,21 @@ fn a_window_sees_what_a_compressor_a_limiter_and_a_gain_do() {
     assert!(quiet.true_peak < 0.001 * loudness.true_peak, "{quiet:?}");
 }
 
+#[test]
+fn another_alternative_measures_its_own_loudness() {
+    let mut rig = Rig::new("Anna");
+    let track = organ(&mut rig);
+    let limiter = rig.insert_effect(track, Effect::Limiter, None).unwrap();
+    rig.new_alternative("Slow").unwrap();
+    rig.play_from(0);
+    rig.play_for(Duration::from_secs(2));
+    rig.stop();
+    let integrated = |rig: &Rig| rig.effect_loudness(limiter).unwrap().integrated;
+    assert!(integrated(&rig) > -60.);
+    rig.open_alternative(ChangeId::MAIN).unwrap();
+    assert_eq!(integrated(&rig), f64::NEG_INFINITY);
+}
+
 /// Lets the song play until the Compressor has heard enough.
 fn matched(rig: &mut Rig, mut matching: MatchLoudness) -> Result<f64, SessionError> {
     for _ in 0..600 {

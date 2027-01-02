@@ -78,6 +78,25 @@ fn near_response(
     );
 }
 
+#[test]
+fn another_song_has_no_old_spectrum_and_keeps_the_analyzer_settings() {
+    let values = one_band().into_iter().collect();
+    let mut bench = Bench::new(Effect::Eq, &values);
+    let mut eq = Eq::default();
+    bench.tell(|news| eq.hear(news, Open::default()));
+    eq.analyzer = Analyzer::After;
+    eq.scale = 24;
+    let tone = |frame| [0.5 * (TAU * HZ * frame as f64 / RATE).sin() as f32; 2];
+    bench.play(8192, &tone, None);
+    bench.tell(|news| eq.hear(news, Open::default()));
+    assert!(eq.heard.levels().is_some() && eq.heard.is_live());
+
+    eq.forget();
+    assert!(eq.heard.levels().is_none() && !eq.heard.is_live());
+    assert!(matches!(eq.analyzer, Analyzer::After));
+    assert_eq!(eq.scale, 24);
+}
+
 #[gpui::test]
 fn a_band_that_follows_moves_its_curve_and_says_how_far(cx: &mut TestAppContext) {
     let (panels, panel, cx) = open(cx);

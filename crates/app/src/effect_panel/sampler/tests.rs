@@ -2,14 +2,14 @@ use super::controls::{AFTER, CROSSFADE, LOOP, REVERSE};
 use super::example::{one_hit, samples, second};
 use super::tiles::{Amp, Filter};
 use super::*;
-use crate::effect_panel::family::example::tests::open_example;
 use crate::effect_panel::family::homes::{self, Look};
+use crate::effect_panel::family::stand::open_window;
 use crate::effect_panel::family::tests::key;
 use crate::effect_panel::tests::{center, click, name_in_focus};
 use crate::ui_tests::automation::in_each_language;
 use gpui::{Modifiers, TestAppContext, VisualTestContext};
 use moss_audio_engine::Transport;
-use moss_project_model::{FileHash, Sound as Recording, Zone};
+use moss_project_model::{FileHash, SliceEdit, Sound as Recording, Zone};
 use moss_project_session::{LoopWay, sampler::preview};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -34,11 +34,29 @@ pub(super) struct Stand {
 
 impl Stand {
     pub(super) fn new(cx: &mut TestAppContext, layout: Layout) -> (Self, &mut VisualTestContext) {
-        let (panels, cx) = open_example(cx, FACE, &SAMPLER);
+        let family = Family::of(FACE).expect("the Sampler has a window");
+        let (panels, cx) = open_window(cx, FACE, family);
         // An open tile is there at once.
         cx.update(|_, cx| cx.set_reduce_motion(true));
         cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
         cx.update(|w, _| w.activate_window());
+        let front = panels.clone();
+        // The window of the song asks the panels before anything in them gets a key.
+        let ask = move |event: &gpui::KeystrokeEvent, w: &mut Window, cx: &mut App| {
+            let around = w.context_stack();
+            let typing = around.iter().any(|it| it.contains("TextField"));
+            let event = KeyDownEvent {
+                keystroke: event.keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            if front.update(cx, |panels, cx| {
+                panels.menu_key(&event, w, cx) || panels.page_key(&event, typing, w, cx)
+            }) {
+                cx.stop_propagation();
+            }
+        };
+        cx.update(|_, cx| cx.intercept_keystrokes(ask).detach());
         let data = cx.read(|cx| {
             panels
                 .read(cx)
@@ -146,17 +164,722 @@ pub(super) fn let_go(cx: &mut VisualTestContext, at: Pos) {
     paint(cx);
 }
 
-/// Those of the pages Mapping and Modulation. Whoever gives one of them a home takes it away here.
-const OF_THE_OTHER_PAGES: &[u16] = &[
-    2048, 2055, 2056, 2057, 2058, 2060, 2061, 2062, 2063, 2064, 2065, 2070, 2071, 2072, 2073, 2074,
-    2075, 7000, 7001, 7002, 7003, 7004, 7010, 7011, 7012, 7013, 7014, 7020, 7021, 7022, 7023, 7024,
-    7030, 7031, 7032, 7033, 7040, 7041, 7042, 7044, 7052, 7053, 7060, 7061, 7062, 7064, 7070, 7071,
-    7072,
-];
+#[gpui::test]
+fn both_forms_keep_page_tile_and_zone(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    click(cx, "part-1");
+    paint(cx);
+    click(cx, "Page-1");
+    paint(cx);
+    let open = stand.open(cx);
+    assert_eq!(
+        open,
+        Open {
+            page: MAPPING,
+            ..second(Some(1))
+        }
+    );
+    for layout in [LOW, LARGE] {
+        cx.simulate_resize(size(px(1120.), px(BELOW_TITLE_ROW + layout.height)));
+        paint(cx);
+        assert_eq!(place(cx, "effect-7").unwrap().size, layout.extent());
+        assert_eq!(stand.open(cx), open);
+        assert!(place(cx, "mapping-zone-2").is_some());
+    }
+    click(cx, "Page-0");
+    paint(cx);
+    assert_eq!(stand.open(cx), second(Some(1)));
+    assert!(place(cx, "amp-2006").is_some());
+}
 
 #[gpui::test]
-fn every_number_has_one_home(cx: &mut TestAppContext) {
-    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+fn a_curve_leaves_the_hand_where_it_is(cx: &mut TestAppContext) {
+    use crate::presenters::support::Rig;
+    use moss_project_model::{Automated, TrackKind};
+
+    let mut rig = Rig::untitled("Anna");
+    let track = rig
+        .edit(|e| e.add_track(TrackKind::Instrument, "Keys", None))
+        .unwrap();
+    let slot = rig.insert_instrument(track, Instrument::Sampler).unwrap();
+    let setting = 1_200.;
+    rig.turn_knobs(slot, &[(CUTOFF, Some(setting))]).unwrap();
+    rig.edit(|e| e.add_points(Automated::Knob(slot, CUTOFF), &[(0, 400.)]))
+        .unwrap();
+    let heard = rig.knob(slot, CUTOFF).unwrap();
+    assert_ne!(heard, setting);
+
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        data.automated.insert(CUTOFF);
+        data.values.insert(CUTOFF, setting);
+    });
+    let from = center(cx, "knob-2001");
+    let to = pull(cx, from, (0., -18.));
+    let held = stand.panel_value(CUTOFF, cx);
+    assert_ne!(held, setting);
+    let news = [(CUTOFF, heard)].into();
+    stand
+        .panels
+        .update(cx, |panels, cx| panels.hear(SLOT, &News::quiet(&news), cx));
+    paint(cx);
+    assert_eq!(stand.panel_value(CUTOFF, cx), held);
+    assert_eq!(center(cx, "knob-2001"), from);
+    stand.read(cx, |panel, cx| {
+        let live = &panel.family.as_ref().unwrap().1;
+        assert_eq!(live.read(cx).shown().heard[&CUTOFF], heard);
+    });
+    let_go(cx, to);
+    rig.close();
+}
+
+#[gpui::test]
+fn with_reduce_motion_a_tile_opens_and_closes_at_once(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let (stand, cx) = Stand::new(cx, LARGE);
+    click(cx, "part-1");
+    paint(cx);
+    assert!(place(cx, "amp-2006").is_some());
+    assert!(place(cx, "part-close").is_some());
+    ends_tests::escape(&stand, cx);
+    paint(cx);
+    assert!(place(cx, "amp-2006").is_none());
+    assert!(place(cx, "part-close").is_none());
+}
+
+#[gpui::test]
+fn a_cut_stops_waiting_when_the_song_changes_or_the_file_cannot_be_read(cx: &mut TestAppContext) {
+    use super::cuts::{CUT_BY, SENSITIVITY};
+    use moss_project_session::FileState;
+
+    for unsupported in [false, true] {
+        let (mut stand, cx) = Stand::new(cx, LARGE);
+        stand.change(cx, example::one_break);
+        let mut ready = stand.data.zones[0].clone();
+        let hits = ready.analysis.take().unwrap();
+        stand.change(cx, |data| {
+            let view = &mut data.zones[0];
+            view.analysis = None;
+            if unsupported {
+                view.state = FileState::Unsupported("Audio files can't be read on Linux yet.");
+                view.samples = None;
+                view.peaks = None;
+            }
+        });
+        stand.show(cx, example::open(1));
+        let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+        numbers.update(cx, |p, cx| {
+            p.set(vec![(CUT_BY, 0.), (SENSITIVITY, 100.)], cx)
+        });
+        paint(cx);
+        let says = |stand: &Stand, cx: &VisualTestContext| {
+            stand.read(cx, |panel, cx| {
+                let slices = cuts::slices(panel, cx).unwrap();
+                cuts::says(panel.own::<live::Sounding>(cx), &slices)
+            })
+        };
+        let notice = if unsupported {
+            t!("Can't be read yet")
+        } else {
+            t!("Waiting for hits…")
+        };
+        assert_eq!(says(&stand, cx), notice);
+        let no_cut = |stand: &Stand| {
+            assert!(
+                !stand
+                    .told()
+                    .iter()
+                    .any(|it| matches!(it, PanelEvent::Slice(..)))
+            );
+        };
+        no_cut(&stand);
+        if !unsupported {
+            stand
+                .panels
+                .update(cx, |panels, cx| panels.song_changed(cx));
+        }
+        ready.analysis = Some(hits);
+        stand.change(cx, |data| data.zones[0] = ready);
+        no_cut(&stand);
+    }
+}
+
+#[gpui::test]
+fn newly_dropped_samples_disarm_learn_key(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    stand.show(cx, example::open(1));
+    click(cx, "learn-key");
+    paint(cx);
+    assert!(stand.read(cx, |panel, _| panel.selection.learn.is_some()));
+    stand.change(cx, |data| {
+        let mut other = data.zones[0].clone();
+        other.id = ZoneId::from_raw(2);
+        other.zone.file = FileHash([42; 32]);
+        data.zones.push(other);
+    });
+    assert_eq!(stand.open(cx).chosen, Some(2));
+    stand.told();
+    stand
+        .panels
+        .update(cx, |panels, cx| panels.held_keys([44].into_iter(), cx));
+    assert!(stand.told().is_empty());
+}
+
+#[gpui::test]
+fn a_mode_change_keeps_release_and_leaves_the_zones_in_place(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.set(cx, &[(AMP_ENV[3], 555.)]);
+    let zone = stand.data.zones[1].zone;
+    for (tab, mode, slicing) in [
+        ("tab-2040-1", ONE_SHOT, false),
+        ("tab-2040-2", SLICE, true),
+        ("tab-2040-0", CLASSIC, false),
+    ] {
+        click(cx, tab);
+        paint(cx);
+        assert_eq!(stand.panel_value(MODE, cx), mode);
+        assert_eq!(stand.panel_value(AMP_ENV[3], cx), 555.);
+        assert_eq!(place(cx, "knob-60109").is_some(), slicing);
+        assert_eq!(
+            stand.told(),
+            [PanelEvent::Turn {
+                slot: SLOT,
+                knobs: vec![(MODE, mode)],
+                finished: true,
+            }]
+        );
+    }
+    stand.read(cx, |panel, _| assert_eq!(panel.data.zones[1].zone, zone));
+}
+
+#[gpui::test]
+fn pinch_keeps_the_frame_under_the_pointer(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let wave = place(cx, "wave").unwrap();
+    let at = wave.origin + point(wave.size.width * 0.4, wave.size.height * 0.5);
+    let x = f32::from(at.x - wave.left());
+    let before = wave_tests::part(&stand, cx);
+    cx.simulate_event(gpui::PinchEvent {
+        position: at,
+        delta: 1.,
+        modifiers: Modifiers::none(),
+        phase: gpui::TouchPhase::Started,
+    });
+    paint(cx);
+    let after = wave_tests::part(&stand, cx);
+    assert_eq!(after.span, before.span * 0.5);
+    assert!((after.frame_at(x) - before.frame_at(x)).abs() < 1.);
+}
+
+#[gpui::test]
+fn a_shorter_new_sample_does_not_take_the_trim_out_of_the_hand(cx: &mut TestAppContext) {
+    use super::controls::START;
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        let zone = &mut data.zones[1].zone;
+        (zone.start, zone.end) = (48_000, 144_000);
+        zone.sustain = None;
+    });
+    let from = ends_tests::grip(cx, START);
+    let option = Modifiers::alt();
+    let to = from + point(px(60.), px(0.));
+    cx.simulate_mouse_down(from, MouseButton::Left, option);
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    paint(cx);
+    stand.told();
+    stand.change(cx, |data| {
+        let mut other = data.zones[1].clone();
+        other.id = ZoneId::from_raw(50);
+        other.zone = Zone::new(FileHash([50; 32]), 4_000);
+        other.samples = Some(vec![0.; 8_000].into());
+        other.peaks = None;
+        data.zones.push(other);
+        data.zones[1].zone.pan = -0.5;
+    });
+    assert_eq!(stand.open(cx).chosen, Some(2));
+    let at = to + point(px(10.), px(0.));
+    cx.simulate_mouse_move(at, MouseButton::Left, option);
+    cx.simulate_mouse_up(at, MouseButton::Left, option);
+    paint(cx);
+    let edits = stand.told();
+    let written = edits.iter().find_map(|event| match event {
+        PanelEvent::Zone(id, zone) => Some((*id, *zone)),
+        _ => None,
+    });
+    let (id, zone) = written.expect("the trim is written");
+    assert_eq!(id.raw(), 2);
+    assert_eq!(zone.end - zone.start, 96_000);
+    assert_eq!(zone.pan, -0.5);
+    assert!(zone.start > 48_000 && zone.end <= 201_600);
+}
+
+#[gpui::test]
+fn a_friend_who_trims_the_sample_takes_it_out_of_my_hand(cx: &mut TestAppContext) {
+    use super::controls::START;
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let from = ends_tests::grip(cx, START);
+    let to = pull(cx, from, (40., 0.));
+    assert!(matches!(
+        stand.told().last(),
+        Some(PanelEvent::HoldZone(..))
+    ));
+    stand.change(cx, |data| data.zones[1].zone.start += 7_000);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    let_go(cx, to);
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn an_end_typed_where_it_is_writes_nothing(cx: &mut TestAppContext) {
+    use super::controls::END;
+    let (stand, cx) = Stand::new(cx, LARGE);
+    let end = stand.own_value(END, cx);
+    stand.panel(cx).update(cx, |panel, cx| {
+        panel.numbers.as_ref().unwrap().update(cx, |numbers, cx| {
+            // Typed seconds are rarely a whole frame. This is still the same one.
+            numbers.set(vec![(END, end + 1e-6)], cx);
+        });
+    });
+    paint(cx);
+    let written = |event: &PanelEvent| matches!(event, PanelEvent::Zone(..));
+    assert!(!stand.told().iter().any(written));
+}
+
+/// It would be cut with the key of before, and the key would be lost.
+#[gpui::test]
+fn hits_wait_until_the_song_has_the_typed_key(cx: &mut TestAppContext) {
+    use super::{
+        controls::END,
+        cuts::{CUT_BY, SLICE_KEY},
+    };
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.take();
+    stand.change(cx, |_| {});
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| p.set(vec![(CUT_BY, 0.)], cx));
+    paint(cx);
+    cx.update(|w, cx| numbers.update(cx, |p, cx| p.type_value(END, w, cx)));
+    paint(cx);
+    stand.change(cx, |data| data.zones[0].analysis = hits);
+    stand.told();
+    // The key is new, and the field that the hits have waited for is gone.
+    numbers.update(cx, |p, cx| {
+        p.set(vec![(SLICE_KEY, 90.)], cx);
+        p.escape(cx)
+    });
+    paint(cx);
+    let told = stand.told();
+    assert!(
+        matches!(told[..], [PanelEvent::Slice(_, SliceEdit::Key(90))]),
+        "{told:?}"
+    );
+    stand.change(cx, |data| data.zones[0].zone.root = 90);
+    let told = stand.told();
+    assert!(
+        matches!(told[..], [PanelEvent::Slice(_, SliceEdit::Cut(..))]),
+        "{told:?}"
+    );
+}
+
+#[gpui::test]
+fn a_number_that_is_too_large_goes_back_at_once(cx: &mut TestAppContext) {
+    use super::controls::END;
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        let view = &mut data.zones[1];
+        view.zone.end = view.frames();
+    });
+    let end = stand.own_value(END, cx);
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |numbers, cx| numbers.set(vec![(END, 400.)], cx));
+    paint(cx);
+    assert_eq!(stand.own_value(END, cx), end);
+}
+
+#[gpui::test]
+fn a_sample_that_turns_round_takes_its_fade_out_of_my_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let view = &stand.data.zones[1].zone;
+    assert!(view.sustain.is_some() && view.crossfade > 0);
+    let from = ends_tests::grip(cx, CROSSFADE);
+    pull(cx, from, (-8., 0.));
+    stand.told();
+    stand.change(cx, |data| data.zones[1].zone.reverse ^= true);
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+}
+
+#[gpui::test]
+fn hits_wait_until_a_number_is_typed(cx: &mut TestAppContext) {
+    use super::{controls::END, cuts::CUT_BY};
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.take();
+    stand.change(cx, |_| {});
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| p.set(vec![(CUT_BY, 0.)], cx));
+    paint(cx);
+    cx.update(|w, cx| numbers.update(cx, |p, cx| p.type_value(END, w, cx)));
+    paint(cx);
+    stand.told();
+    stand.change(cx, |data| data.zones[0].analysis = hits);
+    let cuts = |event: &PanelEvent| matches!(event, PanelEvent::Slice(..));
+    assert!(!stand.told().iter().any(cuts));
+    assert!(numbers.update(cx, |p, cx| p.escape(cx)));
+    paint(cx);
+    assert_eq!(numbers.read_with(cx, |p, _| p.in_use()), [None; 2]);
+    assert!(stand.told().iter().any(cuts));
+}
+
+#[gpui::test]
+fn hits_of_another_file_cut_nothing(cx: &mut TestAppContext) {
+    use super::cuts::{CUT_BY, SENSITIVITY};
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.clone();
+    stand.change(cx, |data| data.zones[0].analysis = None);
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| {
+        p.set(vec![(CUT_BY, 0.), (SENSITIVITY, 100.)], cx)
+    });
+    paint(cx);
+    stand.told();
+    stand.change(cx, |data| data.zones[0].zone.file = FileHash([42; 32]));
+    stand.change(cx, |data| data.zones[0].analysis = hits);
+    let cuts = |event: &PanelEvent| matches!(event, PanelEvent::Slice(..));
+    assert!(!stand.told().iter().any(cuts));
+}
+
+#[gpui::test]
+fn a_recording_that_takes_turns_offers_no_slices(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::piano(data);
+        data.values.insert(MODE, SLICE);
+    });
+    for (chosen, has_slices) in [(8, true), (17, false)] {
+        stand.show(cx, example::open(chosen));
+        assert_eq!(place(cx, "learn-key").is_some(), has_slices, "{chosen}");
+        assert_eq!(place(cx, "knob-60109").is_some(), has_slices, "{chosen}");
+        assert!(place(cx, "grip-60105").is_some());
+    }
+}
+
+#[gpui::test]
+fn the_list_of_samples_names_what_it_opens(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::piano);
+    stand.show(cx, example::open(17));
+    assert!(homes::said(cx).contains("Felt Piano F3 mf 2"));
+    click(cx, "sample");
+    paint(cx);
+    click(cx, "option-7");
+    assert_eq!(stand.open(cx).chosen, Some(8));
+    assert!(!homes::said(cx).contains("Felt Piano F3 mf 2"));
+    // In Slice, a recording that takes turns still points to its zone in the list.
+    stand.change(cx, |data| {
+        data.values.insert(MODE, SLICE);
+    });
+    stand.show(cx, example::open(17));
+    click(cx, "sample");
+    paint(cx);
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(8));
+}
+
+#[gpui::test]
+fn a_one_frame_loop_has_four_separate_end_grips(cx: &mut TestAppContext) {
+    use super::controls::{END, LOOP_END, LOOP_START, START};
+    for layout in SIZES {
+        let (mut stand, cx) = Stand::new(cx, layout);
+        stand.change(cx, |data| {
+            let zone = &mut data.zones[1].zone;
+            zone.start = 0;
+            zone.end = 1;
+            zone.sustain = Some((0, 1));
+            zone.crossfade = 0;
+        });
+        let names = [START, END, LOOP_START, LOOP_END];
+        for zoomed in [false, true] {
+            if zoomed {
+                let view = &stand.data.zones[1];
+                stand.panel(cx).update(cx, |panel, cx| {
+                    panel.tell(cx, |own: &mut live::Sounding| {
+                        own.zoom.look_at(view, 0., 400.)
+                    });
+                    panel.follow_notes(cx);
+                });
+                paint(cx);
+            }
+            let targets = names.map(|id| place(cx, format!("grip-{id}")).unwrap());
+            for (i, a) in targets.iter().enumerate() {
+                for b in &targets[i + 1..] {
+                    // As two grips of the same picture, they may share their edge.
+                    let both = a.intersect(b);
+                    let shared = both.size.width.min(both.size.height);
+                    assert!(shared <= px(1.), "{a:?} overlaps {b:?}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+fn a_typed_slice_count_uses_the_keys_of_now(cx: &mut TestAppContext) {
+    use super::cuts::CUT_BY;
+    use crate::effect_panel::tests::double;
+    use moss_project_model::{SliceEdit, SliceMapping};
+
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::slices(data);
+        data.zones.truncate(2);
+    });
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| p.set(vec![(CUT_BY, 2.)], cx));
+    paint(cx);
+    stand.told();
+    double(cx, "knob-60113");
+    stand.change(cx, |data| {
+        for (view, key) in data.zones.iter_mut().zip([38, 40]) {
+            view.zone.root = key;
+            view.zone.keys = (key, key);
+        }
+    });
+    stand.told();
+    cx.simulate_input("3");
+    cx.simulate_keystrokes("enter");
+    paint(cx);
+    assert!(stand.told().iter().any(|event| matches!(
+        event,
+        PanelEvent::Slice(_, SliceEdit::Cut(cuts, 38, SliceMapping::White)) if cuts.len() == 2
+    )));
+}
+
+#[gpui::test]
+fn too_many_parts_leave_a_notice_in_the_slice_row(cx: &mut TestAppContext) {
+    use super::cuts::CUT_BY;
+
+    let (mut stand, cx) = Stand::new(cx, LOW);
+    stand.change(cx, |data| {
+        example::one_break(data);
+        data.zones[0].zone.end = 100;
+    });
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| p.set(vec![(CUT_BY, 2.)], cx));
+    paint(cx);
+    assert!(stand.told().is_empty());
+    stand.read(cx, |panel, cx| {
+        let slices = cuts::slices(panel, cx).unwrap();
+        let notice = cuts::says(panel.own::<live::Sounding>(cx), &slices);
+        assert_eq!(
+            notice,
+            t!("Choose fewer parts. Each one needs at least 1 ms.")
+        );
+    });
+    assert!(place(cx, "slices").unwrap().size.height <= px(16.));
+}
+
+#[gpui::test]
+fn a_cut_waits_for_the_hand_to_let_go_when_its_hits_arrive(cx: &mut TestAppContext) {
+    use super::cuts::{CUT_BY, SENSITIVITY};
+    use moss_project_model::SliceEdit;
+
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::one_break);
+    let hits = stand.data.zones[0].analysis.take().unwrap();
+    stand.change(cx, |_| {});
+    stand.show(cx, example::open(1));
+    let numbers = stand.read(cx, |panel, _| panel.numbers.clone().unwrap());
+    numbers.update(cx, |p, cx| {
+        p.set(vec![(CUT_BY, 0.), (SENSITIVITY, 30.)], cx)
+    });
+    paint(cx);
+    stand.told();
+
+    let from = center(cx, "knob-60110");
+    let to = pull(cx, from, (0., -120.));
+    stand.change(cx, |data| data.zones[0].analysis = Some(hits));
+    let is_cut = |event: &PanelEvent| matches!(event, PanelEvent::Slice(_, SliceEdit::Cut(..)));
+    assert!(!stand.told().iter().any(is_cut));
+    let_go(cx, to);
+    let told = stand.told();
+    assert_eq!(
+        told.iter().filter(|event| is_cut(event)).count(),
+        1,
+        "{told:?}"
+    );
+}
+
+#[gpui::test]
+fn a_decay_pull_writes_both_values_once_when_the_window_closes(cx: &mut TestAppContext) {
+    let (stand, cx) = Stand::new(cx, LARGE);
+    stand.show(cx, second(Some(1)));
+    let from = center(cx, "amp-2007");
+    let at = from + point(px(20.), px(16.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at, MouseButton::Left, Modifiers::none());
+    paint(cx);
+    let held = stand.told();
+    let Some(PanelEvent::Turn {
+        knobs,
+        finished: false,
+        ..
+    }) = held.last()
+    else {
+        panic!("{held:?}");
+    };
+    assert!(matches!(&knobs[..], [(2007, _), (2008, _)]));
+    stand.panels.update(cx, |panels, cx| panels.close(SLOT, cx));
+    let_go(cx, at);
+    let told = stand.told();
+    assert_eq!(
+        told,
+        [
+            PanelEvent::StopSample(SLOT),
+            PanelEvent::Turn {
+                slot: SLOT,
+                knobs: knobs.clone(),
+                finished: true,
+            },
+        ]
+    );
+}
+
+/// Two adjacent slices with room to move on either side.
+fn two_slices(cx: &mut TestAppContext) -> (Stand, &mut VisualTestContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::slices(data);
+        data.zones.truncate(2);
+        data.zones[0].zone.start = 2_000;
+    });
+    stand.show(cx, example::open(2));
+    stand.told();
+    (stand, cx)
+}
+
+#[gpui::test]
+fn a_shift_of_all_slices_ends_when_a_friend_moves_their_end(cx: &mut TestAppContext) {
+    use moss_project_model::SliceEdit;
+
+    let (mut stand, cx) = two_slices(cx);
+    let from = ends_tests::grip(cx, controls::START);
+    let to = from + point(px(25.), px(0.));
+    let option = Modifiers::alt();
+    cx.simulate_mouse_down(from, MouseButton::Left, option);
+    cx.simulate_mouse_move(to, MouseButton::Left, option);
+    paint(cx);
+    assert!(stand.told().iter().any(|event| matches!(
+        event,
+        PanelEvent::HoldSlices(_, SliceEdit::Shift(frames)) if *frames > 100
+    )));
+    stand.change(cx, |data| {
+        let last = &mut data.zones[1];
+        last.zone.end = last.frames() - 100;
+    });
+    assert_eq!(stand.told(), [PanelEvent::DropZones]);
+    cx.simulate_mouse_up(to, MouseButton::Left, option);
+    paint(cx);
+    assert_eq!(stand.told(), []);
+}
+
+#[gpui::test]
+fn a_slice_drag_ends_when_the_slices_it_holds_change(cx: &mut TestAppContext) {
+    for removed in [Some(0), Some(1), None] {
+        let (mut stand, cx) = two_slices(cx);
+        let (id, option) = match removed {
+            Some(_) => (controls::START, Modifiers::alt()),
+            None => (cuts::BORDER, Modifiers::none()),
+        };
+        let from = ends_tests::grip(cx, id);
+        let to = from + point(px(25.), px(0.));
+        cx.simulate_mouse_down(from, MouseButton::Left, option);
+        cx.simulate_mouse_move(to, MouseButton::Left, option);
+        paint(cx);
+        assert!(
+            stand
+                .told()
+                .iter()
+                .any(|event| matches!(event, PanelEvent::HoldSlices(..)))
+        );
+        stand.change(cx, |data| {
+            if let Some(index) = removed {
+                data.zones.remove(index);
+            } else {
+                let left = &mut data.zones[0];
+                let mut middle = left.clone();
+                middle.id = ZoneId::from_raw(50);
+                middle.zone.start = (left.zone.start + left.zone.end) / 2;
+                middle.zone.root = 38;
+                middle.zone.keys = (38, 38);
+                left.zone.end = middle.zone.start;
+                data.zones.push(middle);
+            }
+        });
+        cx.simulate_mouse_up(to, MouseButton::Left, option);
+        paint(cx);
+        assert!(
+            !stand
+                .told()
+                .iter()
+                .any(|event| matches!(event, PanelEvent::Slice(..) | PanelEvent::Zone(..))),
+            "{removed:?}"
+        );
+    }
+}
+
+#[gpui::test]
+fn leaving_slice_mode_gives_up_a_slice_field_in_the_hand(cx: &mut TestAppContext) {
+    let (mut stand, cx) = two_slices(cx);
+    let from = center(cx, "knob-60114");
+    let to = pull(cx, from, (0., -28.));
+    stand.set(cx, &[(MODE, CLASSIC)]);
+    assert!(place(cx, "knob-60114").is_none());
+    let_go(cx, to);
+    assert!(
+        !stand
+            .told()
+            .iter()
+            .any(|event| matches!(event, PanelEvent::Slice(..)))
+    );
+}
+
+#[gpui::test]
+fn a_horizontal_decay_pull_leaves_sustain_alone(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.show(cx, second(Some(1)));
+    let from = center(cx, "amp-2007");
+    let to = pull(cx, from, (20., 0.));
+    let told = stand.told();
+    assert!(
+        matches!(
+            told.last(),
+            Some(PanelEvent::Turn { knobs, finished: false, .. })
+                if matches!(&knobs[..], [(2007, _)])
+        ),
+        "{told:?}"
+    );
+    stand.set(cx, &[(2008, 30.)]);
+    assert_eq!(stand.panel_value(2008, cx), 30.);
+    let_go(cx, to);
+}
+
+#[test]
+fn a_named_panel_button_has_an_accessible_role() {
+    let button = instrument::named(div(), "play-sample".into(), t!("Play"));
+    assert!(gpui::Element::a11y_role(&button).is_some());
+}
+
+/// The page Sample in all its states.
+fn looks() -> Vec<Look> {
     let look = |open, values, data| Look {
         open,
         values,
@@ -203,7 +926,65 @@ fn every_number_has_one_home(cx: &mut TestAppContext) {
         ..of_slices
     }));
     looks.push(look(example::open(1), &[], example::slices));
-    homes::every_number_but(OF_THE_OTHER_PAGES, TEST, FACE, &SAMPLER, &looks, cx);
+    looks
+}
+
+#[gpui::test]
+fn every_number_has_one_home(cx: &mut TestAppContext) {
+    const TEST: &str = "effect_panel::sampler::tests::every_number_has_one_home";
+    let mut looks = looks();
+    looks.extend(modulation_tests::looks());
+    looks.extend(zone_tests::looks());
+    homes::every_number_has_one_home(TEST, FACE, &SAMPLER, &looks, cx);
+}
+
+#[gpui::test]
+fn nothing_of_the_page_sample_vanishes_without_retina(cx: &mut TestAppContext) {
+    homes::nothing_vanishes_without_retina(FACE, &SAMPLER, &looks(), cx);
+}
+
+#[gpui::test]
+fn no_button_is_green_while_the_sampler_is_off(cx: &mut TestAppContext) {
+    let mut looks = looks();
+    looks.extend(modulation_tests::looks().into_iter().take(1));
+    looks.extend(zone_tests::looks());
+    // Without a sample, and while Moss waits for a key or looks for a loop.
+    looks.extend([0, 1].map(|page| Look {
+        open: Open {
+            page,
+            ..Open::default()
+        },
+        ..Look::default()
+    }));
+    looks.push(Look {
+        open: example::open(5),
+        data: Some(example::slices),
+        then: Some(|panel, _| panel.selection.learn = Some(ZoneId::from_raw(5))),
+        ..Look::default()
+    });
+    // A file that is on its way.
+    looks.push(Look {
+        open: second(None),
+        data: Some(|data| {
+            samples(data);
+            let view = &mut data.zones[1];
+            (view.samples, view.peaks) = (None, None);
+            view.state = moss_project_session::FileState::Loading(0.5);
+        }),
+        ..Look::default()
+    });
+    looks.push(Look {
+        open: second(None),
+        data: Some(samples),
+        then: Some(|panel, _| {
+            panel.running = Some(Running {
+                event: PanelEvent::FindLoop(ZoneId::from_raw(2)),
+                percent: 40,
+            })
+        }),
+        ..Look::default()
+    });
+    homes::no_button_is_green_while_off(FACE, &SAMPLER, &looks, cx);
 }
 
 #[gpui::test]
@@ -435,7 +1216,7 @@ fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
         data.turns.push(added);
     });
     assert_eq!(stand.open(cx).chosen, Some(50));
-    // Without the one that is open the first is there.
+    // Removing a turn opens the first recording of its zone.
     stand.change(cx, |data| {
         data.turns.pop();
     });
@@ -444,7 +1225,7 @@ fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
             sample(&panel.data, panel.open).map(|view| view.id)
         })
     };
-    assert_eq!(shown(&stand, cx), Some(ZoneId::from_raw(1)));
+    assert_eq!(shown(&stand, cx), Some(ZoneId::from_raw(3)));
     stand.change(cx, |data| {
         data.zones.clear();
         data.turns.clear();
@@ -458,7 +1239,7 @@ fn a_new_sample_is_open_at_once(cx: &mut TestAppContext) {
 fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
     let (mut stand, cx) = Stand::new(cx, LARGE);
     let ids = |stand: &Stand, is_slicing| {
-        let all = stage::listed(&stand.data, is_slicing);
+        let (all, _) = stage::listed(&stand.data, is_slicing, ZoneId::from_raw(1));
         all.iter().map(|view| view.id.raw()).collect::<Vec<_>>()
     };
     assert_eq!(ids(&stand, false), [1, 2, 3, 4, 5, 6]);
@@ -474,12 +1255,105 @@ fn the_list_has_each_sample_once(cx: &mut TestAppContext) {
     // Three slices of one file.
     let file = stand.data.zones[0].zone.file;
     stand.change(cx, |data| {
-        for view in &mut data.zones[..3] {
+        for (n, view) in data.zones[..3].iter_mut().enumerate() {
             view.zone.file = file;
+            view.zone.start = n as u64 * 10_000;
+            view.zone.end = view.zone.start + 10_000;
         }
         data.values.insert(MODE, SLICE);
     });
     assert_eq!(ids(&stand, true), [1, 4, 5, 6]);
+}
+
+/// Each picture of the controls makes the list, also while it is closed.
+#[gpui::test]
+fn the_list_of_many_samples_takes_no_more_time_for_each_than_that_of_few(cx: &mut TestAppContext) {
+    let (stand, _) = Stand::new(cx, LARGE);
+    let quickest = |count: u128, is_one_file: bool| {
+        let mut data = stand.data.clone();
+        let another = |n: u128| {
+            let mut view = data.zones[0].clone();
+            view.id = ZoneId::from_raw(n + 1);
+            if is_one_file {
+                // None of them touches the next one.
+                view.zone.start = 1_000 * n as u64;
+                view.zone.end = view.zone.start + 900;
+            } else {
+                view.zone.file.0[..16].copy_from_slice(&n.to_le_bytes());
+            }
+            view
+        };
+        data.zones = (0..count).map(another).collect();
+        let time = |_| {
+            let begin = std::time::Instant::now();
+            let (all, _) = stage::listed(&data, true, ZoneId::from_raw(1));
+            assert_eq!(all.len() as u128, count);
+            begin.elapsed()
+        };
+        (0..8).map(time).min().unwrap()
+    };
+    // Sixteen times as many. Somebody else can need the computer meanwhile, so there is room.
+    for is_one_file in [false, true] {
+        let [few, many] = [500, 8_000].map(|count| quickest(count, is_one_file));
+        assert!(many < 100 * few, "{is_one_file}: {few:?} and {many:?}");
+    }
+}
+
+#[gpui::test]
+fn the_sample_list_plays_each_choice_until_the_next_one(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let slot = stand.data.slot;
+    let choose = |stand: &Stand, line, zone, cx: &mut VisualTestContext| {
+        click(cx, "sample");
+        paint(cx);
+        let at = center(cx, line);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        paint(cx);
+        assert_eq!(stand.open(cx).chosen, Some(zone));
+        let events = stand.told();
+        let_go(cx, at);
+        assert!(
+            stand.told().is_empty(),
+            "mouse up must leave the sample playing"
+        );
+        events
+    };
+    let preview = |id| {
+        [
+            PanelEvent::StopSample(slot),
+            PanelEvent::Preview(ZoneId::from_raw(id), true),
+        ]
+    };
+    stand.told();
+    assert_eq!(choose(&stand, "option-0", 1, cx), preview(1));
+    assert_eq!(choose(&stand, "option-2", 3, cx), preview(3));
+    assert_eq!(choose(&stand, "option-2", 3, cx), preview(3));
+    assert_eq!(
+        choose(&stand, "option-1", 2, cx),
+        [PanelEvent::StopSample(slot)]
+    );
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    assert_eq!(choose(&stand, "option-1", 2, cx), preview(2));
+}
+
+#[gpui::test]
+fn slices_with_one_name_show_their_keys_in_the_field_and_list(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, example::slices);
+    stand.set(cx, &[(MODE, ONE_SHOT)]);
+    stand.show(cx, example::open(1));
+    let (listed, chosen) = stage::listed(&stand.data, false, ZoneId::from_raw(1));
+    assert_eq!((listed.len(), chosen), (16, 0));
+    assert!(homes::said(cx).contains("Dusty Break 92  C1"));
+    click(cx, "sample");
+    paint(cx);
+    let said = homes::said(cx);
+    assert!(said.contains("Dusty Break 92  C1"));
+    assert!(said.contains("Dusty Break 92  E1"));
+    click(cx, "option-4");
+    paint(cx);
+    assert_eq!(stand.open(cx).chosen, Some(5));
+    assert!(homes::said(cx).contains("Dusty Break 92  E1"));
 }
 
 #[gpui::test]
@@ -502,15 +1376,130 @@ fn play_sounds_as_long_as_it_is_held(cx: &mut TestAppContext) {
         paint(cx);
     }
     assert_eq!(name_in_focus(cx), t!("Play"));
-    for down in [true, false, true, false] {
-        cx.simulate_keystrokes("enter");
-        assert_eq!(stand.told(), [PanelEvent::Preview(zone, down)]);
+    // Moss itself stops the sample then, whatever the mode.
+    for mode in [CLASSIC, ONE_SHOT] {
+        stand.set(cx, &[(MODE, mode)]);
+        for _ in 0..2 {
+            cx.simulate_keystrokes("enter");
+            assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+        }
     }
-    // These play to their end, and Moss itself stops them at a second press.
-    stand.set(cx, &[(MODE, ONE_SHOT)]);
-    for _ in 0..2 {
-        cx.simulate_keystrokes("enter");
+}
+
+/// A curve has moved Mode, and the tabs keep their setting.
+pub(super) fn hear_mode(stand: &Stand, mode: f64, cx: &mut VisualTestContext) {
+    let heard = [(MODE, mode)].into();
+    (stand.panels).update(cx, |panels, cx| panels.hear(SLOT, &News::quiet(&heard), cx));
+    cx.run_until_parked();
+    // Only what has asked for it is drawn.
+    cx.update(|w, cx| w.draw(cx).clear(cx));
+}
+
+/// A loop needs its end, and a curve can have moved Mode since the window heard of it. So each press
+/// has one, and the session knows whether it stops the sample.
+#[gpui::test]
+fn play_and_the_loop_go_by_the_mode_that_is_heard(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    let zone = ZoneId::from_raw(2);
+    let is_quiet = |stand: &Stand, cx: &VisualTestContext| {
+        let notes = stand.read(cx, |panel, cx| {
+            notes(&panel.family.as_ref().unwrap().1.read(cx).shown())
+        });
+        [AMP_ENV[3], GATE].map(|id| notes.get(&id).is_some_and(|note| note.quiet.is_some()))
+    };
+    for (set, heard) in [(ONE_SHOT, CLASSIC), (CLASSIC, ONE_SHOT)] {
+        let loops = heard == CLASSIC;
+        stand.set(cx, &[(MODE, set)]);
+        hear_mode(&stand, heard, cx);
+        assert_eq!(stand.panel_value(MODE, cx), set);
+        assert_eq!(place(cx, "grip-60108").is_some(), loops);
+        assert_eq!(place(cx, "find-loop").is_some(), loops);
+        assert_eq!(is_quiet(&stand, cx), [!loops, loops]);
+
+        let button = center(cx, "play-sample");
+        stand.told();
+        cx.simulate_mouse_down(button, MouseButton::Left, Modifiers::none());
         assert_eq!(stand.told(), [PanelEvent::Preview(zone, true)]);
+        let_go(cx, button);
+        assert_eq!(stand.told(), [PanelEvent::Preview(zone, false)]);
+
+        // Nobody holds a sample that was chosen from the list.
+        click(cx, "sample");
+        paint(cx);
+        click(cx, "option-1");
+        let starts = PanelEvent::Preview(zone, true);
+        assert_eq!(stand.told().contains(&starts), !loops);
+    }
+}
+
+/// The waveform is that of the recording, and so is the name beside it.
+#[gpui::test]
+fn the_field_names_the_recording_that_is_open(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        for zone in [2, 3] {
+            data.zones[zone].name = "Snare".into();
+        }
+        data.turns[0].name = "Snare Rim".into();
+        data.turns[1].name = "Snare".into();
+    });
+    let said = |stand: &Stand, chosen, cx: &mut VisualTestContext| {
+        let chosen = Some(chosen);
+        stand.show(
+            cx,
+            Open {
+                chosen,
+                ..second(None)
+            },
+        );
+        homes::said(cx)
+    };
+    let key = parts::notes::key_name(stand.data.zones[2].zone.root);
+    let first = format!("Snare  {key}");
+    assert!(said(&stand, 3, cx).contains(&first));
+    let turn = said(&stand, 10, cx);
+    assert!(turn.contains("Snare Rim") && !turn.contains(&first));
+    assert!(said(&stand, 11, cx).contains(&first));
+}
+
+/// Slices that touch have one line in the list, whatever their names, and the field says the same.
+#[gpui::test]
+fn the_field_names_the_slices_as_the_list_does(cx: &mut TestAppContext) {
+    let (mut stand, cx) = Stand::new(cx, LARGE);
+    stand.change(cx, |data| {
+        example::slices(data);
+        data.zones[1].name = "Other Break".into();
+    });
+    stand.set(cx, &[(MODE, SLICE)]);
+    stand.show(cx, example::open(2));
+    let said = homes::said(cx);
+    assert!(
+        said.contains("Dusty Break 92") && !said.contains("Other Break"),
+        "{said}"
+    );
+}
+
+/// What a friend sets is not heard as long as a curve moves Mode, and then no number means
+/// something else.
+#[gpui::test]
+fn a_trim_stays_in_the_hand_when_a_friend_sets_a_mode_that_is_not_heard(cx: &mut TestAppContext) {
+    for (heard, is_kept) in [(CLASSIC, true), (ONE_SHOT, false)] {
+        let (mut stand, cx) = Stand::new(cx, LARGE);
+        stand.set(cx, &[(MODE, ONE_SHOT)]);
+        hear_mode(&stand, heard, cx);
+        let from = ends_tests::grip(cx, controls::END);
+        let to = pull(cx, from, (-14., 0.));
+        stand.told();
+        stand.set(cx, &[(MODE, SLICE)]);
+        let given_up = (!is_kept).then_some(PanelEvent::DropZones);
+        assert_eq!(stand.told(), Vec::from_iter(given_up));
+        let_go(cx, to);
+        let told = stand.told();
+        assert_eq!(
+            matches!(told[..], [PanelEvent::Zone(..)]),
+            is_kept,
+            "{told:?}"
+        );
     }
 }
 
@@ -608,6 +1597,19 @@ fn nothing_looks_out_from_under_the_presets(cx: &mut TestAppContext) {
                     "the loop can still be set"
                 );
             }
+        }
+        for look in zone_tests::looks() {
+            let (mut stand, cx) = Stand::new(cx, layout);
+            stand.change(cx, look.data.unwrap());
+            stand.show(cx, look.open);
+            let stage = ["mapping-layer-fade", "mapping-map", "add-sample"];
+            let card = ["mapping-remove-zone", "add-turns", "knob-60124"];
+            assert!(places(cx, &stage).iter().all(Option::is_some));
+            click(cx, "preset-name");
+            paint(cx);
+            assert!(stand.read(cx, |panel, _| panel.is_browsing()));
+            assert!(places(cx, &stage).iter().all(Option::is_none));
+            assert!(places(cx, &card).iter().all(Option::is_some));
         }
     }
 }
@@ -814,7 +1816,7 @@ fn the_envelope_in_the_picture_is_the_one_that_sounds() {
     ]);
     // So slow that it is the same all the time.
     let sound = rendered(|_| 0.5, 0.5, &knobs);
-    let amp = Amp::of(&knobs, (506., 68.), true);
+    let amp = Amp::of(&knobs, true, (506., 68.), true);
     let line = amp.line();
     let edges: Vec<_> = amp.edges().collect();
     let whole = most(&sound);
@@ -900,16 +1902,40 @@ fn without_a_release_there_is_no_grip_for_it(cx: &mut TestAppContext) {
             look::is_quiet(panel.parameters.read(cx), id)
         })
     };
-    for (mode, gate, has_release) in [
-        (CLASSIC, 0., true),
-        (ONE_SHOT, 0., false),
-        (SLICE, 1., true),
+    let line = |stand: &Stand, cx: &VisualTestContext| {
+        stand.read(cx, |panel, cx| {
+            let shown = panel.family.as_ref().unwrap().1.read(cx).shown();
+            let own = shown.own::<live::Sounding>();
+            let picture = family::live::Alive::part(own, &shown, 1, (0., 0., 506., 68.), true);
+            let shapes = (picture.draw)(family::live::bounds(picture.at));
+            (picture.of, format!("{shapes:?}"))
+        })
+    };
+    let mut lines = [None, None];
+    for (set, heard, gate, has_release) in [
+        (CLASSIC, CLASSIC, 0., true),
+        (ONE_SHOT, ONE_SHOT, 0., false),
+        (SLICE, SLICE, 1., true),
+        // A curve has moved Mode, and the notes end as one hears them.
+        (ONE_SHOT, CLASSIC, 0., true),
+        (CLASSIC, ONE_SHOT, 0., false),
     ] {
-        stand.set(cx, &[(MODE, mode), (GATE, gate)]);
-        assert_eq!(place(cx, "amp-2009").is_some(), has_release);
+        stand.set(cx, &[(MODE, set), (GATE, gate)]);
+        hear_mode(&stand, heard, cx);
+        assert_eq!(
+            place(cx, "amp-2009").is_some(),
+            has_release,
+            "{set} {heard}"
+        );
         assert_eq!(quiet(&stand, AMP_ENV[3], cx), !has_release);
-        assert_eq!(quiet(&stand, GATE, cx), mode == CLASSIC);
+        assert_eq!(quiet(&stand, GATE, cx), heard == CLASSIC);
+        let now = line(&stand, cx);
+        let known = lines[usize::from(has_release)].get_or_insert_with(|| now.clone());
+        assert_eq!(known.1, now.1, "{set} {heard}");
     }
+    // The picture is made again when the line becomes another one.
+    let [without, with] = lines.map(Option::unwrap);
+    assert!(without.0 != with.0 && without.1 != with.1);
 }
 
 /// The window of a test has no font. So a Latin letter counts as 0.6 of the size, which is more
@@ -989,6 +2015,59 @@ fn the_words_fit_in_both_languages(cx: &mut TestAppContext) {
         let words = [t!("Keep Looping"), t!("Play to End")];
         let needed = words.map(|name| width(name, 0.6) + 20.).iter().sum::<f32>() + 4.;
         fits(format!("{size}: After Release"), needed, both);
+        stand.show(cx, example::mapped(2));
+        let field = place(cx, "mapping-layer-fade").unwrap().size.width * 0.95;
+        let mut measured = |text: &str, weight| {
+            let mut font = widgets::font();
+            font.weight = weight;
+            let run = gpui::TextRun {
+                len: text.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            cx.update(|w, _| {
+                w.text_system()
+                    .shape_line(text.to_owned().into(), px(11.), &[run], None)
+                    .width
+            })
+        };
+        let needed = measured(t!("Layer Fade"), gpui::FontWeight::NORMAL)
+            + measured("40", gpui::FontWeight::SEMIBOLD)
+            + px(10.);
+        fits(format!("{size}: Layer Fade"), needed.into(), field);
+        for look in zone_tests::looks() {
+            let (mut stand, cx) = Stand::new(cx, layout);
+            stand.change(cx, look.data.unwrap());
+            stand.show(cx, look.open);
+            for (key, name, sample, padding) in [
+                ("knob-60118", t!("Root"), "C♯3", 16.),
+                ("knob-60123", t!("Choke"), "127", 16.),
+                ("knob-60119", t!("Low"), "C♯3", 16.),
+                ("knob-60120", t!("High"), "C♯3", 16.),
+                ("knob-60121", t!("Low"), "127", 16.),
+                ("knob-60122", t!("High"), "127", 16.),
+                ("knob-60124", t!("Gain"), "-96.0 dB", 10.),
+                ("knob-60125", t!("Pan"), "-100 %", 10.),
+                ("knob-60126", t!("Fine"), "-1200 ct", 10.),
+                ("mapping-map", t!("Map"), "", 15.),
+                ("add-turns", t!("Add"), "", 21.),
+                ("knob-60104", t!("Reverse"), "", 0.),
+                ("mapping-remove-zone", t!("Remove"), "", 0.),
+            ] {
+                let room = place(cx, key).unwrap().size.width * 0.95;
+                let need = width(name, 0.6);
+                let value = width(sample, 0.6);
+                let wide = if matches!(key, "knob-60124" | "knob-60125" | "knob-60126") {
+                    need.max(value)
+                } else {
+                    need + value
+                };
+                fits(format!("{size}: {name}"), wide + padding, room);
+            }
+        }
     }
     assert!(tight.is_empty(), "\n{}", tight.join("\n"));
 }

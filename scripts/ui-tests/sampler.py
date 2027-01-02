@@ -1,6 +1,7 @@
-"""The new window of the Sampler, which people do not see yet, because two of its pages are missing.
+"""Trim, loop and slice a sample in the Sampler.
 Anna drops a sample on it and pulls the loop while she holds a note: one hears the loop that is in
-her hand, and Ben gets it when she lets go. Then she cuts the sample into slices.
+her hand, and Ben gets it when she lets go. Then she cuts the sample into slices, and lays the
+slices on keys and velocities on the page Mapping.
 
 scripts/ui-tests/run-two-windows.sh target/sampler scripts/ui-tests/sampler.py
 """
@@ -77,7 +78,6 @@ print("1  Anna drops a sample on the empty window.")
 steps()
 hits()
 together("size 1440,928", "size 1440,928")
-together("new-sampler", "new-sampler")
 anna.do("key enter", "click 300,872", 'click "Instrument"', "type Sampler", "key enter")
 expect('slot "Sampler" of "everybody"')
 anna.do("wait-for #add-first-sample", "drag-file 720,300 Steps.wav", "wait-idle", "shot 1-drop.png",
@@ -200,3 +200,73 @@ before = agree()
 anna.do("click #effect-close", "click #instrument-slot", "wait-for #learn-key", "wait-idle",
         "shot 9-again.png")
 assert agree() == before
+
+print("10 On the page Mapping she pulls a zone, types its numbers and removes it.")
+
+
+def zones(state):
+    """The root, and then keys, velocities and gain of each zone."""
+    return [(int(root), *map(int, rest[:4]), float(rest[4])) for root, *rest in re.findall(
+        r"^    zone \S+ key (\d+) .*\n(?:    loop .*\n)?"
+        r"    on keys (\d+)\.\.(\d+) velocities (\d+)\.\.(\d+) gain (\S+) ", state, re.M)]
+
+
+anna.do("click #tab-2040-0", "wait-idle", "click #Page-1", "wait-for #mapping-map", "wait-idle")
+before = zones(agree())
+assert len(before) == 5, before
+x, y = place(anna, "mapping-grip-60122")
+anna.do("shot 10-before.png", "down #mapping-grip-60122", f"move {x},{y + 30}",
+        f"move {x},{y + 60}", "wait-idle", "shot 10-in-the-hand.png")
+assert zones(agree()) == before
+anna.do(f"up {x},{y + 60}", "wait-idle", "shot 10-pulled.png")
+pulled = zones(agree())
+changed = [n for n, (new, old) in enumerate(zip(pulled, before)) if new != old]
+assert len(changed) == 1, pulled
+mine = changed[0]
+assert 80 < pulled[mine][4] < 127 and pulled[mine][:4] == before[mine][:4], pulled
+anna.do("double #knob-60124", "key cmd-a", "type -6", "key enter", "wait-idle",
+        "double #knob-60118", "key cmd-a", "type C3", "key enter", "wait-idle")
+typed = zones(agree())
+assert typed[mine] == (60, *pulled[mine][1:5], -6), typed
+ben.do("click #Page-1", "wait-idle", "shot 10-ben.png")
+anna.do("click #mapping-remove-zone", "wait-idle")
+assert zones(agree()) == typed[:mine] + typed[mine + 1:]
+anna.do("key cmd-z", "wait-idle")
+assert zones(agree()) == typed
+anna.do("click #mapping-map", 'click "Map from C1"', "wait-idle", "shot 10-from-c1.png")
+mapped = zones(agree())
+assert sorted(zone[:3] for zone in mapped) == [(key, key, key) for key in range(36, 41)], mapped
+
+print("11 Another recording takes turns with the first one. Then Ben removes the zone she pulls.")
+anna.do("click #mapping-map", f"choose {(anna.folder / 'Steps.wav').resolve()}", 'click "Add Round Robin"')
+for _ in range(100):
+    both = zones(agree())
+    if len(both) == 6:
+        break
+assert len(both) == 6, both
+keys = [zone[1:5] for zone in both]
+twice = [key for key in keys if keys.count(key) == 2]
+assert len(twice) == 2, both
+anna.do("wait-idle", "shot 11-round-robin.png")
+x, y = place(anna, "mapping-grip-60122")
+anna.do("down #mapping-grip-60122", f"move {x},{y + 20}", f"move {x},{y + 40}", "wait-idle")
+ben.do(f"click {x},{y + 30}", "wait-idle", "click #mapping-remove-zone", "wait-idle")
+left = [zone for zone in both if zone[1:5] != twice[0]]
+for _ in range(100):
+    if zones(agree()) == left:
+        break
+anna.do("wait-idle", f"move {x},{y + 60}", f"up {x},{y + 60}", "wait-idle", "shot 11-gone.png")
+assert zones(agree()) == left
+ben.do("key cmd-z", "wait-idle")
+assert sorted(zones(agree())) == sorted(both)
+
+print("12 She lets LFO 1 move Cutoff, and the page Sample shows how far.")
+before = agree()
+anna.do("click #Page-2", "wait-idle")
+x, y = place(anna, "route-7001")
+anna.do("down #route-7001", f"move {x + 10},{y}", f"move {x + 25},{y}", "wait-idle")
+assert agree() == before
+anna.do(f"up {x + 25},{y}", "wait-idle", "shot 12-modulation.png")
+routed = [line.strip() for line in agree().splitlines() if line not in before.splitlines()]
+assert len(routed) == 1 and routed[0].startswith("knob"), routed
+anna.do("click #Page-0", "wait-idle", "shot 12-arc.png")

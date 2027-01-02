@@ -534,6 +534,16 @@ impl Slots {
         (total, track)
     }
 
+    /// What the windows read of each effect begins anew in another song.
+    pub fn begin_histories(&self) {
+        for live in &self.live {
+            if let Some(controls) = self.controls(live.slot) {
+                controls.begin_history();
+                controls.restart_loudness();
+            }
+        }
+    }
+
     pub fn controls(&self, slot: SlotId) -> Option<&moss_effects::Controls> {
         let live = self.live.iter().find(|live| live.slot == slot)?;
         match &live.own.as_ref()?.controls {

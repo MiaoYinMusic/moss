@@ -60,6 +60,7 @@ struct Drag {
     held: Vec<u16>,
     last: Pos,
     distance: Pos,
+    fine_with_shift: bool,
     ring_start: Option<Pos>,
     turns: Changes,
     song: Values,
@@ -103,6 +104,8 @@ pub enum Lines {
     /// that of the chosen one. A new closure alone is no new picture: if it draws from more than
     /// the item, the window has to be drawn again for that.
     Signs(Rc<dyn Fn(usize) -> Div>),
+    /// One column with a rule above these items.
+    Groups(&'static [usize]),
     /// Columns of so many short names, each from the top down, such as the lengths of notes.
     Grid(usize),
 }
@@ -276,8 +279,12 @@ impl Parameters {
         self.whole = true;
     }
 
+    fn is_whole(&self, id: u16) -> bool {
+        self.whole || self.note(id).is_some_and(|note| note.whole)
+    }
+
     fn rounded(&self, id: u16, value: f64) -> f64 {
-        if self.whole {
+        if self.is_whole(id) {
             let p = self.parameter(id);
             if matches!(p.kind, Kind::Range { .. }) {
                 return p.clamp(value.round());
@@ -318,6 +325,14 @@ impl Parameters {
         values.retain(|&(id, value)| !self.held(id) && self.value(id) != value);
         if !values.is_empty() {
             self.turn(values, true, cx);
+        }
+    }
+
+    /// Writes the value even if the control already shows it, so a curve can receive it.
+    pub fn write(&mut self, id: u16, value: f64, cx: &mut Context<Self>) {
+        if self.drag.is_none() && !self.held(id) {
+            let value = self.rounded(id, self.parameter(id).clamp(value));
+            self.turn(vec![(id, value)], true, cx);
         }
     }
 
@@ -375,7 +390,11 @@ impl Parameters {
         };
         let is_again = e.is_none();
         let e = e.unwrap_or(&again);
-        let scale = if e.modifiers.shift { 0.1 } else { 1. };
+        let scale = if d.fine_with_shift && e.modifiers.shift {
+            0.1
+        } else {
+            1.
+        };
         let delta = (e.position - d.last) * scale;
         d.last = e.position;
         d.distance += delta;
@@ -395,6 +414,9 @@ impl Parameters {
                     }
                 }
                 self.turn(turns, false, cx);
+            } else if d.key.is_some() && delta != Pos::default() {
+                // A grip can move between steps without turning its number.
+                cx.notify();
             }
         }
         self.drag = Some(d);
@@ -436,6 +458,12 @@ impl Parameters {
     /// Whether a hand is on a grip in a picture, and not on a knob.
     pub fn pulls(&self) -> bool {
         self.drag.as_ref().is_some_and(|drag| drag.key.is_some())
+    }
+
+    /// How far this grip has travelled, including fine movement between steps.
+    pub fn grip_travel(&self, key: &str) -> Option<Pos> {
+        let drag = self.drag.as_ref()?;
+        (drag.key.as_deref() == Some(key)).then_some(drag.distance)
     }
 
     /// Somebody else has taken away what a hand turns. Nothing more comes of it.
@@ -517,7 +545,7 @@ impl Parameters {
         });
         self.choices = Some(Choices {
             of: Of::Knob(id),
-            keys: MenuKeys::at(self.parameter(id).item(self.value(id))),
+            keys: MenuKeys::at(self.turned_line(id, self.parameter(id).item(self.value(id)))),
             field,
         });
     }
@@ -539,10 +567,20 @@ impl Parameters {
         matches!(of, Some(Of::Knob(knob)) if *knob == id)
     }
 
+    /// The line of an item in the list, and the item of a line. A list runs the same way as the
+    /// ring of its number.
+    fn turned_line(&self, id: u16, item: usize) -> usize {
+        if self.direction(id) < 0 {
+            (self.items(id).len() - 1).saturating_sub(item)
+        } else {
+            item
+        }
+    }
+
     /// A line of the open list.
     fn choose_line(&mut self, item: usize, cx: &mut Context<Self>) {
         match self.choices.take().map(|choices| choices.of) {
-            Some(Of::Knob(id)) => self.choose(id, item, cx),
+            Some(Of::Knob(id)) => self.choose(id, self.turned_line(id, item), cx),
             Some(Of::Own(list)) => {
                 // It can want to read these parameters.
                 cx.defer(move |cx| (list.choose)(item, cx));
@@ -731,14 +769,18 @@ impl Parameters {
     }
 
     fn wheel(&mut self, id: u16, e: &gpui::ScrollEvent, cx: &mut Context<Self>) {
-        cx.stop_propagation();
-        if self.held(id) {
+        if crate::wheel_zooms(e.modifiers) {
             return;
         }
         let p = self.parameter(id);
         let dy = crate::vertical_wheel(e.delta.pixel_delta(px(12.)), e.modifiers)
             * self.direction(id) as f32;
-        if dy == px(0.) || p.kind == Kind::Switch {
+        // Sideways it is for what lies behind the knob.
+        if dy == px(0.) {
+            return;
+        }
+        cx.stop_propagation();
+        if self.drag.is_some() || self.held(id) || p.kind == Kind::Switch {
             return;
         }
         let value = self.value(id);
@@ -761,7 +803,7 @@ impl Parameters {
                 .unwrap_or_else(|| p.to_unit(value));
             let unit = (unit + f64::from(dy / travel)).clamp(0., 1.);
             self.turn_once(id, p.from_unit(unit), cx);
-            if self.whole {
+            if self.is_whole(id) {
                 self.wheel_units.insert(id, unit);
             }
         }
@@ -854,8 +896,6 @@ mod controls;
 pub use controls::{Handle, area, around, button, centered, circle, ring};
 
 mod envelope;
-pub use envelope::EnvelopeKnobs;
-pub use moss_sound_kit::envelope_level;
 
 mod hands;
 

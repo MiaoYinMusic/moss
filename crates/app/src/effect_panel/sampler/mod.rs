@@ -1,5 +1,6 @@
 //! The window of the Sampler. Its first page has the sample that is open, with its loop, the knobs
-//! of its sound and four tiles. Nobody opens it yet: the pages Mapping and Modulation are empty.
+//! of its sound and four tiles. The second one has all samples on their keys, and the third one what
+//! moves the sound.
 
 use super::*;
 use crate::widgets::icons::Icon;
@@ -11,11 +12,11 @@ use parts::Frame;
 use parts::look::{Ring::*, Slot, knob_row_behind, named_knob_row};
 use parts::pages::{Pages, pages};
 
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-mod bench;
 #[cfg(feature = "capture")]
 pub(super) mod captures;
-mod controls;
+pub(super) mod controls;
+#[cfg(all(feature = "offscreen", feature = "capture"))]
+pub(super) mod cost;
 mod cuts;
 #[cfg(test)]
 mod cuts_tests;
@@ -29,6 +30,11 @@ mod heard;
 #[cfg(test)]
 mod heard_tests;
 mod live;
+pub(super) mod mapping;
+mod matrix;
+mod modulation;
+#[cfg(test)]
+mod modulation_tests;
 mod stage;
 #[cfg(test)]
 mod tests;
@@ -36,30 +42,22 @@ mod tiles;
 mod wave;
 #[cfg(test)]
 mod wave_tests;
+pub(super) mod zone;
+#[cfg(test)]
+mod zone_tests;
 mod zoom;
-
-#[cfg(all(feature = "offscreen", feature = "capture"))]
-pub(crate) use bench::measure;
 
 const LARGE: Layout = Layout::LARGE;
 const LOW: Layout = Layout::LOW;
-
-/// Until all of its pages are there, only a script of a test opens it.
-#[cfg(feature = "drive")]
-static ASKED_FOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-#[cfg(feature = "drive")]
-pub fn ask_for() {
-    ASKED_FOR.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-#[cfg(feature = "drive")]
-pub(super) fn is_asked_for() -> bool {
-    ASKED_FOR.load(std::sync::atomic::Ordering::Relaxed)
-}
+/// Those of the pages Mapping and Modulation.
+const LARGE_PAGE: Layout = Layout::LARGE_PLAIN;
+const LOW_PAGE: Layout = Layout::LOW_PLAIN;
 
 pub(super) const SAMPLER: Family = Family {
-    sizes: |_| &[LARGE, LOW],
+    sizes: |open| match open.page {
+        SAMPLE => &[LARGE, LOW],
+        _ => &[LARGE_PAGE, LOW_PAGE],
+    },
     title,
     aside: |_| None,
     stage: stage::stage,
@@ -70,8 +68,10 @@ pub(super) const SAMPLER: Family = Family {
     own: Some(controls::OF_THE_SAMPLE),
 };
 
-/// The pages, as `Open::page`. The others are Mapping and Modulation.
-const SAMPLE: u8 = 0;
+/// The pages, as `Open::page`.
+pub(super) const SAMPLE: u8 = 0;
+pub(super) const MAPPING: u8 = 1;
+const MODULATION: u8 = 2;
 
 const FILTER: u16 = 2000;
 const CUTOFF: u16 = 2001;
@@ -84,7 +84,7 @@ const AMP_ENV: [u16; 4] = [2006, 2007, 2008, 2009];
 const FILTER_ENV: [u16; 4] = [2010, 2011, 2012, 2013];
 const LEVEL: u16 = 2014;
 const VOICES: u16 = 2015;
-const MODE: u16 = 2040;
+pub(super) const MODE: u16 = 2040;
 const PLAY_MODE: u16 = 2041;
 const GLIDE: u16 = 2042;
 const BEND_RANGE: u16 = 2043;
@@ -105,7 +105,7 @@ const FILTER_OFF: f64 = 3.;
 const CLASSIC: f64 = 0.;
 #[cfg(test)]
 const ONE_SHOT: f64 = 1.;
-const SLICE: f64 = 2.;
+pub(super) const SLICE: f64 = 2.;
 
 fn parameter(id: u16) -> &'static Parameter {
     let device = Face::Instrument(Instrument::Sampler);
@@ -113,10 +113,22 @@ fn parameter(id: u16) -> &'static Parameter {
 }
 
 fn is_low(layout: Layout) -> bool {
-    layout == LOW
+    layout.height < LARGE.height
 }
 
-/// Whether the envelopes do something when a key goes up.
+/// How the device plays just now, which decides on the loop, the slices and Play. A curve can have
+/// moved it away from the tabs, and the session hears and writes a sample in this mode, too.
+pub(super) fn mode_now(panel: &Panel, cx: &App) -> f64 {
+    heard_now(panel, cx)[&MODE]
+}
+
+/// The same for all knobs.
+fn heard_now<'a>(panel: &Panel, cx: &'a App) -> &'a BTreeMap<u16, f64> {
+    let (_, live) = panel.family.as_ref().expect("the window of a Sampler");
+    live.read(cx).shown().heard
+}
+
+/// Whether the envelopes do something when a key goes up, if these numbers are heard.
 fn has_release(values: &BTreeMap<u16, f64>) -> bool {
     values[&MODE] == CLASSIC || values[&GATE] != 0.
 }
@@ -151,9 +163,14 @@ fn title(panel: &Panel, _: Layout, cx: &Context<Panel>) -> Placed {
 }
 
 fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
-    if panel.open.page != SAMPLE {
-        return div();
+    match panel.open.page {
+        SAMPLE => of_the_sound(panel, layout, cx),
+        MAPPING => mapping::cards(panel, layout, cx),
+        _ => modulation::cards(panel, layout, cx),
     }
+}
+
+fn of_the_sound(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let params = panel.parameters.read(cx);
     let on = !panel.data.bypassed;
     let low = is_low(layout);
@@ -182,6 +199,7 @@ fn cards(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
 fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
     let values = shown.values;
     let mut notes = controls::notes(shown);
+    modulation::notes(shown, &mut notes);
     let names = [
         (AMP_ENV[0], t!("Attack")),
         (AMP_HOLD, t!("Hold")),
@@ -206,6 +224,8 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
             notes.entry(id).or_default().says = Some(t!("Off").into());
         }
     }
+    // What is heard decides on that, as in the other windows.
+    let values = shown.heard;
     let mut quiet = |ids: &[u16], why| {
         for id in ids {
             notes.entry(*id).or_default().quiet = Some(why);
@@ -226,4 +246,42 @@ fn notes(shown: &Shown) -> BTreeMap<u16, Note> {
         quiet(&[GATE], t!("For One Shot and Slice"));
     }
     notes
+}
+
+/// Opens the route named by an arc while leaving the current sample selected.
+pub(super) fn press_arc(
+    panel: &mut Panel,
+    event: &MouseDownEvent,
+    w: &mut Window,
+    cx: &mut Context<Panel>,
+) -> bool {
+    if event.button != MouseButton::Left
+        || panel.open.page != SAMPLE
+        || panel.sampler_family(cx).is_none()
+        || panel.menu.is_some()
+        || panel.parameters.read(cx).has_menu()
+    {
+        return false;
+    }
+    let Some(route) = panel
+        .dots
+        .as_ref()
+        .and_then(|dots| dots.read(cx).arc_at(event.position))
+    else {
+        return false;
+    };
+    if panel.is_browsing() {
+        panel.reset_browser(cx);
+    }
+    matrix::choose(panel, route, cx);
+    panel.show(
+        Open {
+            page: MODULATION,
+            part: None,
+            ..panel.open
+        },
+        cx,
+    );
+    matrix::focus(panel, route, w, cx);
+    true
 }

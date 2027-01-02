@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 use moss_actions::{ActionRunner, Outcome, Pointing, Problem, Request, find};
 use moss_project_model::{FileHash, NewRecording, TrackKind, UndoScope, Zone};
-use moss_project_session::{Format, Instrument, SAMPLE_RATE};
+use moss_project_session::{FileState, Format, Instrument, SAMPLE_RATE};
 use serde_json::{Value, json};
 use support::Rig;
 
@@ -408,6 +408,71 @@ fn an_agent_spreads_samples_by_their_pitch() {
         json!({"do":"map_by_pitch","slot":"s9"}),
         &["read strip"],
     );
+}
+
+#[test]
+fn an_agent_learns_which_samples_were_left_out() {
+    let mut band = listened(&[48., 51., 55.]);
+    // Another recording of the last one, which would get out of tune alone.
+    let path = tone(&band.1, "Again.wav", 55.3);
+    let more = json!({"do":"add_round_robin","zone":"z3","path":path});
+    job(&mut band, more);
+    // Moss loads its files again only for notes.
+    let notes = json!([["1", "1/4", "C3", 100]]);
+    let line =
+        json!([{"do":"add_region","track":"Samples","at":"1","length":"1 bar","notes":notes}]);
+    act(&mut band, line).unwrap();
+    let map = json!({"do":"map_by_pitch","slot":"s1"});
+    let done = job(&mut band, map.clone());
+    assert_eq!(done["result"].get("left_out"), None, "{done}");
+
+    let (_, s) = &mut band;
+    let track = s.project().strips_in_order()[0].id;
+    let slot = s.project().instrument(track).unwrap().id;
+    let files: Vec<_> = s.project().sounds_in_order(slot).collect();
+    let damaged = [1, 3].map(|n| files[n].zone.file);
+    s.close();
+    for file in damaged {
+        let stored = s.song().join("files").join(format!("{file}.wav"));
+        std::fs::write(stored, b"RIFF").unwrap();
+    }
+    s.open();
+    s.until("the files have been checked", |s| {
+        files.iter().all(|sound| {
+            let wanted = match damaged.contains(&sound.zone.file) {
+                true => FileState::Damaged,
+                false => FileState::Ready,
+            };
+            s.file_state(sound.zone.file) == wanted
+        })
+    });
+    let all = zones(&mut band);
+    let done = job(&mut band, map.clone());
+    let wanted = [
+        (1, "Its file is damaged."),
+        (
+            2,
+            "Its file, or one that takes turns with it, could not be read.",
+        ),
+        (3, "Its file is damaged."),
+    ];
+    let wanted = wanted.map(|(n, reason)| json!({"zone":all[n]["id"],"reason":reason}));
+    assert_eq!(done["result"]["left_out"], json!(wanted), "{done}");
+
+    // Somebody gives the sample another file before the agent asks.
+    let number = act(&mut band, json!([map])).unwrap()["job"].as_u64();
+    let (_, s) = &mut band;
+    let (good, other) = (files[0].zone, files[1]);
+    s.edit(|e| {
+        let zone = Zone {
+            file: good.file,
+            ..other.zone
+        };
+        e.change_zone(other.id, zone)
+    })
+    .unwrap();
+    let done = finish_job(&mut band, number.unwrap());
+    assert_eq!(done["result"]["left_out"], json!(wanted), "{done}");
 }
 
 #[test]

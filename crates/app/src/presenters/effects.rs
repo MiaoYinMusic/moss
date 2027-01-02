@@ -6,7 +6,8 @@ use std::time::Instant;
 use gpui::{App, AppContext, Entity};
 use moss_effects::Loudness;
 use moss_project_model::{
-    Automated, Bars, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+    Automated, Bars, KeySignature, MidiChain, MidiLights, SAMPLE_RATE, SlotId, TICKS_PER_QUARTER,
+    Ticks,
 };
 use moss_project_session::eq_bands::ThresholdFromSound;
 use moss_project_session::instrument_presets::{InstrumentPreset, Sound};
@@ -46,16 +47,22 @@ impl Ask for Asked<'_> {
     }
 
     fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
+        let Some(number) = self.session.effect_number(self.slot) else {
+            return Vec::new();
+        };
+        // The number of the device stands above the count, which needs 265 days to get there. One
+        // that was made anew counts from 0 again, and can have done more than the one before.
+        let first = number << 32;
+        let known = if *seen >> 32 == number {
+            *seen - first
+        } else {
+            0
+        };
+        let known = known.max(self.session.effect_history_begins(self.slot));
         let mut slices = vec![EffectSlice::default(); SLICES];
-        let mut ask = |seen| self.session.effect_history(self.slot, seen, &mut slices);
-        let mut count = ask(*seen);
-        // The device was made anew, and counts from 0 again.
-        if count < *seen {
-            *seen = 0;
-            count = ask(0);
-        }
-        slices.truncate((count - *seen) as usize);
-        *seen = count;
+        let count = self.session.effect_history(self.slot, known, &mut slices);
+        slices.truncate((count - known) as usize);
+        *seen = first + count;
         let tempo = self.session.project().tempo();
         let quarters = |at: i64| tempo.tick_at(at as f64) / TICKS_PER_QUARTER as f64;
         let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);
@@ -84,6 +91,10 @@ impl Ask for Asked<'_> {
 
     fn sampler(&self) -> Option<sampler::View> {
         self.session.sampler_shown(self.slot)
+    }
+
+    fn song_key(&self, at: Ticks) -> KeySignature {
+        self.session.project().keys().at(at)
     }
 
     fn chain(&self) -> Option<MidiChain> {
@@ -321,7 +332,7 @@ impl Effects {
             | PanelEvent::NameMacro { .. }
             | PanelEvent::NamePreset { .. }
             | PanelEvent::SavePreset { .. }
-            | PanelEvent::ChangePad { .. }
+            | PanelEvent::ChangeKnobs { .. }
             | PanelEvent::ChangeVoice { .. }
             | PanelEvent::LoadPreset { .. }
             | PanelEvent::Preset(..)
@@ -472,8 +483,8 @@ impl Effects {
                         .edit(|e| move_inside(e, slot, effect, *place))
                         .map(drop)?)
                 }
-                PanelEvent::ChangePad { slot, knobs } => {
-                    session.change_pad(SlotId::from_raw(*slot), knobs)
+                PanelEvent::ChangeKnobs { slot, label, knobs } => {
+                    session.change_knobs(label, SlotId::from_raw(*slot), knobs)
                 }
                 PanelEvent::LoadPreset { slot, preset } => {
                     session.load_instrument_preset(SlotId::from_raw(*slot), preset)

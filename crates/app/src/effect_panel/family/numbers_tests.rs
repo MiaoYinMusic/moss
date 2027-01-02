@@ -133,7 +133,7 @@ fn data(device: MidiEffect, values: &[(u16, f64)]) -> PanelData {
         device: Some(device),
         ..Sound::default()
     };
-    let mut data = preview::data(device, 7, sound);
+    let mut data = stand::data(device, 7, sound);
     data.values.extend(values.iter().copied());
     data
 }

@@ -5,6 +5,7 @@ use crate::{
     project::value::Birth,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Zone {
@@ -160,7 +161,17 @@ impl Project {
     }
     /// The same, and those that take turns with a zone come behind it, as people read them.
     pub fn sounds_in_order(&self, slot: SlotId) -> impl Iterator<Item = Sound> {
-        let with_turns = move |(id, _)| self.sound(id).into_iter().chain(self.turns_of(id));
+        // One pass over all of them, because a Sampler can have thousands.
+        let mut turns: HashMap<_, Vec<_>> = HashMap::new();
+        for sound in self.sounds(slot) {
+            if let Some(first) = sound.turn_of {
+                turns.entry(first).or_default().push(sound);
+            }
+        }
+        let with_turns = move |(id, _)| {
+            let turns = turns.remove(&id).into_iter().flatten();
+            self.sound(id).into_iter().chain(turns)
+        };
         self.zones(slot).flat_map(with_turns)
     }
     /// The recordings that take turns with a zone, without itself.
@@ -355,9 +366,7 @@ impl Editor {
         let (slot, _) = self.project().zone(first).ok_or(GONE)?;
         check(turn)?;
         if self.project().turns_of(first).count() + 1 >= MOST_TURNS {
-            return Err(EditError::Impossible(
-                "16 recordings already take turns here. Remove one first.",
-            ));
+            return Err(EditError::Impossible(TURNS_FULL));
         }
         self.edit(ChangeKind::Edit, "Add Round Robin", |e| {
             let id = ZoneId(e.new_id());
@@ -394,8 +403,15 @@ impl Editor {
     }
     /// The zone plays another file now, as `zone` says, and has the name of that.
     pub fn replace_sample(&mut self, id: ZoneId, zone: Zone, name: &str) -> Result<(), EditError> {
+        let old = self.project().sound(id).ok_or(GONE)?;
         self.group("Replace Sample", |e| {
             e.change_zone(id, zone)?;
+            if old.bounce {
+                e.set_loop_bounce(id, false)?;
+            }
+            if old.release != Some(true) {
+                e.set_loop_release(id, true)?;
+            }
             e.write_zone(id, "Replace Sample", Field::NAME, name.into())
         })
     }
@@ -416,6 +432,8 @@ impl Editor {
 
 /// So many recordings can take turns, with the first.
 pub const MOST_TURNS: usize = 16;
+/// The same explanation before choosing files and when the editor refuses another recording.
+pub const TURNS_FULL: &str = "16 recordings already take turns here. Remove one first.";
 
 const GONE: EditError = EditError::Impossible("this zone was removed. Select another sample");
 
@@ -469,35 +487,64 @@ pub fn slice_mapping(set: &[Slice], wanted: SliceMapping) -> Option<SliceMapping
     })
 }
 
-/// Follow ranges of one file that touch. A layer over them stays independent.
+/// The slices of the file of this zone that belong to one another. To ask for many zones,
+/// [`SliceSets`] is quicker.
 pub fn slice_set(id: ZoneId, zones: impl Iterator<Item = Slice>) -> Vec<Slice> {
-    let mut all: Vec<_> = zones.collect();
+    let all: Vec<_> = zones.collect();
     let Some(&chosen) = all.iter().find(|s| s.0 == id) else {
         return vec![];
     };
-    all.retain(|s| s.1.file == chosen.1.file);
-    all.sort_by_key(|(id, z)| (z.start, z.end, *id));
-    // Among several, the one with the same velocities, then the widest.
-    let best = |near: &Slice, touches: &dyn Fn(&Zone) -> bool| {
-        let found = all.iter().filter(|s| touches(&s.1));
-        let other = |z: &Zone| z.velocities != near.1.velocities;
-        found
-            .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
-            .copied()
-    };
-    let before = |s: &Slice| best(s, &|z| z.end == s.1.start);
-    let after = |s: &Slice| best(s, &|z| z.start == s.1.end);
-    // Both must mean each other, so that every slice of a set finds the same set.
-    let mut set = vec![chosen];
-    while let Some(next) = before(&set[0]).filter(|n| after(n).is_some_and(|s| s.0 == set[0].0)) {
-        set.insert(0, next);
+    let of_file = all.into_iter().filter(|s| s.1.file == chosen.1.file);
+    of_file.collect::<SliceSets>().of(chosen)
+}
+
+/// Where ranges of one file touch. A layer over them stays independent.
+#[derive(Default)]
+pub struct SliceSets {
+    from: HashMap<(FileHash, u64), Vec<Slice>>,
+    until: HashMap<(FileHash, u64), Vec<Slice>>,
+}
+
+impl FromIterator<Slice> for SliceSets {
+    fn from_iter<T: IntoIterator<Item = Slice>>(zones: T) -> Self {
+        let mut all = Self::default();
+        for (id, zone) in zones {
+            let from = all.from.entry((zone.file, zone.start)).or_default();
+            from.push((id, zone));
+            let until = all.until.entry((zone.file, zone.end)).or_default();
+            until.push((id, zone));
+        }
+        all
     }
-    let mut last = chosen;
-    while let Some(next) = after(&last).filter(|n| before(n).is_some_and(|s| s.0 == last.0)) {
-        set.push(next);
-        last = next;
+}
+
+impl SliceSets {
+    /// Those that belong to this one, which is one of them.
+    pub fn of(&self, chosen: Slice) -> Vec<Slice> {
+        // Among several, the one with the same velocities, then the widest.
+        let best = |near: &Slice, found: Option<&Vec<Slice>>| {
+            let other = |z: &Zone| z.velocities != near.1.velocities;
+            let found = found.into_iter().flatten();
+            found
+                .min_by_key(|(id, z)| (other(z), std::cmp::Reverse(z.end - z.start), *id))
+                .copied()
+        };
+        let before = |s: &Slice| best(s, self.until.get(&(s.1.file, s.1.start)));
+        let after = |s: &Slice| best(s, self.from.get(&(s.1.file, s.1.end)));
+        // Both must mean each other, so that every slice of a set finds the same set.
+        let mut set = VecDeque::from([chosen]);
+        let mut first = chosen;
+        while let Some(next) = before(&first).filter(|n| after(n).is_some_and(|s| s.0 == first.0)) {
+            set.push_front(next);
+            first = next;
+        }
+        let mut last = chosen;
+        while let Some(next) = after(&last).filter(|n| before(n).is_some_and(|s| s.0 == last.0)) {
+            set.push_back(next);
+            last = next;
+        }
+        set.into()
     }
-    set
 }
 
 /// Sort and deduplicate cuts. Return false if any distinct cut was too close to an edge or another cut.

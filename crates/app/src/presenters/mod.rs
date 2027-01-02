@@ -6,6 +6,7 @@ pub mod controllers;
 pub mod devices;
 pub mod effects;
 pub mod library;
+pub mod mixer_history;
 pub mod mixing;
 pub mod notes;
 pub mod people;

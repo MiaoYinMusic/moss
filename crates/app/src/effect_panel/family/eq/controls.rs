@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::widgets::icons::icon;
-use crate::widgets::parameters::{Press, button};
+use crate::widgets::parameters::Press;
 use gpui::{BoxShadow, FontWeight, SharedString, rgba};
 use look::{Ring, Slot};
 use parts::{Frame, placed};
@@ -43,6 +43,10 @@ pub(super) fn title(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Place
     vec![((x - room, y, w + room, h), row)]
 }
 
+fn scale_name(db: u8) -> SharedString {
+    t!("±{db} dB", db).into()
+}
+
 pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
     let own = panel.own::<Eq>(cx);
     let (start, y, ..) = layout.stage_end();
@@ -65,7 +69,7 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         "analyzer",
         n!("Analyzer"),
         Analyzer::ALL.map(Analyzer::name).into(),
-        (own.analyzer as usize, None),
+        (own.analyzer as usize, own.analyzer.name(), None),
         |panel, item, cx| panel.tell(cx, |eq: &mut Eq| eq.analyzer = Analyzer::ALL[item]),
         cx,
     );
@@ -75,10 +79,8 @@ pub(super) fn stage(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Div {
         panel,
         "scale",
         t!("Scale" as eq),
-        SCALES
-            .map(|db| SharedString::from(t!("±{db} dB", db)))
-            .into(),
-        (chosen, None),
+        SCALES.map(scale_name).into(),
+        (chosen, scale_name(own.scale), None),
         |panel, item, cx| panel.tell(cx, |eq: &mut Eq| eq.scale = SCALES[item]),
         cx,
     );
@@ -329,12 +331,8 @@ fn slopes(params: &Parameters, id: u16) -> Div {
     let grid = area(3., 34., 90., 56.).flex().flex_wrap().gap(px(4.));
     let tabs = params.each_item(grid, id, |label, lit| {
         let number = label.split_once(' ').map_or(label, |(number, _)| number);
-        button(number, lit)
-            .when(lit && params.is_off(), |face| {
-                let background = gpui::rgb(look::lit_field(false));
-                face.bg(background).text_color(look::signal(false, 0))
-            })
-            .relative()
+        look::plain_button(params.is_off(), lit)
+            .child(number)
             .size(px(26.))
             .flex_none()
             .text_size(px(11.))

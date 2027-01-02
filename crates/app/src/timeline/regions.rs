@@ -1223,12 +1223,12 @@ impl Timeline {
         if c.muted || drag.horizontal_only(&self.held, w) {
             return None;
         }
-        let mut view = crate::effect_panel::SamplePreview::new(slot, c.name.clone());
-        view.seconds = Some(
-            project.tempo().frames_between(c.start, c.end()) / moss_project_model::SAMPLE_RATE,
-        );
-        view.columns = sample_columns(project, c, 878, |file| w.peaks(file))?.into();
-        Some(view)
+        project.recording(c.source)?;
+        let missing = w.session().unavailable_for_sample(c.id);
+        Some(crate::effect_panel::SamplePreview {
+            invalid: !missing.is_ok_and(|missing| missing.is_empty()),
+            ..crate::effect_panel::SamplePreview::new(slot, c.name.clone())
+        })
     }
 
     pub fn move_region(

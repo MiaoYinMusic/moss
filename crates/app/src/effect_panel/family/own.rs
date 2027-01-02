@@ -21,7 +21,8 @@ pub(in crate::effect_panel) struct Own {
 }
 
 pub(in crate::effect_panel) enum Turned {
-    /// These knobs of the device, which one hears while the hand still turns.
+    /// These knobs of the device, which one hears while the hand still turns. The active one
+    /// comes first when the number stands for a choice between knobs.
     Knobs(Vec<(u16, f64)>),
     /// This key plays these notes, as soon as the hand lets go.
     Chord(u8, Vec<u8>),
@@ -62,6 +63,12 @@ impl Panel {
                     live.update(cx, |live, cx| live.take_chord(*key, notes, cx));
                 }
                 panel.settle(event, cx);
+                panel.is_unanswered |= event.zone().is_some();
+                // What was typed can be more than the sample has.
+                let is_over = matches!(edit, Edit::Turn { finished: true, .. } | Edit::Reset(_));
+                if is_over && matches!(event, PanelEvent::DropZones) {
+                    panel.sync_numbers(cx);
+                }
             } else if !matches!(edit, Edit::Menu { .. }) {
                 // The song does not change, and so neither do they.
                 panel.sync_numbers(cx);
@@ -72,6 +79,10 @@ impl Panel {
         cx.observe(&numbers, |panel, set, cx| {
             panel.touch(&set, None, cx);
             panel.follow_family(cx);
+            // The hits would cut the sample as it was before this step.
+            if !panel.is_unanswered {
+                panel.check_waiting(cx);
+            }
             cx.notify();
         })
         .detach();
@@ -96,15 +107,28 @@ impl Panel {
     ) -> Option<PanelEvent> {
         let (family, live) = self.family.as_ref()?;
         let own = family.own.as_ref()?;
+        let (numbers, live) = (self.numbers(cx).values(), live.read(cx));
+        let turned = (own.turn)(numbers, &live.shown());
+        let slot = self.data.slot;
         let finished = match edit {
             Edit::Turn { finished, .. } => *finished,
             Edit::Reset(_) => true,
             Edit::LetGo(_) => false,
-            Edit::Menu { .. } => return None,
+            Edit::Menu { id, at } => {
+                let Turned::Knobs(knobs) = turned else {
+                    return None;
+                };
+                let of_number = self.knobs_of(*id, cx);
+                let (knob, _) = knobs
+                    .into_iter()
+                    .find(|(knob, _)| of_number.contains(knob))?;
+                return Some(PanelEvent::OpenMenu {
+                    slot,
+                    knob,
+                    at: *at,
+                });
+            }
         };
-        let slot = self.data.slot;
-        let (numbers, live) = (self.numbers(cx).values(), live.read(cx));
-        let turned = (own.turn)(numbers, &live.shown());
         if finished || matches!(edit, Edit::LetGo(_)) {
             live.let_go(numbers, finished);
         }
@@ -126,6 +150,7 @@ impl Panel {
             Turned::Slices { .. } if matches!(edit, Edit::LetGo(_)) => Some(PanelEvent::DropZones),
             Turned::Slices { id, then, .. } if finished => Some(PanelEvent::Slice(id, then)),
             Turned::Slices { id, held, .. } => Some(PanelEvent::HoldSlices(id, held)),
+            Turned::Once(PanelEvent::DropZones) => Some(PanelEvent::DropZones),
             Turned::Once(event) => finished.then_some(event),
         }
     }
@@ -202,9 +227,30 @@ impl Panel {
             return;
         };
         let about = |data: &PanelData| (own.about)(&live.read(cx).shown_of(data));
-        if about(&self.data) == about(data) {
+        if about(&self.data) != about(data) {
+            self.begin_anew(cx);
+        }
+    }
+
+    /// The same for what is heard, because a curve can have moved what they are about.
+    pub(in crate::effect_panel) fn check_heard(&self, news: &Numbers, cx: &mut Context<Self>) {
+        let Some((Family { own: Some(own), .. }, live)) = &self.family else {
+            return;
+        };
+        if self.numbers(cx).in_use() == [None; 2] {
             return;
         }
+        let now = live.read(cx).shown();
+        let mut heard = now.heard.clone();
+        heard.extend(news);
+        let mut next = live.read(cx).shown();
+        next.heard = &heard;
+        if (own.about)(&now) != (own.about)(&next) {
+            self.begin_anew(cx);
+        }
+    }
+
+    fn begin_anew(&self, cx: &mut Context<Self>) {
         self.give_up_numbers(cx);
         // The field of a typed value closes after this, and its number can only change then.
         let panel = cx.weak_entity();

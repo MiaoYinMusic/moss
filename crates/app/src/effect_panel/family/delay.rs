@@ -421,6 +421,10 @@ impl Delay {
 }
 
 impl Alive for Delay {
+    fn forget(&mut self) {
+        self.sounding = Sounding::default();
+    }
+
     fn hear(&mut self, news: &News, _: Open) -> Wants {
         let at = news.song.beat * TICKS_PER_QUARTER as f64;
         let bar = news.ask.bars().at(at as Ticks).signature.bar_length();
@@ -577,7 +581,7 @@ impl Alive for Delay {
         ]
     }
 
-    fn grounds(&self, layout: Layout) -> Vec<Frame> {
+    fn grounds(&self, _: &Shown, layout: Layout) -> Vec<Frame> {
         let [character, _, ducking] = card_frames(layout);
         vec![character, ducking]
     }

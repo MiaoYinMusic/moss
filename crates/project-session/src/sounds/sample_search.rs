@@ -1,7 +1,7 @@
 //! Finds a loop in a sample, and the keys of several by their pitch. A thread listens to them,
 //! and then the zones change in one step.
 
-use std::{rc::Rc, sync::Arc};
+use std::{collections::HashSet, rc::Rc, sync::Arc};
 
 use moss_project_model::{SlotId, Sound, Zone, ZoneId};
 use moss_time_stretch::steady_pitch;
@@ -9,12 +9,13 @@ use moss_time_stretch::steady_pitch;
 use super::background_task::Task;
 use super::dropped_sample::tune;
 use crate::sampler::{Loop, find_loop, steady_part};
-use crate::{AgentEdit, SAMPLE_RATE, Session, SessionError};
+use crate::{AgentEdit, FileState, SAMPLE_RATE, Session, SessionError};
 
 /// Whoever wants to know asks [`SampleSearch::poll`] until there is an answer.
 pub struct SampleSearch {
     task: Task<Found>,
     by: Option<AgentEdit>,
+    left_out: Vec<(ZoneId, FileState)>,
     _is_under_way: Rc<()>,
 }
 
@@ -53,21 +54,58 @@ impl Session {
         Ok(SampleSearch {
             task,
             by,
+            left_out: Vec::new(),
             _is_under_way: self.sounds.pending_file_jobs.clone(),
         })
     }
 
     /// Puts each sample that has a pitch on the key of that pitch. It plays as far as the
-    /// middle between two of them. The others keep their keys. Recordings that take turns with
-    /// one of them get into tune with it.
+    /// middle between two of them. Samples without a pitch keep their keys, and so do those that
+    /// cannot be read or take turns with such a file, which would get out of tune.
+    /// Recordings that take turns with one of them get into tune with it.
     pub fn map_by_pitch(
         &self,
         slot: SlotId,
         by: Option<AgentEdit>,
     ) -> Result<SampleSearch, SessionError> {
-        let sounds = self.project().sounds_in_order(slot);
-        let samples = sounds.map(|it| Ok((it, self.loaded(&it.zone)?)));
-        let samples = samples.collect::<Result<Vec<_>, SessionError>>()?;
+        let name = |id| self.editor().zone_name(id).unwrap_or("Sample");
+        let first = |sound: &Sound| sound.turn_of.unwrap_or(sound.id);
+        let mut all = Vec::new();
+        let mut unheard = Vec::new();
+        for sound in self.project().sounds_in_order(slot) {
+            let frames = self.zone_frames(&sound.zone);
+            let state = self.file_state(sound.zone.file);
+            if frames.is_none() {
+                if matches!(
+                    state,
+                    FileState::OnDisk | FileState::Loading(_) | FileState::Downloading(_)
+                ) {
+                    let name = name(sound.id);
+                    return Err(SessionError::say(format!(
+                        "Wait until “{name}” has loaded."
+                    )));
+                }
+                unheard.push(sound);
+            }
+            all.push((sound, frames, state));
+        }
+        let silent: HashSet<_> = unheard.iter().map(first).collect();
+        let mut samples = Vec::new();
+        let mut left_out = Vec::new();
+        for (sound, frames, state) in all {
+            match frames.filter(|_| !silent.contains(&first(&sound))) {
+                Some(frames) => samples.push((sound, frames)),
+                None => left_out.push((sound.id, state)),
+            }
+        }
+        if samples.is_empty()
+            && let Some(sound) = unheard.first()
+        {
+            let name = name(sound.id);
+            return Err(SessionError::say(format!(
+                "No sample could be read. Check “{name}” and try again."
+            )));
+        }
         let task = Task::start(move |signals| {
             let count = samples.len() as f32;
             let of = |(i, (heard, samples)): (usize, (Sound, Arc<[f32]>))| {
@@ -83,14 +121,19 @@ impl Session {
         Ok(SampleSearch {
             task,
             by,
+            left_out,
             _is_under_way: self.sounds.pending_file_jobs.clone(),
         })
     }
 
     fn loaded(&self, zone: &Zone) -> Result<Arc<[f32]>, SessionError> {
-        let samples = self.frames(zone.file);
-        let samples = samples.filter(|samples| samples.len() as u64 >= 2 * zone.end);
-        samples.ok_or_else(|| SessionError::say("Wait until the samples have loaded."))
+        self.zone_frames(zone)
+            .ok_or_else(|| SessionError::say("Wait until the samples have loaded."))
+    }
+
+    fn zone_frames(&self, zone: &Zone) -> Option<Arc<[f32]>> {
+        self.frames(zone.file)
+            .filter(|samples| zone.end <= samples.len() as u64 / 2)
     }
 }
 
@@ -101,6 +144,12 @@ fn gone() -> SessionError {
 impl SampleSearch {
     pub fn progress(&self) -> f32 {
         self.task.progress()
+    }
+
+    /// What [`Session::map_by_pitch`] does not listen to, because its file, or one that takes turns
+    /// with it, cannot be read. Each with the state of its own file as it was then.
+    pub fn left_out(&self) -> &[(ZoneId, FileState)] {
+        &self.left_out
     }
 
     /// Says whether it changed any zones when it is done. Do not ask again afterwards.

@@ -368,10 +368,12 @@ fn beyond_the_limits_of_the_engine_a_grip_still_follows_the_hand(cx: &mut TestAp
             Node::new(&values, BAND, plot).drag()
         };
         let travel = points(0., 22.);
-        values.extend(cx.read(|cx| drag(params.read(cx), travel, travel, &[])));
+        let turned = cx.read(|cx| drag(params.read(cx), travel, travel, &[]));
+        values.extend(turned.clone());
         near(place(&values).1, from.1 + 22., &format!("{own:?}"));
 
-        let back = cx.read(|cx| drag(params.read(cx), points(0., -22.), points(5., 0.), &[]));
+        let away = points(0., -22.);
+        let back = cx.read(|cx| drag(params.read(cx), away, points(5., 0.), &turned));
         let id = if is_range { BAND.range } else { BAND.gain };
         assert!(back.contains(&(id, own.iter().find(|own| own.0 == id).unwrap().1)));
     }

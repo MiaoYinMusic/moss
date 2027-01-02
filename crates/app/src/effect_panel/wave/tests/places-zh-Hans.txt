@@ -1,0 +1,495 @@
+effect-close 1029 4.5 26 26 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+effect-power 9 4.5 26 26 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+envelope-4300-attack 36 259 10 20 Env-1
+envelope-4300-decay 156 259 20 20 Env-1
+envelope-4300-hold 46 259 10 20 Env-1
+envelope-4300-release 335.5 405 20 20 Env-1
+envelope-4300-sustain 176 259 128.5 20 Env-1
+envelope-4320-attack 33.5 259 10 20 Osc-A-Env-2
+envelope-4320-attack 36 259 10 20 Env-2
+envelope-4320-attack 625 259 10 20 Filter
+envelope-4320-decay 156 405 20 20 Env-2
+envelope-4320-decay 672.5 405 20 20 Filter
+envelope-4320-decay 91.5 405 20 20 Osc-A-Env-2
+envelope-4320-hold 43.5 259 10 20 Osc-A-Env-2
+envelope-4320-hold 46 259 10 20 Env-2
+envelope-4320-hold 635 259 10 20 Filter
+envelope-4320-release 178 405 20 20 Osc-A-Env-2
+envelope-4320-release 335.5 405 20 20 Env-2
+envelope-4320-release 744 405 20 20 Filter
+envelope-4320-sustain 111.5 405 62 20 Osc-A-Env-2
+envelope-4320-sustain 176 405 128.5 20 Env-2
+envelope-4320-sustain 692.5 405 51 20 Filter
+envelope-4340-attack 36 259 10 20 Env-3
+envelope-4340-decay 156 405 20 20 Env-3
+envelope-4340-hold 46 259 10 20 Env-3
+envelope-4340-release 335.5 405 20 20 Env-3
+envelope-4340-sustain 176 405 128.5 20 Env-3
+filter-curve 25 253 560 144 Filter
+grip-0 16 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-0 16 599 20 24 Sound
+grip-1 165.5 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-1 165.5 599 20 24 Sound
+grip-10 864 50 20 24 Presets
+grip-10 888 352 20 24 Sound
+grip-10 931.5 50 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-2 315.5 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-2 315.5 599 20 24 Sound
+grip-3 465 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-3 465 599 20 24 Sound
+grip-4 615 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-4 615 599 20 24 Sound
+grip-5 764.5 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-5 764.5 599 20 24 Sound
+grip-6 914.5 553 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-6 914.5 599 20 24 Sound
+grip-7 108 352 20 24 Sound
+grip-7 406.5 50 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-7 594 50 20 24 Presets
+grip-8 368 352 20 24 Sound
+grip-8 581.5 50 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-8 684 50 20 24 Presets
+grip-9 628 352 20 24 Sound
+grip-9 756.5 50 20 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-9 774 50 20 24 Presets
+grip-Key 184 632 47 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-Mod-Wheel 237 632 54 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-Pitch-Bend 297 632 47 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-Pressure 350 632 47 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-Random 403 632 47 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-Velocity 131 632 47 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-line-0 34 95 20 24 Matrix-two-modulations
+grip-line-1 34 143 20 24 Matrix-two-modulations
+grip-open 18 217 20 24 Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+grip-open 610 217 20 24 Filter
+knob-4000 863 7 104 22 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+knob-4001 235 465.5 88 26 Voices
+knob-4002 65.5 465.5 88 26 Voices
+knob-4003 363.5 411 169.5 110 Voices
+knob-4004 573.5 465.5 88 26 Voices
+knob-4005 702.5 411 169 110 Voices
+knob-4006 912.5 465.5 88 26 Voices
+knob-4010 398.5 72 84 52 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+knob-4010 586 72 84 52 Presets
+knob-4010 82 373.5 122 90 Sound
+knob-4011 342 373.5 122 90 Sound
+knob-4011 573.5 72 84 52 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+knob-4011 676 72 84 52 Presets
+knob-4012 602 373.5 122 90 Sound
+knob-4012 748.5 72 84 52 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+knob-4012 766 72 84 52 Presets
+knob-4013 856 72 84 52 Presets
+knob-4013 862 373.5 122 90 Sound
+knob-4013 923.5 72 84 52 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+knob-4100 25 218 22 22 Osc-A
+knob-4101 391 217 142 24 Osc-A
+knob-4102 561 213 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4103 662 264.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4104 754.5 213 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4105 565.5 374.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4106 662 374.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4107 754.5 323 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4108 565.5 480.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4109 657.5 429 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4110 754.5 429 96.5 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4111 851 429 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4112 851.5 323 96.5 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4113 948 323 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4114 851.5 213 96.5 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4115 948 213 97 104 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+knob-4130 25 218 22 22 Osc-B
+knob-4131 391 217 142 24 Osc-B
+knob-4132 561 213 97 104 Osc-B
+knob-4133 662 264.5 88 26 Osc-B
+knob-4134 754.5 213 97 104 Osc-B
+knob-4135 565.5 374.5 88 26 Osc-B
+knob-4136 662 374.5 88 26 Osc-B
+knob-4137 754.5 323 97 104 Osc-B
+knob-4138 565.5 480.5 88 26 Osc-B
+knob-4139 657.5 429 97 104 Osc-B
+knob-4140 754.5 429 96.5 104 Osc-B
+knob-4141 851 429 97 104 Osc-B
+knob-4142 851.5 323 96.5 104 Osc-B
+knob-4143 948 323 97 104 Osc-B
+knob-4144 851.5 213 96.5 104 Osc-B
+knob-4145 948 213 97 104 Osc-B
+knob-4160 25 218 22 22 Sub-Noise
+knob-4161 63 465.5 88 26 Sub-Noise
+knob-4162 227 465.5 88 26 Sub-Noise
+knob-4163 353 411 164 110 Sub-Noise
+knob-4170 549 218 22 22 Sub-Noise
+knob-4171 628 465.5 88 26 Sub-Noise
+knob-4172 795 411 246 110 Sub-Noise
+knob-4200 25 218 22 22 Filter
+knob-4201 125 217 120 24 Filter
+knob-4202 25 411 112 110 Filter
+knob-4203 137 411 112 110 Filter
+knob-4204 249 411 112 110 Filter
+knob-4205 361 411 112 110 Filter
+knob-4206 473 411 112 110 Filter
+knob-4207 399 217 54 24 Filter
+knob-4208 457 217 54 24 Filter
+knob-4209 515 217 33 24 Filter
+knob-4210 552 217 33 24 Filter
+knob-4300 80 485.5 88 26 Env-1
+knob-4301 284.5 485.5 88 26 Env-1
+knob-4302 489 485.5 88 26 Env-1
+knob-4303 693.5 485.5 88 26 Env-1
+knob-4304 898 485.5 88 26 Env-1
+knob-4320 29.5 485.5 88 26 Osc-A-Env-2
+knob-4320 617 485.5 80 26 Filter
+knob-4320 80 485.5 88 26 Env-2
+knob-4321 132 485.5 88 26 Osc-A-Env-2
+knob-4321 284.5 485.5 88 26 Env-2
+knob-4321 703 485.5 80 26 Filter
+knob-4322 235 485.5 88 26 Osc-A-Env-2
+knob-4322 489 485.5 88 26 Env-2
+knob-4322 789 485.5 80 26 Filter
+knob-4323 338 485.5 88 26 Osc-A-Env-2
+knob-4323 693.5 485.5 88 26 Env-2
+knob-4323 875 485.5 80 26 Filter
+knob-4324 440.5 485.5 88 26 Osc-A-Env-2
+knob-4324 898 485.5 88 26 Env-2
+knob-4324 961 485.5 80 26 Filter
+knob-4340 80 485.5 88 26 Env-3
+knob-4341 284.5 485.5 88 26 Env-3
+knob-4342 489 485.5 88 26 Env-3
+knob-4343 693.5 485.5 88 26 Env-3
+knob-4344 898 485.5 88 26 Env-3
+knob-4400 82.5 485.5 88 26 LFO-1
+knob-4401 228 441 203.5 90 LFO-1
+knob-4402 489 473 88 26 LFO-1
+knob-4404 692 485.5 88 26 LFO-1
+knob-4405 838 441 203 90 LFO-1
+knob-4500 32 485.5 88 26 Osc-A-LFO-2
+knob-4500 82.5 485.5 88 26 LFO-2 LFO-2-drawn
+knob-4501 126.5 441 101.5 90 Osc-A-LFO-2
+knob-4501 228 441 203.5 90 LFO-2 LFO-2-drawn
+knob-4502 235 473 88 26 Osc-A-LFO-2
+knob-4502 489 473 88 26 LFO-2 LFO-2-drawn
+knob-4504 336.5 485.5 88 26 Osc-A-LFO-2
+knob-4504 692 485.5 88 26 LFO-2 LFO-2-drawn
+knob-4505 431.5 441 101.5 90 Osc-A-LFO-2
+knob-4505 838 441 203 90 LFO-2 LFO-2-drawn
+knob-4600 82.5 485.5 88 26 LFO-3
+knob-4601 228 441 203.5 90 LFO-3
+knob-4602 489 473 88 26 LFO-3
+knob-4604 692 485.5 88 26 LFO-3
+knob-4605 838 441 203 90 LFO-3
+knob-4700 82.5 485.5 88 26 LFO-4
+knob-4701 228 441 203.5 90 LFO-4
+knob-4702 489 473 88 26 LFO-4
+knob-4704 692 485.5 88 26 LFO-4
+knob-4705 838 441 203 90 LFO-4
+knob-6000 125 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6002 110 283 112 24 Effects Effects-6000
+knob-6003 25 513 338.5 138 Effects Effects-6000
+knob-6004 363.5 513 338.5 138 Effects Effects-6000
+knob-6005 702.5 513 338.5 138 Effects Effects-6000
+knob-6100 274.5 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6102 25 513 203 138 Effects-6100
+knob-6103 228 513 203 138 Effects-6100
+knob-6104 431.5 513 203 138 Effects-6100
+knob-6105 838 513 203 138 Effects-6100
+knob-6106 634.5 513 203 138 Effects-6100
+knob-6200 424.5 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6202 25 513 203 138 Effects-6200
+knob-6203 228 513 203 138 Effects-6200
+knob-6204 431.5 513 203 138 Effects-6200
+knob-6205 634.5 513 203 138 Effects-6200
+knob-6206 838 513 203 138 Effects-6200
+knob-6300 873.5 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6302 79 283 104 24 Effects-6300
+knob-6303 224 283 112 24 Effects-6300
+knob-6304 25 513 203 138 Effects-6300
+knob-6305 228 513 203 138 Effects-6300
+knob-6306 346 283 104 24 Effects-6300
+knob-6307 431.5 513 203 138 Effects-6300
+knob-6308 634.5 513 203 138 Effects-6300
+knob-6309 838 513 203 138 Effects-6300
+knob-6400 1023.5 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6402 119 283 112 24 Effects-6400
+knob-6403 25 513 169.5 138 Effects-6400
+knob-6404 194.5 513 169.5 138 Effects-6400
+knob-6405 363.5 513 169.5 138 Effects-6400
+knob-6406 533 513 169.5 138 Effects-6400
+knob-6407 702.5 513 169.5 138 Effects-6400
+knob-6408 871.5 513 169.5 138 Effects-6400
+knob-6500 574 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6502 25 513 169.5 138 Effects-6500
+knob-6503 194.5 513 169.5 138 Effects-6500
+knob-6504 363.5 513 169.5 138 Effects-6500
+knob-6505 533 513 169.5 138 Effects-6500
+knob-6506 702.5 513 169.5 138 Effects-6500
+knob-6507 871.5 513 169.5 138 Effects-6500
+knob-6600 724 172 22 22 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+knob-6602 25 513 169.5 138 Effects-6600
+knob-6603 194.5 513 169.5 138 Effects-6600
+knob-6604 363.5 513 169.5 138 Effects-6600
+knob-6605 533 513 169.5 138 Effects-6600
+knob-6606 702.5 513 169.5 138 Effects-6600
+knob-6607 871.5 513 169.5 138 Effects-6600
+lfo-drawings 431 217 102 24 Osc-A-LFO-2
+lfo-drawings 939 217 102 24 LFO-1 LFO-2 LFO-3 LFO-4 LFO-2-drawn
+lfo-picture 25 253 1016 178 LFO-1 LFO-2 LFO-3 LFO-4 LFO-2-drawn
+lfo-picture 25 253 508 178 Osc-A-LFO-2
+line-4410 41 253 246 178 LFO-1
+line-4414 287 253 246 178 LFO-1
+line-4418 533 253 246 178 LFO-1
+line-4422 779 253 246 178 LFO-1
+line-4510 41 253 119 178 Osc-A-LFO-2
+line-4510 41 253 246 178 LFO-2 LFO-2-drawn
+line-4514 160 253 119 178 Osc-A-LFO-2
+line-4514 287 253 246 178 LFO-2 LFO-2-drawn
+line-4518 279 253 119 178 Osc-A-LFO-2
+line-4518 533 253 246 178 LFO-2 LFO-2-drawn
+line-4522 398 253 119 178 Osc-A-LFO-2
+line-4522 779 253 246 178 LFO-2 LFO-2-drawn
+line-4610 41 253 246 178 LFO-3
+line-4614 287 253 246 178 LFO-3
+line-4618 533 253 246 178 LFO-3
+line-4622 779 253 246 178 LFO-3
+line-4710 41 253 246 178 LFO-4
+line-4714 287 253 246 178 LFO-4
+line-4718 533 253 246 178 LFO-4
+line-4722 779 253 246 178 LFO-4
+macro-name-0 123 354 40 16 Sound
+macro-name-0 421.5 52 38 16 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+macro-name-0 609 52 38 16 Presets
+macro-name-1 383 354 40 16 Sound
+macro-name-1 596.5 52 38 16 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+macro-name-1 699 52 38 16 Presets
+macro-name-2 643 354 40 16 Sound
+macro-name-2 771.5 52 38 16 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+macro-name-2 789 52 38 16 Presets
+macro-name-3 879 52 38 16 Presets
+macro-name-3 903 354 40 16 Sound
+macro-name-3 946.5 52 38 16 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+matrix-amount-0 445 95 270 24 Matrix-two-modulations
+matrix-amount-1 445 143 270 24 Matrix-two-modulations
+matrix-direction-0 729 95 108 24 Matrix-two-modulations
+matrix-direction-1 729 143 108 24 Matrix-two-modulations
+matrix-last-0 729 95 108 24 Matrix
+matrix-last-0 991 95 26 24 Matrix-two-modulations
+matrix-last-1 991 143 26 24 Matrix-two-modulations
+matrix-last-2 729 191 108 24 Matrix-two-modulations
+matrix-source-0 33 95 180 24 Matrix Matrix-two-modulations
+matrix-source-1 33 143 180 24 Matrix-two-modulations
+matrix-source-2 33 191 180 24 Matrix-two-modulations
+matrix-target-0 245 95 180 24 Matrix Matrix-two-modulations
+matrix-target-1 245 143 180 24 Matrix-two-modulations
+matrix-target-2 245 191 180 24 Matrix-two-modulations
+matrix-via-0 849 95 128 24 Matrix-two-modulations
+matrix-via-1 849 143 128 24 Matrix-two-modulations
+point-4510 33 261 16 16 LFO-2-drawn
+point-4514 279 334 16 16 LFO-2-drawn
+point-4518 525 297.5 16 16 LFO-2-drawn
+point-4522 771 370.5 16 16 LFO-2-drawn
+preset-0 243 219 389 30 Presets Presets-Save-As
+preset-1 243 249 389 30 Presets Presets-Save-As
+preset-10 648 279 389 30 Presets Presets-Save-As
+preset-11 648 309 389 30 Presets Presets-Save-As
+preset-12 648 339 389 30 Presets Presets-Save-As
+preset-13 648 369 389 30 Presets Presets-Save-As
+preset-14 648 399 389 30 Presets Presets-Save-As
+preset-15 648 429 389 30 Presets Presets-Save-As
+preset-2 243 279 389 30 Presets Presets-Save-As
+preset-3 243 309 389 30 Presets Presets-Save-As
+preset-4 243 339 389 30 Presets Presets-Save-As
+preset-5 243 369 389 30 Presets Presets-Save-As
+preset-6 243 399 389 30 Presets Presets-Save-As
+preset-7 243 429 389 30 Presets Presets-Save-As
+preset-8 648 219 389 30 Presets Presets-Save-As
+preset-9 648 249 389 30 Presets Presets-Save-As
+preset-cancel 949 104 90 24 Presets-Save-As
+preset-category 683 83 140 24 Presets-Save-As
+preset-name 27 57 67 32 Sound
+preset-next 138 59 28 28 Sound
+preset-ok 949 74 90 24 Presets-Save-As
+preset-previous 108 59 28 28 Sound
+preset-save 949 74 90 24 Presets
+preset-save-as 949 104 90 24 Presets
+ring-4000 868 16 94 6 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+ring-4001 235 465.5 88 26 Voices
+ring-4003 427.5 444.5 42 42 Voices
+ring-4004 573.5 465.5 88 26 Voices
+ring-4005 766 444.5 42 42 Voices
+ring-4006 912.5 465.5 88 26 Voices
+ring-4102 588.5 243.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4104 782 243.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4105 565.5 374.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4106 662 374.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4107 782 353.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4108 565.5 480.5 88 26 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4109 685 459.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4110 782 459.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4111 878.5 459.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4112 879 353.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4113 975.5 353.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4114 879 243.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4115 975.5 243.5 42 42 Osc-A Osc-A-Env-2 Osc-A-LFO-2
+ring-4132 588.5 243.5 42 42 Osc-B
+ring-4134 782 243.5 42 42 Osc-B
+ring-4135 565.5 374.5 88 26 Osc-B
+ring-4136 662 374.5 88 26 Osc-B
+ring-4137 782 353.5 42 42 Osc-B
+ring-4138 565.5 480.5 88 26 Osc-B
+ring-4139 685 459.5 42 42 Osc-B
+ring-4140 782 459.5 42 42 Osc-B
+ring-4141 878.5 459.5 42 42 Osc-B
+ring-4142 879 353.5 42 42 Osc-B
+ring-4143 975.5 353.5 42 42 Osc-B
+ring-4144 879 243.5 42 42 Osc-B
+ring-4145 975.5 243.5 42 42 Osc-B
+ring-4162 227 465.5 88 26 Sub-Noise
+ring-4163 414 444.5 42 42 Sub-Noise
+ring-4172 897 444.5 42 42 Sub-Noise
+ring-4202 60 444.5 42 42 Filter
+ring-4203 172 444.5 42 42 Filter
+ring-4204 284 444.5 42 42 Filter
+ring-4205 396 444.5 42 42 Filter
+ring-4206 508 444.5 42 42 Filter
+ring-4300 80 485.5 88 26 Env-1
+ring-4301 284.5 485.5 88 26 Env-1
+ring-4302 489 485.5 88 26 Env-1
+ring-4303 693.5 485.5 88 26 Env-1
+ring-4304 898 485.5 88 26 Env-1
+ring-4320 29.5 485.5 88 26 Osc-A-Env-2
+ring-4320 617 485.5 80 26 Filter
+ring-4320 80 485.5 88 26 Env-2
+ring-4321 132 485.5 88 26 Osc-A-Env-2
+ring-4321 284.5 485.5 88 26 Env-2
+ring-4321 703 485.5 80 26 Filter
+ring-4322 235 485.5 88 26 Osc-A-Env-2
+ring-4322 489 485.5 88 26 Env-2
+ring-4322 789 485.5 80 26 Filter
+ring-4323 338 485.5 88 26 Osc-A-Env-2
+ring-4323 693.5 485.5 88 26 Env-2
+ring-4323 875 485.5 80 26 Filter
+ring-4324 440.5 485.5 88 26 Osc-A-Env-2
+ring-4324 898 485.5 88 26 Env-2
+ring-4324 961 485.5 80 26 Filter
+ring-4340 80 485.5 88 26 Env-3
+ring-4341 284.5 485.5 88 26 Env-3
+ring-4342 489 485.5 88 26 Env-3
+ring-4343 693.5 485.5 88 26 Env-3
+ring-4344 898 485.5 88 26 Env-3
+ring-4401 309 464.5 42 42 LFO-1
+ring-4405 918.5 464.5 42 42 LFO-1
+ring-4501 156.5 464.5 42 42 Osc-A-LFO-2
+ring-4501 309 464.5 42 42 LFO-2 LFO-2-drawn
+ring-4505 461 464.5 42 42 Osc-A-LFO-2
+ring-4505 918.5 464.5 42 42 LFO-2 LFO-2-drawn
+ring-4601 309 464.5 42 42 LFO-3
+ring-4605 918.5 464.5 42 42 LFO-3
+ring-4701 309 464.5 42 42 LFO-4
+ring-4705 918.5 464.5 42 42 LFO-4
+ring-6003 155 542.5 78 78 Effects Effects-6000
+ring-6004 493.5 542.5 78 78 Effects Effects-6000
+ring-6005 832.5 542.5 78 78 Effects Effects-6000
+ring-6102 87.5 542.5 78 78 Effects-6100
+ring-6103 290.5 542.5 78 78 Effects-6100
+ring-6104 494 542.5 78 78 Effects-6100
+ring-6105 900.5 542.5 78 78 Effects-6100
+ring-6106 697 542.5 78 78 Effects-6100
+ring-6202 87.5 542.5 78 78 Effects-6200
+ring-6203 290.5 542.5 78 78 Effects-6200
+ring-6204 494 542.5 78 78 Effects-6200
+ring-6205 697 542.5 78 78 Effects-6200
+ring-6206 900.5 542.5 78 78 Effects-6200
+ring-6304 87.5 542.5 78 78 Effects-6300
+ring-6305 290.5 542.5 78 78 Effects-6300
+ring-6307 494 542.5 78 78 Effects-6300
+ring-6308 697 542.5 78 78 Effects-6300
+ring-6309 900.5 542.5 78 78 Effects-6300
+ring-6403 70.5 542.5 78 78 Effects-6400
+ring-6404 240 542.5 78 78 Effects-6400
+ring-6405 409 542.5 78 78 Effects-6400
+ring-6406 578.5 542.5 78 78 Effects-6400
+ring-6407 748 542.5 78 78 Effects-6400
+ring-6408 917 542.5 78 78 Effects-6400
+ring-6502 70.5 542.5 78 78 Effects-6500
+ring-6503 240 542.5 78 78 Effects-6500
+ring-6504 409 542.5 78 78 Effects-6500
+ring-6505 578.5 542.5 78 78 Effects-6500
+ring-6506 748 542.5 78 78 Effects-6500
+ring-6507 917 542.5 78 78 Effects-6500
+ring-6602 70.5 542.5 78 78 Effects-6600
+ring-6603 240 542.5 78 78 Effects-6600
+ring-6604 409 542.5 78 78 Effects-6600
+ring-6605 578.5 542.5 78 78 Effects-6600
+ring-6606 748 542.5 78 78 Effects-6600
+ring-6607 917 542.5 78 78 Effects-6600
+search-presets 243 177 794 30 Presets Presets-Save-As
+shelf-Bass 25 294 189 32 Presets Presets-Save-As
+shelf-Bell 25 542.5 189 32 Presets Presets-Save-As
+shelf-Brass 25 507 189 32 Presets Presets-Save-As
+shelf-FX 25 578 189 32 Presets Presets-Save-As
+shelf-Keys 25 400.5 189 32 Presets Presets-Save-As
+shelf-Lead 25 329.5 189 32 Presets Presets-Save-As
+shelf-Other 25 613.5 189 32 Presets Presets-Save-As
+shelf-Pad 25 365 189 32 Presets Presets-Save-As
+shelf-Pluck 25 436 189 32 Presets Presets-Save-As
+shelf-Strings 25 471.5 189 32 Presets Presets-Save-As
+shelf-all 25 177 189 32 Presets Presets-Save-As
+shelf-favorites 25 212 189 32 Presets Presets-Save-As
+shelf-own 25 247 189 32 Presets Presets-Save-As
+star-Attic%20Keys 248 434 20 20 Presets Presets-Save-As
+star-Bamboo%20Steps 653 254 20 20 Presets Presets-Save-As
+star-Breath%20on%20Glass 248 374 20 20 Presets Presets-Save-As
+star-Copper%20Drops 653 284 20 20 Presets Presets-Save-As
+star-Drawbar%20Room 653 224 20 20 Presets Presets-Save-As
+star-Evening%20Bows 653 314 20 20 Presets Presets-Save-As
+star-Frozen%20Window 653 374 20 20 Presets Presets-Save-As
+star-Night%20Traffic 248 224 20 20 Presets Presets-Save-As
+star-Paper%20Kite 248 314 20 20 Presets Presets-Save-As
+star-Rubber%20Floor 248 254 20 20 Presets Presets-Save-As
+star-Rusty%20Tram 248 284 20 20 Presets Presets-Save-As
+star-Slow%20Harbour 248 404 20 20 Presets Presets-Save-As
+star-Sunken%20Lift 653 404 20 20 Presets Presets-Save-As
+star-Thin%20Wire 248 344 20 20 Presets Presets-Save-As
+star-Tin%20Parade 653 344 20 20 Presets Presets-Save-As
+star-Whole%20Weather 653 434 20 20 Presets Presets-Save-As
+table-0 25 253 508 226 Osc-A
+table-1 25 253 508 226 Osc-B
+text-field 277 178 750 28 Presets Presets-Save-As
+title-7 45 9.5 974 16 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+title-track 142 9.5 29 16 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+wave-Effects 483 6 100 24 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+wave-Env-1 13 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Env-1 13 595 141.5 68 Sound
+wave-Env-2 162.5 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Env-2 162.5 595 141.5 68 Sound
+wave-Env-3 312.5 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Env-3 312.5 595 141.5 68 Sound
+wave-Filter 323 170 46 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Filter 641 505 202.5 82 Sound
+wave-LFO-1 462 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-LFO-1 462 595 141.5 68 Sound
+wave-LFO-2 612 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-LFO-2 612 595 141.5 68 Sound
+wave-LFO-3 761.5 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-LFO-3 761.5 595 141.5 68 Sound
+wave-LFO-4 911.5 549 141.5 68 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-LFO-4 911.5 595 141.5 68 Sound
+wave-Matrix 586 6 100 24 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+wave-Osc-A 116 170 60 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Osc-A 13 505 202.5 82 Sound
+wave-Osc-B 180 170 60 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Osc-B 222.5 505 202.5 82 Sound
+wave-Sound 380 6 100 24 Sound Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Matrix Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Matrix-two-modulations Presets Presets-Save-As
+wave-Sub-Noise 244 170 75 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Sub-Noise 432 505 202.5 82 Sound
+wave-Voices 373 170 39 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-Voices 885 56 156 26 Sound
+wave-back 13 170 82 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-effect-6000 13 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effect-6100 162.5 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effect-6200 312.5 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effect-6300 761.5 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effect-6400 911.5 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effect-6500 462 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effect-6600 612 165 141.5 100 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600
+wave-effects 850.5 505 202.5 82 Sound
+wave-modulations 963 632 80 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn
+wave-stage 21 50 47 24 Osc-A Osc-B Sub-Noise Filter Voices Env-1 Env-2 Env-3 LFO-1 LFO-2 LFO-3 LFO-4 Effects Effects-6000 Effects-6100 Effects-6200 Effects-6300 Effects-6400 Effects-6500 Effects-6600 Osc-A-Env-2 Osc-A-LFO-2 LFO-2-drawn Presets Presets-Save-As

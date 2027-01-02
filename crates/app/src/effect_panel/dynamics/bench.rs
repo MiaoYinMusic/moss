@@ -20,6 +20,8 @@ pub(in crate::effect_panel) struct Bench {
     /// The frame of the song that comes next.
     pub at: i64,
     is_playing: bool,
+    /// The transport moves, and the device is not told yet that the song plays.
+    counts_in: bool,
     /// Its own clock, which goes as fast as it plays. It begins a minute ahead, because a window
     /// can have heard other news with the real time before.
     now: Instant,
@@ -36,6 +38,7 @@ impl Bench {
             bars: Bars::default(),
             at: 0,
             is_playing: false,
+            counts_in: false,
             now: Instant::now() + Duration::from_secs(60),
         }
     }
@@ -52,7 +55,15 @@ impl Bench {
         self.hear(frames, sound, None);
     }
 
+    /// Bars are counted before a recording, and somebody plays this already.
+    #[cfg(test)]
+    pub fn count_in(&mut self, frames: usize, sound: &Sound) {
+        self.stand(frames, sound);
+        self.counts_in = true;
+    }
+
     fn hear(&mut self, frames: usize, sound: &Sound, key: Option<&Sound>) -> Vec<[f32; 2]> {
+        self.counts_in = false;
         let mut out = Vec::with_capacity(frames);
         while out.len() < frames {
             let block = (frames - out.len()).min(480);
@@ -129,7 +140,7 @@ impl Bench {
                 beat: self.beat(),
                 bpm: BPM,
                 rate: RATE,
-                is_playing: self.is_playing,
+                is_playing: self.is_playing || self.counts_in,
             },
             now: self.now,
             ask: self,
@@ -141,8 +152,9 @@ impl Bench {
 impl Ask for Bench {
     fn slices(&self, seen: &mut u64) -> Vec<(Option<f64>, EffectSlice)> {
         let mut slices = vec![EffectSlice::default(); 1023];
-        let count = self.controls.since(*seen, &mut slices);
-        slices.truncate((count - *seen) as usize);
+        let known = self.controls.history_begins().max(*seen);
+        let count = self.controls.since(known, &mut slices);
+        slices.truncate((count - known) as usize);
         *seen = count;
         let quarters = |at: i64| at as f64 / RATE * BPM / 60.;
         let placed = |slice: EffectSlice| (slice.at.map(quarters), slice);
@@ -204,7 +216,7 @@ fn last(hits: &[(f64, f64)], beat: f64) -> (f64, f64) {
     all.min_by(|a, b| a.0.total_cmp(&b.0)).expect("a hit")
 }
 
-fn noise(n: i64, side: i64) -> f64 {
+pub(super) fn noise(n: i64, side: i64) -> f64 {
     let mixed = (n * 2 + side).wrapping_mul(0x5851_f42d_4c95_7f2d);
     let mixed = (mixed ^ (mixed >> 29)).wrapping_mul(0x2545_f491_4f6c_dd1d);
     (mixed >> 32) as f64 / f64::from(i32::MAX)

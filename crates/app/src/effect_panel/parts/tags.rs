@@ -21,8 +21,6 @@ pub(in crate::effect_panel) enum Side {
     Right,
     Left,
     Above,
-    #[cfg_attr(all(not(test), feature = "capture"), expect(dead_code))]
-    Below,
     /// With the middle of its left end here.
     At(Pos),
     /// With the middle of its right end here.
@@ -115,7 +113,11 @@ impl Name {
         let mut words = Vec::new();
         for (n, (name, value)) in self.says.iter().enumerate() {
             let before = if n == 0 { "" } else { "   " };
-            let after = if value.is_empty() { "" } else { " " };
+            let after = if name.is_empty() || value.is_empty() {
+                ""
+            } else {
+                " "
+            };
             words.push((format!("{before}{name}{after}"), medium, color(DIM)));
             if !value.is_empty() {
                 let ink = if self.is_quiet { DIM } else { self.ink };
@@ -187,7 +189,9 @@ pub(in crate::effect_panel) fn names(
                 found.size_full().into_any_element()
             };
             let ids = name.ids.into_iter().filter(|_| name.hand.is_some());
-            let handle = name.handle.map(IntoElement::into_any_element);
+            let handle = name
+                .handle
+                .map(|handle| handle.block_mouse_except_scroll().into_any_element());
             let mut over: Vec<_> = handle.into_iter().chain(ids.map(found)).collect();
             for part in &mut over {
                 let room = at.size.map(AvailableSpace::Definite);
@@ -343,7 +347,6 @@ fn beside(grip: &Grip) -> Vec<Rect> {
         Side::Right => {}
         Side::Left => sides.swap(0, 1),
         Side::Above => sides[..3].rotate_right(1),
-        Side::Below => sides.rotate_right(1),
         Side::At(at) => sides.insert(0, point(at.x, at.y - name.height * 0.5)),
         Side::EndsAt(at) => sides.insert(0, point(at.x - name.width, at.y - name.height * 0.5)),
     }
@@ -476,7 +479,7 @@ mod tests {
             [Some(sides[1])],
         );
         // The side that it asks for comes first, and then these four.
-        for (side, first) in [(Side::Left, 1), (Side::Above, 2), (Side::Below, 3)] {
+        for (side, first) in [(Side::Left, 1), (Side::Above, 2)] {
             let grip = Grip { side, ..grip };
             assert_eq!(places(&[grip], &[], within), [Some(sides[first])]);
             let next = [Some(sides[0])];

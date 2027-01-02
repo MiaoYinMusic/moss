@@ -54,17 +54,27 @@ anna.until("here sample Ready")
 anna.do("shot after.png")
 ben.until("here sample Ready")
 anna.do("click 300,870", "click #instrument-slot")
-anna.do("click #sampler-Loop", "wait-idle", "drag #sample-3 #sample-3+-145,0", "wait-idle",
-        "drag #sample-4 #sample-4+-85,0", "wait-idle", "move 410,148", "shot Sampler.png",
-        "click #tab-2040-1")
+anna.do("click #tab-60101-1", "wait-for #grip-60108",
+        "drag #grip-60108 #grip-60108+-145,0", "wait-idle",
+        "double #knob-60102", "key cmd-a", "type 100 ms", "key enter", "wait-idle")
+expect("fade 4800")
+ben.do("click 300,872", "click #instrument-slot", "wait-for #grip-60108")
+for page, name in enumerate(("Sample", "Mapping", "Modulation")):
+    command = f"click #Page-{page}"
+    together(command, command)
+    picture = f"shot Sampler-{name}.png"
+    together("wait-idle", "wait-idle")
+    together(picture, picture)
+together("click #Page-0", "click #Page-0")
+anna.do("click #tab-2040-1")
 expect('knob "" "Mode" One Shot')
 # Release a One Shot while it is playing, then switch to Classic with a loop.
-anna.do("click #zone-0", "click #tab-2040-0", "click #effect-close")
+anna.do("click #play-sample", "click #tab-2040-0", "click #effect-close")
 agree()
 # Remove the old audio region. Only Sampler should be heard in the bounce.
 anna.do("click 515,288", "key backspace")
 agree()
-ben.do("click 300,872", "click #instrument-slot", "click #knob-2000", 'click "低通"',
+ben.do("click #part-0", "wait-for #tab-2000-0", "click #tab-2000-0",
        "drag #knob-2001 #knob-2001+0,18", "click #effect-close")
 before = expect('knob "" "Filter" Low Pass')
 assert 'knob "" "Cutoff"' in before and 'region "pluck"' not in before

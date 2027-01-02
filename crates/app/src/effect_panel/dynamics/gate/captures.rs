@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::effect_panel::capture::FamilyCapture;
-use bench::{Bench, Sound, bass, kick, preset, snare};
+use bench::{Bench, Sound, bass, guitars, kick, preset, snare};
 
 const PLAIN: FamilyCapture = FamilyCapture::new(Face::Fx(Effect::Gate), LAYOUT, &GATE);
 const SNARE: FamilyCapture = FamilyCapture {
@@ -51,8 +51,27 @@ pub(in crate::effect_panel) const ROWS: &[(&str, FamilyCapture)] = &[
                 let slot = data.slot;
                 let heard = data.values.clone();
                 let mut bench = play(panels, data, &heard, (&snare, None), 3.12, cx);
-                bench.stand(480, &snare);
+                bench.stand(9_600, &|_| [0.; 2]);
                 bench.tell(|news| panels.hear(slot, news, cx));
+            }),
+            ..PLAIN
+        },
+    ),
+    (
+        "effect-gate-live",
+        FamilyCapture {
+            prepare: Some(|panels, data, cx| {
+                let data = snare_preset(data, &[(THRESHOLD, -32.)]);
+                let slot = data.slot;
+                let heard = data.values.clone();
+                let mut bench = play(panels, data, &heard, (&snare, None), 3.12, cx);
+                bench.stand(9_600, &|_| [0.; 2]);
+                bench.tell(|news| panels.hear(slot, news, cx));
+                // Wait for the attack to pass out of the number's first reading.
+                for _ in 0..2 {
+                    bench.stand(4_800, &guitars);
+                    bench.tell(|news| panels.hear(slot, news, cx));
+                }
             }),
             ..PLAIN
         },

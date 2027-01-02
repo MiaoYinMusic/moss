@@ -1,10 +1,10 @@
-//! Save pictures of example panels of Moss's own effects.
+//! Save pictures of the windows of Moss's own devices.
 
 use super::*;
 use crate::offline_session::TempProfile;
 use crate::presenters::effects;
-use family::{example as examples, preview as families};
-use gpui::{FocusHandle, HeadlessAppContext, Keystroke};
+use family::stand;
+use gpui::{FocusHandle, HeadlessAppContext};
 use moss_project_model::{BuiltIn, Device, EditError, Editor, Person, PersonId, SlotId, TrackKind};
 use moss_project_session::instrument_presets::{InstrumentPresets, load};
 use moss_project_session::{Profile, Session};
@@ -43,23 +43,21 @@ impl FamilyCapture {
 }
 
 /// Each window has its rows in its own file.
-const FAMILIES: [&[(&str, FamilyCapture)]; 17] = [
+const FAMILIES: [&[(&str, FamilyCapture)]; 15] = [
     drums::captures::ROWS,
     dynamics::compressor::captures::ROWS,
     dynamics::gain::captures::ROWS,
     dynamics::gate::captures::ROWS,
     dynamics::limiter::captures::ROWS,
-    examples::captures::ROWS,
-    examples::dynamics::captures::ROWS,
-    examples::notes::captures::ROWS,
-    examples::random::captures::ROWS,
-    examples::tiles::captures::ROWS,
-    families::captures::ROWS,
     family::arpeggiator::captures::ROWS,
     family::chord::captures::ROWS,
     family::delay::captures::ROWS,
     family::eq::captures::ROWS,
+    family::note_repeater::captures::ROWS,
+    family::randomizer::captures::ROWS,
     family::reverb::captures::ROWS,
+    family::transposer::captures::ROWS,
+    family::velocity::captures::ROWS,
     sampler::captures::ROWS,
 ];
 
@@ -145,7 +143,7 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
                         });
                         return panels;
                     }
-                    let mut data = families::data(family.device, 1, sound);
+                    let mut data = stand::data(family.device, 1, sound);
                     if !family.browse {
                         data.automated.clear();
                     }
@@ -191,12 +189,6 @@ fn preview(show: &str, args: &crate::args::Args) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .save(path)
         .map_err(|e| e.to_string())
-}
-
-pub(super) fn press_tab(w: &mut Window, cx: &mut App) {
-    let tab = Keystroke::parse("tab").expect("Tab is a keystroke");
-    w.dispatch_keystroke(tab, cx);
-    w.draw(cx).clear(cx);
 }
 
 pub(super) fn parameters(panels: &Entity<Panels>, cx: &App) -> Entity<Parameters> {

@@ -48,12 +48,9 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
     live::drawn(shown.data, shown.open)?;
     let now = InHand::of(&shown)?;
     let own = shown.own::<Sounding>();
-    let scene = own.scene(&now, &shown, layout);
     let numbers = panel.numbers(cx);
     let params = panel.parameters.read(cx);
-    if numbers.in_hand().is_none() {
-        own.zoom.rests();
-    }
+    let scene = own.scene(&now, &shown, layout);
     let all = placed(&scene, own, numbers, params);
     // The presets lie over the rest.
     let right = if panel.is_browsing() { 446. } else { 888. };
@@ -87,7 +84,7 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
             numbers
         };
         let pull = match stop == Some(grip.id) || grip.id == BORDER {
-            true => pull.with_stop(),
+            true => pull.with_own_keys(),
             false => pull,
         };
         let face = grip_at(set, grip.at, grip.way, pull);
@@ -106,7 +103,7 @@ pub(super) fn grips(panel: &Panel, layout: Layout, cx: &Context<Panel>) -> Optio
         } else {
             numbers
         };
-        label(grip, &scene, set, right, pull(grip, &now, own))
+        label(grip, &scene, set, right, pull(grip, &now, own), cx)
     });
     let first = now.slices.as_ref().map(|slices| slices.chosen);
     let first = first.filter(|n| *n == 0 && numbers.hand(BORDER).is_some());
@@ -235,6 +232,7 @@ fn closed_border(grip: &Grip, n: usize, id: ZoneId, pull: Pull, cx: &Context<Pan
     let press = cx.listener(move |panel, e: &MouseDownEvent, w, cx| {
         cx.stop_propagation();
         cuts::open(panel, id, cx);
+        focus(panel, BORDER, w, cx);
         let set = panel.numbers.clone().expect("the numbers of a sample");
         set.update(cx, |set, cx| set.grab(pull.clone(), e, w, cx));
     });
@@ -242,7 +240,7 @@ fn closed_border(grip: &Grip, n: usize, id: ZoneId, pull: Pull, cx: &Context<Pan
     let face = named(free_grip(grip.way), format!("border-{n}"), says);
     let place = div().absolute().left(grip.at.x - px(12.));
     let place = place.top(grip.at.y - px(12.)).size(px(24.));
-    place.child(face.occlude().on_any_mouse_down(press))
+    place.child(face.block_mouse_except_scroll().on_any_mouse_down(press))
 }
 
 /// The middle of the name of the key that plays the first slice.
@@ -256,7 +254,7 @@ fn first_slice(scene: &Scene, numbers: &Parameters, cx: &Context<Panel>) -> Div 
     let at = first_key(scene);
     let pull = Pull::to("first-slice".into(), vec![BORDER], at, |_| Vec::new());
     let face = div().size_full().rounded(px(3.));
-    let face = numbers.handle(face, pull.with_stop());
+    let face = numbers.handle(face, pull.with_own_keys());
     // There is nothing to pull.
     let face = div().size_full().child(face);
     let face = face.capture_any_mouse_down(cx.listener(|panel, _: &MouseDownEvent, w, cx| {
@@ -283,8 +281,9 @@ fn listen(
         return None;
     }
     let sign = icon(Icon::Play, 13., rgb(0x172212).into());
-    let face = centered().rounded_full().bg(rgb(0xb8ef91));
-    let face = face.cursor_pointer().hover(|s| s.bg(rgb(0xdefaba)));
+    let [green, brighter] = [0xb8ef91, 0xdefaba].map(|color| look::signal(scene.is_on, color));
+    let face = centered().rounded_full().bg(green);
+    let face = face.cursor_pointer().hover(move |s| s.bg(brighter));
     let name = t!("Play");
     let face = named(face.child(sign), "play-slice".into(), name).tooltip(widgets::tip(name));
     let face = panel.pressed(face, "play-slice", cx, move |panel, _, _, cx| {
@@ -374,7 +373,14 @@ fn pull(grip: &Grip, now: &InHand, own: &Sounding) -> Pull {
 
 /// The name of a grip and its value, which one can type and turn. That of the fade and of a border
 /// is there while it is in a hand.
-fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -> Option<Name> {
+fn label(
+    grip: &Grip,
+    scene: &Scene,
+    set: &Parameters,
+    right: f32,
+    pull: Pull,
+    cx: &Context<Panel>,
+) -> Option<Name> {
     let id = grip.id;
     let y = match id {
         // The names of the keys have the upper row.
@@ -410,6 +416,8 @@ fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -
     let face = face.cursor(CursorStyle::ResizeLeftRight);
     let face = face.hover(|s| s.bg(gpui::rgba(0xffffff18)));
     let handle = set.handle(face, pull.named(format!("name-{id}"))).occlude();
+    let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| choose(panel, id, w, cx));
+    let handle = handle.capture_any_mouse_down(choose);
     Some(Name {
         handle: Some(handle),
         ..says.within(row)
@@ -419,10 +427,7 @@ fn label(grip: &Grip, scene: &Scene, set: &Parameters, right: f32, pull: Pull) -
 /// Left and right go to the next of them, up and down move this one by a point, and with Shift by
 /// one sample.
 fn keys(face: Div, id: u16, at: Pos, cx: &Context<Panel>) -> Div {
-    let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| {
-        let has_keys = panel.sets().any(|set| set.read(cx).has_focus(w));
-        choose(panel, id, has_keys, w, cx);
-    });
+    let choose = cx.listener(move |panel, _: &MouseDownEvent, w, cx| choose(panel, id, w, cx));
     let key = cx.listener(move |panel, event: &KeyDownEvent, w, cx| {
         let Some(press) = Press::of(event, cx) else {
             return;
@@ -481,11 +486,9 @@ fn slice_keys(face: Div, at: Pos, cx: &Context<Panel>) -> Div {
     }))
 }
 
-fn choose(panel: &mut Panel, id: u16, has_keys: bool, w: &mut Window, cx: &mut Context<Panel>) {
+fn choose(panel: &mut Panel, id: u16, w: &mut Window, cx: &mut Context<Panel>) {
     panel.tell(cx, |own: &mut Sounding| own.end.set(id));
-    if has_keys {
-        focus(panel, id, w, cx);
-    }
+    focus(panel, id, w, cx);
 }
 
 pub(super) fn focus(panel: &Panel, id: u16, w: &mut Window, cx: &mut Context<Panel>) {
@@ -497,13 +500,13 @@ fn go_beside(panel: &mut Panel, id: u16, way: i8, w: &mut Window, cx: &mut Conte
     let Some(view) = sample(&panel.data, panel.open) else {
         return;
     };
-    let loops = view.zone.sustain.is_some() && panel.value(MODE, cx) == CLASSIC;
+    let loops = view.zone.sustain.is_some() && mode_now(panel, cx) == CLASSIC;
     let ends = ENDS.into_iter();
     let ends = ends.filter(|end| loops || matches!(*end, START | END));
     let ends: Vec<_> = ends.collect();
     let now = ends.iter().position(|end| *end == id).unwrap_or(0);
     let next = now.saturating_add_signed(way.into()).min(ends.len() - 1);
-    choose(panel, ends[next], true, w, cx);
+    choose(panel, ends[next], w, cx);
     show(panel, ends[next], w, cx);
 }
 

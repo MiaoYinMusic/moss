@@ -9,7 +9,7 @@ impl Panel {
         let title = area(12., 10., 200., 24.).flex().items_center();
         let voices = card(WHOLE, t!("Voices"))
             .child(title.child(heading(t!("Voices"))))
-            .child(row(
+            .child(face::row(
                 params,
                 area(12., 204., 1016., 110.),
                 &[4002, 4001, 4003, 4004, 4005, 4006],
