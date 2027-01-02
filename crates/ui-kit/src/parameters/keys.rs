@@ -319,8 +319,10 @@ impl Parameters {
     /// a click chooses and that a few keys are about then.
     pub fn lend_keys(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) {
         let focus = self.stop_focus(key, cx);
-        // Tab has brought them here before, and they stay.
-        if !self.has_focus(w) {
+        if self.has_focus(w) {
+            // Tab has brought them here before, and they stay.
+            self.stops.lent.take();
+        } else {
             self.stops.before = w.focused(cx);
             *self.stops.lent.borrow_mut() = Some(focus.clone());
             self.watch(w, cx);
@@ -328,12 +330,13 @@ impl Parameters {
         focus.focus(w, cx);
     }
 
-    /// At each press, before anything hears of it. What Tab has brought here stays.
+    /// At each press, before anything hears of it. What Tab has brought here stays. A dialog that
+    /// has the keys now can still give them back to the stop, so they stay lent until then.
     pub fn return_keys(&self, w: &mut Window, cx: &mut App) {
         if self.has_lent_keys(w) {
             restore(self.stops.before.as_ref(), w, cx);
+            self.stops.lent.take();
         }
-        self.stops.lent.take();
     }
 
     /// Whether a press has brought the keys here. Nobody sees where they are then, so the stop
