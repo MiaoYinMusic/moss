@@ -103,7 +103,10 @@ impl Panel {
                 return true;
             }
             let is_press = matches!(Press::of(event, cx), Some(Press::Click));
-            if is_press && self.sets().any(|set| set.read(cx).has_focus(w)) {
+            // After a click nobody sees that the pads have the keys, so Return is not for them.
+            let has_button =
+                |set: &Parameters, w: &Window| set.has_focus(w) && !set.has_lent_keys(w);
+            if is_press && self.sets().any(|set| has_button(set.read(cx), w)) {
                 return false;
             }
         }

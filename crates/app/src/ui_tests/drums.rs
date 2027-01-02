@@ -132,6 +132,35 @@ fn the_keys_of_the_song_go_on_after_a_click_on_a_pad(cx: &mut TestAppContext) {
     });
 }
 
+/// One tries a kit, strikes a pad to hear it, and Return keeps it as it does without the strike.
+#[gpui::test]
+fn return_keeps_a_tried_kit_also_after_a_click_on_a_pad(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let slot = open_drums(&mut r);
+    let tried = |r: &mut Rig| {
+        r.cx.read(|cx| {
+            let session = r.document.read(cx).session();
+            session
+                .slot_tried()
+                .map(|it| session.slot_heard(it).unwrap().preset.clone())
+        })
+    };
+    r.click_and_draw("preset-name");
+    r.press("down", false);
+    r.tick();
+    let first = tried(&mut r).expect("the arrow tries a kit");
+    r.click_and_draw("pad-36");
+    r.press("down", false);
+    r.tick();
+    let second = tried(&mut r).expect("the next one");
+    assert_ne!(first, second);
+    r.click_and_draw("pad-38");
+    r.press("enter", false);
+    r.tick();
+    assert_eq!(tried(&mut r), None);
+    assert_eq!(r.project(|p| p.slot(slot).unwrap().preset.clone()), second);
+}
+
 /// Cmd-Z leaves single knobs alone, but the choice of a sound is a step like a loaded preset.
 #[gpui::test]
 fn undo_gives_a_pad_its_first_sound_back(cx: &mut TestAppContext) {
