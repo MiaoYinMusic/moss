@@ -1,12 +1,12 @@
 //! What a hand and the keys write, in a session that answers.
 
-use super::tests::having;
+use super::tests::{DEVICE, having};
 use super::*;
 use crate::effect_panel::tests::name_in_focus;
 use family::tests::Whole;
 use gpui::{App, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use midi::bench::held;
-use moss_project_model::{MidiChain, SlotId, UndoScope};
+use moss_project_model::{Automated, MidiChain, SlotId, UndoScope};
 use parts::notes::Look;
 use pictures::{marks_above, marks_below};
 
@@ -293,6 +293,44 @@ fn the_two_grips_turn_strum_and_velocity_tilt(cx: &mut TestAppContext) {
         assert!(free.abs() < px(0.1), "{name} leaves its line by {free:?}");
         hands.up(to);
         assert_eq!(Numbers(&hands.fields()).get(id), new);
+    }
+}
+
+/// They stand where a curve plays them, and the knobs are set to something else.
+#[gpui::test]
+fn a_pull_goes_on_from_what_a_curve_plays(cx: &mut TestAppContext) {
+    let all = DEVICE.parameters();
+    let (strum, tilt) = ((STRUM, 40., 300.), (TILT, 0., 30.));
+    for (name, (id, set, heard), by, aside) in [
+        ("strum", strum, (-10., 0.), (0., 9.)),
+        ("tilt", tilt, (0., 3.), (9., 0.)),
+    ] {
+        let mut cx = cx.new_app();
+        let of = all.iter().find(|p| p.id == id).unwrap();
+        let mut hands = Hands::open(&mut cx, (MidiEffect::Chord, &CHORD), |desk, slot| {
+            let curve = Automated::Knob(slot, id);
+            let rig = &mut desk.rig;
+            rig.edit(|e| e.turn_knobs(slot, &[(id, Some(set))]))
+                .unwrap();
+            rig.edit(|e| e.add_points(curve, &[(0, of.to_unit(heard))]))
+                .unwrap();
+        });
+        let number = |hands: &Hands| hands.with_shown(|_, shown| Numbers(shown.heard).get(id));
+        assert!((number(&hands) - heard).abs() < 1., "{name}");
+        let place = |hands: &mut Hands| hands.cx.debug_bounds(name).expect(name).center();
+        let from = place(&mut hands);
+        hands.down(from, Modifiers::none());
+        let before = hands.history();
+        hands.move_to(from + point(px(aside.0), px(aside.1)));
+        assert_eq!(hands.history(), before, "{name}");
+        let to = from + point(px(by.0), px(by.1));
+        hands.move_to(to);
+        let now = place(&mut hands);
+        let off = [now.x - to.x, now.y - to.y];
+        assert!(off.iter().all(|off| off.abs() < px(1.)), "{name}: {off:?}");
+        let pulled = number(&hands);
+        assert!(pulled < heard && pulled > heard * 0.5, "{name}: {pulled}");
+        hands.up(to);
     }
 }
 

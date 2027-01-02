@@ -26,22 +26,23 @@ pub(super) struct Pull {
 #[derive(Clone)]
 enum Grip {
     By([Option<(u16, f32)>; 2]),
-    To(Place),
+    To(Place, Changes),
 }
 
 /// Where the grip is at the press, and what a place says.
 type Place = (Pos, Rc<dyn Fn(Pos) -> Changes>);
 
 /// A number that the hand has not moved yet is not in the answer. Its curve would end there.
-fn to_place((from, value): Place) -> Box<Movement> {
+/// `starts` are the numbers that the grip stands for, if they are not those of the knobs.
+fn to_place((from, value): Place, starts: &[(u16, f64)]) -> Box<Movement> {
     // Somebody else can turn such a number during the pull.
-    let mut stored = BTreeMap::new();
+    let mut starts: BTreeMap<_, _> = starts.iter().copied().collect();
     Box::new(move |params, _, travel, held| {
         let mut turns = held.to_vec();
         let at_press: BTreeMap<_, _> = value(from).into_iter().collect();
         for (id, place) in value(from + travel) {
             let knob = params.parameter(id);
-            let start = *stored.entry(id).or_insert_with(|| params.value(id));
+            let start = *starts.entry(id).or_insert_with(|| params.value(id));
             let place = knob.clamp(place);
             let press = at_press.get(&id).map(|press| knob.clamp(*press));
             let is_back = press == Some(place);
@@ -111,7 +112,7 @@ impl Pull {
         Self {
             key,
             ids,
-            grip: Grip::To((from, Rc::new(value))),
+            grip: Grip::To((from, Rc::new(value)), Vec::new()),
             with_option: None,
             tip: None,
             is_knob: false,
@@ -119,6 +120,15 @@ impl Pull {
             focus: None,
             direct: false,
         }
+    }
+
+    /// The grip stands for these numbers, such as those that a curve plays, and the pull goes on
+    /// from them. Else it stands where the knobs are set.
+    pub(super) fn goes_on_from(mut self, numbers: Changes) -> Self {
+        if let Grip::To(_, starts) = &mut self.grip {
+            *starts = numbers;
+        }
+        self
     }
 
     /// The object moves with the pointer and interprets the modifiers at the press.
@@ -173,7 +183,8 @@ impl Handle for Pull {
     }
 
     fn other_drag(&self) -> Option<Box<Movement>> {
-        self.with_option.clone().map(to_place)
+        let place = self.with_option.clone()?;
+        Some(to_place(place, &[]))
     }
     fn key(&self) -> String {
         self.key.clone()
@@ -206,7 +217,7 @@ impl Handle for Pull {
     fn drag(&self) -> Box<Movement> {
         let ways = match &self.grip {
             Grip::By(ways) => *ways,
-            Grip::To(place) => return to_place(place.clone()),
+            Grip::To(place, starts) => return to_place(place.clone(), starts),
         };
         let mut units = [None; 2];
         Box::new(move |params, delta, _, held| {
