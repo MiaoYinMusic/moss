@@ -418,9 +418,19 @@ impl Editor {
             let has_followed = placed.is_some_and(|e| {
                 let put = self.history.place(e.origin);
                 let put = put.filter(|put| e.stamp == entry.stamp && !self.is_known(at, *put));
-                let put = put.map(|put| &self.history.steps[put].change.writes);
-                let mut put = put.into_iter().flatten();
-                put.any(|w| (w.object, w.field) == (object, field) && w.value != e.value)
+                put.is_some_and(|put| {
+                    let change = &self.history.steps[put].change;
+                    let is_it = |w: &&Write| (w.object, w.field) == (object, field);
+                    let written = change.writes.iter().find(is_it);
+                    // If only the last action of an agent's step is undone, it is where an earlier
+                    // one had put it, and has not followed anything.
+                    let is_of_action = || {
+                        let actions = change.actions();
+                        let mut writes = actions.iter().flat_map(|action| action.writes(change));
+                        writes.any(|w| is_it(&w) && w.value == e.value)
+                    };
+                    written.is_some_and(|w| w.value != e.value) && !is_of_action()
+                })
             });
             let is_later = placed.is_some_and(|e| e.origin >= id) && !has_followed;
             if is_later || placed.is_some_and(|e| !self.history.contains(e.stamp)) {

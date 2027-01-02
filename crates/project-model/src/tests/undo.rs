@@ -2452,6 +2452,55 @@ fn a_redo_of_one_action_does_not_count_when_it_is_undone_again() {
     assert!(is_there(&band));
 }
 
+/// Ben's agent has moved a region twice in one step, and he undoes the second move. Carla deletes it
+/// and undoes that. It is where the first move had put it and has followed no section, so it stays
+/// there when Anna undoes her move of the sections.
+#[test]
+fn a_region_stays_where_one_action_has_put_it_when_the_sections_go_back() {
+    let mut band = Band::new(3);
+    let [anna, ben, carla] = [0, 1, 2];
+    let e = &mut band.editors[anna];
+    let track = e.add_track(TrackKind::Instrument, "Keys", None).unwrap();
+    let intro = e.add_song_section("Intro", 4 * BAR).unwrap();
+    let verse = e.add_song_section("Verse", 4 * BAR).unwrap();
+    band.sync_all();
+    let e = &mut band.editors[anna];
+    e.move_song_sections(&[verse], Some(intro)).unwrap();
+    // Ben does not know of that yet.
+    let e = &mut band.editors[ben];
+    e.set_clock_correction(1000);
+    let clip = e.add_midi_clip(track, 0, BEAT, "Riff").unwrap();
+    let (ids, ()) = as_agent(e, |e| {
+        e.group("Two moves", |e| {
+            e.begin_action("move_regions");
+            e.move_clips(&[to(clip, track, BAR)])?;
+            e.begin_action("move_regions");
+            e.move_clips(&[to(clip, track, 2 * BAR)])
+        })
+        .unwrap();
+    });
+    band.sync_all();
+    band.editors[ben]
+        .undo_agent_actions(&ids, agent(2), &[1], &[2], |_| Ok(()))
+        .unwrap();
+    // And Carla not of his undo.
+    let e = &mut band.editors[carla];
+    e.set_clock_correction(2000);
+    e.group("Move and delete", |e| {
+        e.move_clips(&[to(clip, track, 3 * BAR)])?;
+        e.delete_clips(&[clip])
+    })
+    .unwrap();
+    band.sync(carla);
+    band.sync(ben);
+    band.sync_all();
+    for who in [carla, anna] {
+        undo(&mut band.editors[who]).unwrap();
+        band.sync_all();
+        assert_eq!(band.editors[anna].span(clip).0, BAR);
+    }
+}
+
 /// One takes back what they have made while the other one uses it. The other one is told, and
 /// a redo brings back all of both.
 #[test]
