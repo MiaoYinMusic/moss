@@ -120,10 +120,18 @@ fn log_of(
     changes: &BTreeMap<u64, Change>,
 ) -> (u64, Vec<Logged>) {
     let own = |number: &u64| made.get(number).filter(|it| it.by == person);
+    // Their own was there before the first one that they did not know. One of the list does not say
+    // what they knew, but it was there before all that they have made after it.
+    let mut known = u64::MAX;
+    let places = made.iter().rev().filter(|(_, it)| it.by == person);
+    let places = places.map(|(number, it)| {
+        known = known.min(it.seen);
+        (*number, known)
+    });
+    let places: HashMap<_, _> = places.collect();
     let mut order: Vec<_> = changes.iter().collect();
-    // Their own was there before the first one that they did not know.
-    order.sort_by_key(|(number, _)| match own(number) {
-        Some(it) => (it.seen, true),
+    order.sort_by_key(|(number, _)| match places.get(number) {
+        Some(known) => (*known, true),
         None => (**number, false),
     });
     let is_sign = |(number, _): &(&u64, &Change)| own(number).is_some_and(|it| it.is_sign);
