@@ -574,11 +574,16 @@ impl History {
     }
 
     pub(crate) fn undone(&self) -> Undone {
+        self.undone_without(&HashSet::new())
+    }
+
+    /// As if these undos and redos had not been made.
+    fn undone_without(&self, left: &HashSet<ChangeId>) -> Undone {
         let mut state = Undone::default();
         for step in self.in_order() {
             let change = &step.change;
             // An undo or redo that was taken back counts as little as what took it back.
-            if self.taken_back.contains_key(&change.id) {
+            if self.taken_back.contains_key(&change.id) || left.contains(&change.id) {
                 continue;
             }
             if let Some(gone) = change.takes_back().and_then(|id| self.step(id))

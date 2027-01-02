@@ -33,10 +33,11 @@ impl Editor {
     }
 
     /// Which of these steps do not count now, because they are undone or Go Back has left them
-    /// behind. Reads the whole history: ask after a change, not in every frame.
+    /// behind. An undo or a redo that it has left behind counts as little. Reads the whole history: ask after a change, not in every frame.
     pub fn not_in_the_song(&self, mut steps: BTreeSet<ChangeId>) -> BTreeSet<ChangeId> {
         let undone = self.history.undone();
         let left = self.history.left_by_go_back(&undone);
+        let undone = self.history.undone_without(&left);
         steps.retain(|id| undone.is_whole(*id) || left.contains(id));
         steps
     }
