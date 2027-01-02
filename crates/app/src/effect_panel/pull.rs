@@ -3,6 +3,7 @@
 use super::Pos;
 use crate::widgets::parameters::{Handle, Movement};
 use gpui::px;
+use moss_effects::Parameter;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -34,22 +35,46 @@ type Place = (Pos, Rc<dyn Fn(Pos) -> Changes>);
 /// A number that the hand has not moved yet is not in the answer. Its curve would end there.
 fn to_place((from, value): Place) -> Box<Movement> {
     // Somebody else can turn such a number during the pull.
-    let mut old = BTreeMap::new();
+    let mut stored = BTreeMap::new();
     Box::new(move |params, _, travel, held| {
         let mut turns = held.to_vec();
-        let at_press = value(from);
-        for turn @ (id, value) in value(from + travel) {
+        let at_press: BTreeMap<_, _> = value(from).into_iter().collect();
+        for (id, place) in value(from + travel) {
             let knob = params.parameter(id);
-            let value = knob.clamp(value);
-            let new = knob.to_unit(value);
-            let old = *(old.entry(id)).or_insert_with(|| knob.to_unit(params.value(id)));
-            let was_moved = turns.iter().any(|turn| turn.0 == id);
-            if was_moved || !at_press.contains(&turn) || (new - old).abs() > 1e-6 {
-                turns.retain(|turn| turn.0 != id);
-                turns.push((id, value));
+            let start = *stored.entry(id).or_insert_with(|| params.value(id));
+            let place = knob.clamp(place);
+            let press = at_press.get(&id).map(|press| knob.clamp(*press));
+            let is_back = press == Some(place);
+            if is_back && !turns.iter().any(|turn| turn.0 == id) {
+                continue;
             }
+            let value = match press {
+                _ if is_back => start,
+                Some(press) => going_on(knob, start, press, place),
+                None => place,
+            };
+            turns.retain(|turn| turn.0 != id);
+            turns.push((id, value));
         }
         turns
+    })
+}
+
+/// The number for a place, if it was `start` at the press, where the place said `press`. A grip at
+/// the edge of an axis that is too short for its number says less than that. The pull begins at
+/// the number all the same, and both ends of the knob stay in reach.
+fn going_on(knob: &Parameter, start: f64, press: f64, place: f64) -> f64 {
+    let [from, at, to] = [start, press, place].map(|value| knob.to_unit(value));
+    // The picture only rounds. Then a place means the same in each pull.
+    if (from - at).abs() < 1e-3 {
+        return place;
+    }
+    knob.from_unit(if to < at {
+        from * to / at
+    } else if to > at {
+        1. - (1. - from) * (1. - to) / (1. - at)
+    } else {
+        from
     })
 }
 
@@ -227,7 +252,7 @@ mod tests {
                 let x = f64::from((at.x - from.x) / px(1.));
                 let mut turns = vec![(0, (x / scale).exp())];
                 if x <= 15. {
-                    turns.push((1, 30.));
+                    turns.push((1, 20. + x));
                 }
                 turns
             });
@@ -282,12 +307,47 @@ mod tests {
         assert_eq!(ids(cx, (40., 5.)), [0, 1]);
     }
 
+    /// While an axis still glides to a larger scale, a grip can wait at its edge.
+    #[gpui::test]
+    fn a_grip_at_the_edge_of_its_axis_goes_on_from_its_number(cx: &mut TestAppContext) {
+        let (picture, cx) = cx.add_window_view(|_, cx| {
+            let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), cx));
+            // The place at the press says 0 for the first one.
+            params.update(cx, |p, _| p.update_values(&[(0, 12.), (1, 30.)].into()));
+            cx.observe(&params, |_, _, cx| cx.notify()).detach();
+            Cross(params)
+        });
+        let params = cx.read(|cx| picture.read(cx).0.clone());
+        let mut events = cx.events(&params);
+        let (left, none) = (MouseButton::Left, Modifiers::none());
+        let start = center(cx, "cross");
+        let mut turned = |cx: &mut gpui::VisualTestContext, to: (f32, f32)| {
+            cx.simulate_mouse_move(start + point(px(to.0), px(to.1)), left, none);
+            match events.try_recv() {
+                Ok(Edit::Turn { values, .. }) => BTreeMap::from_iter(values),
+                _ => panic!("expected a turn"),
+            }
+        };
+        cx.simulate_mouse_down(start, left, none);
+        assert_eq!(turned(cx, (0., 5.)), [(1, 35.)].into());
+        let near = turned(cx, (1., 5.))[&0];
+        assert!(near > 12. && near < 12.2, "{near}");
+        let near = turned(cx, (-1., 5.))[&0];
+        assert!(near < 12. && near > 11.5, "{near}");
+        assert_eq!(turned(cx, (0., 5.))[&0], 12.);
+        let knob = &Effect::Gain.parameters()[0];
+        for (x, unit) in [(-2000., 0.), (2000., 1.)] {
+            assert_eq!(turned(cx, (x, 5.))[&0], knob.from_unit(unit));
+        }
+    }
+
     #[gpui::test]
     fn a_curve_grip_follows_total_travel_and_keeps_its_scale_and_omitted_turns(
         cx: &mut TestAppContext,
     ) {
         let (picture, cx) = cx.add_window_view(|_, cx| {
             let params = cx.new(|cx| Parameters::new(Effect::Gain.parameters(), cx));
+            params.update(cx, |p, _| p.update_values(&[(0, 1.), (1, 20.)].into()));
             cx.observe(&params, |_, _, cx| cx.notify()).detach();
             Picture { params, scale: 20. }
         });
@@ -309,7 +369,7 @@ mod tests {
                 ..none
             },
         );
-        let check = |event: Edit, value: f64, done| {
+        let check = |event: Edit, value: f64, other: f64, done| {
             let Edit::Turn { values, finished } = event else {
                 panic!("expected a turn")
             };
@@ -317,22 +377,22 @@ mod tests {
             assert_eq!(values.len(), 2);
             let gain = values.iter().find(|turn| turn.0 == 0).unwrap().1;
             assert!((gain - value).abs() < 1e-10, "{gain} should be {value}");
-            assert!(values.contains(&(1, 30.)));
+            assert!(values.contains(&(1, other)));
         };
-        check(events.try_recv().unwrap(), 0.5_f64.exp(), false);
+        check(events.try_recv().unwrap(), 0.5_f64.exp(), 30., false);
 
         picture.update(cx, |picture, cx| {
             picture.scale = 40.;
             cx.notify();
         });
         cx.simulate_mouse_move(at(180.), left, none);
-        check(events.try_recv().unwrap(), 24., false);
+        check(events.try_recv().unwrap(), 24., 30., false);
         cx.simulate_mouse_move(at(145.), left, none);
-        check(events.try_recv().unwrap(), 2.75_f64.exp(), false);
+        check(events.try_recv().unwrap(), 2.75_f64.exp(), 30., false);
         cx.simulate_mouse_move(at(90.), left, none);
-        check(events.try_recv().unwrap(), 1., false);
+        check(events.try_recv().unwrap(), 1., 20., false);
         cx.simulate_mouse_up(at(90.), left, none);
-        check(events.try_recv().unwrap(), 1., true);
+        check(events.try_recv().unwrap(), 1., 20., true);
         assert!(events.try_recv().is_err());
     }
 }

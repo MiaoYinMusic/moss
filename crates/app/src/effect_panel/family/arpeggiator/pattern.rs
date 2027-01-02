@@ -465,8 +465,15 @@ fn grips(panel: &Panel, width: f32, cx: &Context<Panel>) -> Div {
     }
     if let Some((id, end)) = (lane.lengths().1).zip(end_of_lane(lane, numbers, width)) {
         let at = point(px(end), px(LANE_GRIP));
+        let as_steps = numbers.get(id) == 0.;
         names_of.push(look::name(params, at, &[id]));
-        all.push(grip(params, "lane-steps", id, at, Rc::new(length(id))));
+        let length = length(id);
+        // "As Steps" is a number of its own, and the end of the lane stands where Steps says.
+        let value = move |to: Pos| match as_steps && to == at {
+            true => vec![(id, 0.)],
+            false => length(to),
+        };
+        all.push(grip(params, "lane-steps", id, at, Rc::new(value)));
     }
     let at = point(px(end_x(numbers.count(STEPS), width)), px(RULER));
     // Else the field below it says it.
