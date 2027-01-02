@@ -34,6 +34,13 @@ impl Panels {
         front.is_some_and(|panel| panel.update(cx, press))
     }
 
+    /// For each press. What Copy is for then, others know.
+    pub fn end_copy_keys(&self, cx: &mut App) {
+        for f in &self.stack {
+            f.panel.update(cx, |panel, _| panel.copy_keys = None);
+        }
+    }
+
     /// Gives up one thing in the panel that has the keys.
     pub fn escape(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(front) = self.front_in_hand() else {

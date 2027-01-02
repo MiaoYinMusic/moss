@@ -126,6 +126,40 @@ fn after_a_click_on_a_pad_copy_means_the_pad_until_something_else_is_clicked(
     }
 }
 
+/// For the window below, a press in the one above is not outside.
+#[gpui::test]
+fn a_click_in_a_window_that_lies_over_the_pads_ends_their_copy(cx: &mut TestAppContext) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 2, 0);
+    r.click(region);
+    assert_eq!(r.selected().len(), 1);
+    let bounds = |r: &mut Rig, slot: SlotId| {
+        let window: &str = format!("effect-{}", slot.raw()).leak();
+        r.cx.debug_bounds(window).unwrap()
+    };
+    let drums = open_drums(&mut r);
+    r.click_and_draw("pad-36");
+    let above = r.document.update(r.cx, |w, cx| {
+        w.with_session(cx, |s| {
+            let track = s.project().tracks_in_order()[0].id;
+            let gain = moss_project_session::Effect::Gain;
+            s.insert_effect(track, gain, None).unwrap()
+        })
+    });
+    r.shell.update(r.cx, |s, cx| s.open_plugin(above, cx));
+    r.frames();
+    let title = bounds(&mut r, above).origin + point(px(4.), px(4.));
+    assert!(bounds(&mut r, drums).contains(&title));
+    r.click(title);
+    r.frames();
+    let clips = |r: &mut Rig| r.project(|p| p.clips().count());
+    let before = clips(&mut r);
+    r.press("cmd-c", false);
+    r.press("cmd-v", false);
+    r.tick();
+    assert_eq!(clips(&mut r), before + 1);
+}
+
 /// The song keeps the keys at a click on a pad, here a note in the Piano Roll. Before, they went to
 /// Musical Typing, which was closed by then.
 #[gpui::test]

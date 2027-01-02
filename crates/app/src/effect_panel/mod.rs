@@ -869,7 +869,20 @@ fn room(window: &Window) -> Pixels {
 impl Render for Panels {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let viewport = window.viewport_size();
-        let mut layer = div().absolute().inset_0();
+        // A press in a window that lies over another one is not outside of that one, so this hears
+        // each press, before the pads do.
+        let panels = cx.weak_entity();
+        let presses = canvas(
+            |_, _, _| (),
+            move |_, (), window, _| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| {
+                    if phase.capture() {
+                        let _ = panels.update(cx, |panels, cx| panels.end_copy_keys(cx));
+                    }
+                });
+            },
+        );
+        let mut layer = div().absolute().inset_0().child(presses.absolute());
         for (index, f) in self.stack.iter_mut().enumerate() {
             let slot = f.slot;
             let panel = f.panel.read(cx);
@@ -906,9 +919,6 @@ impl Render for Panels {
                 .occlude()
                 .capture_any_mouse_down(cx.listener(move |this, e: &MouseDownEvent, w, cx| {
                     this.raise(slot, cx);
-                    if let Some(f) = this.get(slot) {
-                        f.panel.update(cx, |p, _| p.copy_keys = None);
-                    }
                     if this.in_hand.replace(slot) != Some(slot) {
                         for other in this.stack.iter().filter(|f| f.slot != slot) {
                             other.panel.update(cx, |p, cx| p.give_up_keys(w, cx));
@@ -931,7 +941,6 @@ impl Render for Panels {
                     let Some(panel) = this.get(slot).map(|f| f.panel.clone()) else {
                         return;
                     };
-                    panel.update(cx, |p, _| p.copy_keys = None);
                     // Who tries a preset goes on when he starts the song in the bars above.
                     if !this.has_popup && e.position.y > px(BARS_HEIGHT) {
                         panel.update(cx, Panel::settle_preset);
