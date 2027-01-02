@@ -34,7 +34,8 @@ impl Panels {
         front.is_some_and(|panel| panel.update(cx, press))
     }
 
-    /// For each press. What Copy is for then, others know.
+    /// For each press, and if regions have been selected, as by a command of the menu bar. What
+    /// Copy is for then, others know.
     pub fn end_copy_keys(&self, cx: &mut App) {
         for f in &self.stack {
             f.panel.update(cx, |panel, _| panel.copy_keys = None);

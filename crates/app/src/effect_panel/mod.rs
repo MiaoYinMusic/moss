@@ -1046,7 +1046,7 @@ struct Panel {
     solo: bool,
     running: Option<Running>,
     layers: parts::over::Layers,
-    /// See [`Self::copy_after_press`]. Each other press ends it.
+    /// See [`Self::copy_after_press`]. Each other press ends it, and so do newly selected regions.
     copy_keys: Option<Subscription>,
 }
 

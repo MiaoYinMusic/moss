@@ -126,6 +126,29 @@ fn after_a_click_on_a_pad_copy_means_the_pad_until_something_else_is_clicked(
     }
 }
 
+/// Something else is chosen without a key and without a press in the window, as in the menu bar of
+/// the Mac.
+#[gpui::test]
+fn copy_means_the_regions_again_that_a_command_has_selected_after_a_click_on_a_pad(
+    cx: &mut TestAppContext,
+) {
+    let mut r = Rig::new(cx);
+    let region = r.at(BAR / 2, 0);
+    r.click(region);
+    assert_eq!(r.selected().len(), 1);
+    open_drums(&mut r);
+    let clips = |r: &mut Rig| r.project(|p| p.clips().count());
+    let before = clips(&mut r);
+    r.click_and_draw("pad-36");
+    r.cx.dispatch_action(crate::commands::SelectAll);
+    r.frames();
+    assert!(r.selected().len() > 1);
+    r.press("cmd-c", false);
+    r.press("cmd-v", false);
+    r.tick();
+    assert!(clips(&mut r) > before);
+}
+
 /// For the window below, a press in the one above is not outside.
 #[gpui::test]
 fn a_click_in_a_window_that_lies_over_the_pads_ends_their_copy(cx: &mut TestAppContext) {
