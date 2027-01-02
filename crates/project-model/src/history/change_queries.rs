@@ -32,6 +32,15 @@ impl Editor {
             .filter(|change| change.kind != ChangeKind::Automatic && !change.is_empty())
     }
 
+    /// Which of these steps do not count now, because they are undone or Go Back has left them
+    /// behind. Reads the whole history: ask after a change, not in every frame.
+    pub fn not_in_the_song(&self, mut steps: BTreeSet<ChangeId>) -> BTreeSet<ChangeId> {
+        let undone = self.history.undone();
+        let left = self.history.left_by_go_back(&undone);
+        steps.retain(|id| undone.is_whole(*id) || left.contains(id));
+        steps
+    }
+
     /// The original edits that an undo or redo affects.
     pub fn edits_of(&self, change: &Change) -> &[ChangeId] {
         self.history.edits_of(change)

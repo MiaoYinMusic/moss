@@ -197,7 +197,7 @@ Parameter names include their group in the plug-in, such as “Filter Cutoff” 
 
 With playback stopped, Touch, Latch and Write place one point at the playhead only if a curve already exists.
 
-After a click in Touch, or once you let go in Latch, a knob keeps writing its value until playback stops. Loading a preset into the device ends that, and what was written stays. The knob goes to the value of the preset, or back to its curve if it had one. In Write, the value of the preset is written from there on. A knob that you still hold stays in your hand.
+After a click in Touch, or once you let go in Latch, a knob keeps writing its value until playback stops. Loading a preset into the device ends that, and what was written stays. The knob goes to the value of the preset, or back to its curve if it had one. In Write, the value of the preset is written from there on. If you undo the preset while the song plays, Write goes on with the value from before it, and what the preset wrote until then stays. Undoing something else changes nothing about what is being written. A knob that you still hold stays in your hand.
 
 If two people write the same control over separate ranges, both passes survive. If ranges overlap or touch, the first pass to reach the server wins. Moss rolls back the entire later step and names the control and bar in a notice. For example, if one person writes bars 2–4 and the other writes bars 3–6, Moss won’t splice the second half onto the first curve.
 

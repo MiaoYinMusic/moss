@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use moss_project_model::{
-    Automated, AutomationPass, ClipId, ClipTarget, EditError, Editor, Field, MAX_TIME,
+    Automated, AutomationPass, ChangeId, ClipId, ClipTarget, EditError, Editor, Field, MAX_TIME,
     MIN_VOLUME_DB, Motion, PointId, Project, RegionAutomation, SlotId, TempoMap, Ticks, TrackId,
     TrackKind,
 };
@@ -87,6 +87,8 @@ pub(crate) struct Automation {
     gestures: BTreeMap<Automated, Vec<(Automated, f64)>>,
     /// The last of [`Core::jumps`] that was seen.
     jumps: u64,
+    /// How long the history was when the steps in [`Loads`] were looked up.
+    history: usize,
 }
 
 struct Ride {
@@ -97,8 +99,47 @@ struct Ride {
     is_held: bool,
     /// `None` while nothing is written.
     pass: Option<Pass>,
+    loads: Loads,
     /// A ride already in progress when the hand took over.
-    before_hold: Option<(Pass, f64)>,
+    before_hold: Option<BeforeHold>,
+}
+
+struct BeforeHold {
+    pass: Pass,
+    value: f64,
+    loads: Loads,
+}
+
+/// What presets have put over a value that goes on. Each counts as long as its step is in the
+/// song, so an undo gives back what was there before, and a redo the preset.
+#[derive(Clone, Default)]
+struct Loads {
+    before: f64,
+    /// The oldest first.
+    steps: Vec<(ChangeId, f64)>,
+}
+
+impl Loads {
+    /// `now` is what was there until this step. Without a step the song had all of it already.
+    fn put(&mut self, now: f64, step: Option<ChangeId>, value: f64) {
+        match step {
+            Some(step) => {
+                if self.steps.is_empty() {
+                    self.before = now;
+                }
+                self.steps.push((step, value));
+            }
+            None if now != value => self.steps.clear(),
+            None => {}
+        }
+    }
+
+    /// `None` if no preset has put anything there.
+    fn value(&self, gone: &BTreeSet<ChangeId>) -> Option<f64> {
+        let mut newest = self.steps.iter().rev();
+        let counts = newest.find(|(step, _)| !gone.contains(step));
+        (!self.steps.is_empty()).then(|| counts.map_or(self.before, |(_, value)| *value))
+    }
 }
 
 /// A ride over a part of the song, without a jump.
@@ -136,6 +177,14 @@ impl Pass {
 
     pub(crate) fn last(&self) -> Ticks {
         self.points.last().map_or(self.start, |(tick, _)| *tick)
+    }
+
+    /// It stood at `old` until now, although nobody may have noted that.
+    fn jump(&mut self, tick: Ticks, old: f64, value: f64) {
+        if tick >= self.last() {
+            self.note(tick, old);
+            self.note(tick, value);
+        }
     }
 
     pub(crate) fn note(&mut self, tick: Ticks, value: f64) {
@@ -191,6 +240,7 @@ impl Automation {
         if let Err(error) = self.release_missing(core) {
             core.notice(error);
         }
+        self.follow_history(core);
         let has_jumped = std::mem::replace(&mut self.jumps, core.jumps) != core.jumps;
         self.finish(core, |core, of| {
             has_jumped || !core.transport.playing || !core.mix.writes(core.editor.project(), of)
@@ -210,6 +260,50 @@ impl Automation {
         if held.len() != core.mix.held.len() {
             core.mix.held = held;
             core.mix.is_new = true;
+        }
+    }
+
+    /// The only place where a value that goes on hears that the song has changed under it. It asks
+    /// for the steps that have put it there, and not for the newest step: an undo can be from the
+    /// keys, from the history or from Go Back, also of somebody else, and one of anything else ends
+    /// no ride.
+    fn follow_history(&mut self, core: &mut Core) {
+        let length = core.editor.history_len();
+        if std::mem::replace(&mut self.history, length) == length {
+            return;
+        }
+        let of_ride = |ride: &Ride| {
+            let before = ride.before_hold.iter().flat_map(|it| &it.loads.steps);
+            let steps = ride.loads.steps.iter().chain(before);
+            steps.map(|(step, _)| *step).collect::<Vec<_>>()
+        };
+        let steps: BTreeSet<_> = self.rides.values().flat_map(of_ride).collect();
+        if steps.is_empty() {
+            return;
+        }
+        let gone = core.editor.not_in_the_song(steps);
+        let here = core.engine.playhead() as Ticks;
+        // After a jump the pass ends where it was.
+        let goes_on = core.transport.playing && self.jumps == core.jumps;
+        for (of, ride) in &mut self.rides {
+            if let Some(before) = &mut ride.before_hold
+                && let Some(value) = before.loads.value(&gone)
+            {
+                let old = std::mem::replace(&mut before.value, value);
+                if goes_on && old != value {
+                    before.pass.jump(here, old, value);
+                }
+            }
+            let Some(value) = ride.loads.value(&gone) else {
+                continue;
+            };
+            let old = core.mix.held.insert(*of, value);
+            if let Some(old) = old.filter(|old| *old != value) {
+                core.mix.is_new = true;
+                if goes_on && let Some(pass) = &mut ride.pass {
+                    pass.jump(here, old, value);
+                }
+            }
         }
     }
 
@@ -259,6 +353,7 @@ impl Automation {
                     lead: of,
                     is_held: false,
                     pass: None,
+                    loads: Loads::default(),
                     before_hold: None,
                 };
                 self.rides.insert(of, ride);
@@ -294,8 +389,8 @@ impl Automation {
             let next = Pass::new(pass.began, start, *value);
             let done = std::mem::replace(pass, next);
             pass.note(here, *value);
-            if let Some((saved, value)) = &mut ride.before_hold {
-                *saved = Pass::new(saved.began, start, *value);
+            if let Some(before) = &mut ride.before_hold {
+                before.pass = Pass::new(before.pass.began, start, before.value);
             }
             finished.push((*of, done, End::OfCycle(end)));
         }
@@ -351,13 +446,20 @@ impl Automation {
             lead,
             is_held,
             pass: None,
+            loads: Loads::default(),
             before_hold: None,
         });
+        // From here on it is the value of this hand.
+        let loads = std::mem::take(&mut ride.loads);
         if is_held
             && !ride.is_held
             && let (Some(pass), Some(&value)) = (&ride.pass, core.mix.held.get(&of))
         {
-            ride.before_hold = Some((pass.clone(), value));
+            ride.before_hold = Some(BeforeHold {
+                pass: pass.clone(),
+                value,
+                loads,
+            });
         }
         ride.lead = lead;
         ride.is_held = is_held;
@@ -1022,7 +1124,7 @@ impl Session {
         let left = automation.rides.iter().filter(|(of, _)| is_set(of));
         let left = left.filter_map(|(of, ride)| match (&ride.before_hold, ride.is_held) {
             (_, false) => Some((*of, ride.pass.clone())),
-            (Some((pass, _)), true) => Some((*of, Some(pass.clone()))),
+            (Some(before), true) => Some((*of, Some(before.pass.clone()))),
             (None, true) => None,
         });
         let left: Vec<_> = left.collect();
@@ -1035,6 +1137,7 @@ impl Session {
             Some((*of, pass, end))
         });
         let finished: Vec<_> = finished.collect();
+        let length = core.editor.history_len();
         if finished.is_empty() {
             load(&mut core.editor)?;
         } else {
@@ -1053,23 +1156,32 @@ impl Session {
             core.mix.held.remove(&of);
             core.mix.is_new = true;
         }
+        let step = core.editor.changes_since(length).next_back();
+        let step = step.map(|change| change.id);
         let here = core.engine.playhead() as Ticks;
         for (of, _) in going_on {
             let Some(value) = standing_at(core.editor.project(), of) else {
                 continue;
             };
-            match automation.rides.get_mut(&of).filter(|ride| ride.is_held) {
-                Some(ride) => {
-                    if let Some((pass, before)) = &mut ride.before_hold {
-                        if here >= pass.last() {
-                            // It stood still until now, although nobody has noted that.
-                            pass.note(here, *before);
-                            pass.note(here, value);
-                        }
-                        *before = value;
-                    }
+            let Some(ride) = automation.rides.get_mut(&of) else {
+                continue;
+            };
+            if ride.is_held {
+                if let Some(before) = &mut ride.before_hold {
+                    before.pass.jump(here, before.value, value);
+                    before.loads.put(before.value, step, value);
+                    before.value = value;
                 }
-                None => automation.hold(core, of, of, value, false),
+                continue;
+            }
+            let mut loads = std::mem::take(&mut ride.loads);
+            let now = core.mix.held.get(&of).copied().unwrap_or(value);
+            automation.hold(core, of, of, value, false);
+            if let (Some(ride), Some(&value)) =
+                (automation.rides.get_mut(&of), core.mix.held.get(&of))
+            {
+                loads.put(now, step, value);
+                ride.loads = loads;
             }
         }
         Ok(())
@@ -1107,11 +1219,17 @@ impl Session {
             let Some(ride) = automation.rides.get_mut(&of).filter(|ride| ride.is_held) else {
                 continue;
             };
-            if let Some((mut pass, value)) = ride.before_hold.take() {
+            if let Some(BeforeHold {
+                mut pass,
+                value,
+                loads,
+            }) = ride.before_hold.take()
+            {
                 if here >= pass.last() {
                     pass.note(here, value);
                 }
                 ride.pass = Some(pass);
+                ride.loads = loads;
                 ride.is_held = false;
                 core.mix.held.insert(of, value);
             } else {

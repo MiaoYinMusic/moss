@@ -721,6 +721,173 @@ fn a_preset_moves_the_knobs_that_write_writes() {
     }
 }
 
+/// A preset of this device and a knob that it puts far from where it is in a new one, as a share of
+/// its way.
+fn moved_by_a_preset(rig: &mut Rig, slot: SlotId) -> (usize, Automated, f64) {
+    let share = |rig: &Rig, id: u16| {
+        let slot = rig.project().slot(slot).unwrap();
+        let device = FactoryDevice::of(&slot.device).unwrap();
+        let knob = device.parameter(id).unwrap();
+        knob.to_unit(Session::standing_knob(slot, id).unwrap())
+    };
+    let device = FactoryDevice::of(&rig.project().slot(slot).unwrap().device).unwrap();
+    let is_smooth = |knob: &&moss_project_session::Parameter| {
+        use moss_effects::Kind;
+        !knob.fixed
+            && !matches!(
+                knob.kind,
+                Kind::Choice(_) | Kind::List { .. } | Kind::Switch
+            )
+    };
+    let knobs = device.parameters().iter().filter(is_smooth);
+    let ids: Vec<_> = knobs.map(|knob| knob.id).collect();
+    let before: Vec<_> = ids.iter().map(|&id| share(rig, id)).collect();
+    for preset in 0..device.presets().len() {
+        rig.load_preset(slot, preset).unwrap();
+        let moved = ids.iter().zip(&before).find_map(|(&id, before)| {
+            let after = share(rig, id);
+            ((after - before).abs() > 0.05).then_some((id, after))
+        });
+        rig.undo(UndoScope::Edits).unwrap();
+        if let Some((id, after)) = moved {
+            return (preset, Automated::Knob(slot, id), after);
+        }
+    }
+    panic!("no preset of {} moves a knob", device.name())
+}
+
+#[track_caller]
+fn assert_written(rig: &Rig, of: Automated, wanted: &[(Ticks, f64)], what: &str) {
+    for &(tick, value) in wanted {
+        let there = at(rig, of, tick);
+        assert!(
+            (there - value).abs() < 0.005,
+            "{what}, {tick}: {there}, not {value}"
+        );
+    }
+}
+
+/// Write went on with the preset until playback stopped, although nobody saw it in the song.
+#[test]
+fn undo_of_a_preset_also_takes_it_from_what_write_writes() {
+    for device in ["Compressor", "Transposer", "Drums", "Wave Synth"] {
+        let mut rig = Rig::new("Anna");
+        let (track, _) = rig.add_instrument("Organ");
+        let slot = match device {
+            "Compressor" => rig.insert_effect(track, Effect::Compressor, None),
+            "Transposer" => rig.insert_midi_effect(track, MidiEffect::Transposer, None),
+            "Drums" => rig.insert_instrument(track, Instrument::Drums),
+            _ => rig.insert_instrument(track, Instrument::WaveSynth),
+        };
+        let slot = slot.unwrap();
+        let (preset, of, put) = moved_by_a_preset(&mut rig, slot);
+        let curve = if put < 0.5 { 0.9 } else { 0.1 };
+        rig.edit(|e| e.add_points(of, &[(0, curve)])).unwrap();
+        rig.set_automation_mode(&[track], AutomationMode::Write);
+        rig.play_from(0);
+        rig.play_for(BAR_TIME);
+        rig.set_value(of, 0.5).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.load_preset(slot, preset).unwrap();
+        rig.play_for(BAR_TIME);
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        rig.play_for(BAR_TIME);
+        assert!((rig.value_of(of).unwrap() - 0.5).abs() < 0.005, "{device}");
+        assert!(rig.is_writing(of), "{device}");
+        rig.redo(UndoScope::Edits).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.undo(UndoScope::Edits).unwrap();
+        rig.play_for(BAR_TIME);
+        rig.stop();
+        rig.tick();
+        let wanted = [
+            (BAR / 2, curve),
+            (BAR * 3 / 2, 0.5),
+            (BAR * 5 / 2, put),
+            (BAR * 7 / 2, 0.5),
+            (BAR * 9 / 2, put),
+            (BAR * 11 / 2, 0.5),
+        ];
+        assert_written(&rig, of, &wanted, device);
+        // The whole pass is one step, and below it there is none of the preset.
+        assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Write Automation");
+        assert_eq!(values(&rig, of), [curve], "{device}");
+    }
+}
+
+/// Each preset gives back the one before it, and only its own undo does.
+#[test]
+fn undo_of_something_else_leaves_the_preset_that_write_writes() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    rig.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    let now = |rig: &Rig| rig.value_of(of).unwrap();
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let first = now(&rig);
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 2).unwrap();
+    let second = now(&rig);
+    assert!(first != second && first != 0.5 && second != 0.5);
+    rig.play_for(BAR_TIME);
+    rig.edit(|e| e.rename_track(track, "Choir")).unwrap();
+    rig.play_for(BAR_TIME / 2);
+    assert_eq!(rig.undo(UndoScope::Edits).unwrap(), "Rename Track");
+    rig.play_for(BAR_TIME / 2);
+    assert_eq!(now(&rig), second);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.play_for(BAR_TIME);
+    assert_eq!(now(&rig), first);
+    // The hand comes after the preset, so that no undo of it moves the knob.
+    rig.set_value(of, 0.25).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.play_for(BAR_TIME);
+    assert_eq!(now(&rig), 0.25);
+    rig.stop();
+    rig.tick();
+    let wanted = [0.5, first, second, second, first, 0.25, 0.25];
+    let wanted = wanted.into_iter().enumerate();
+    let wanted: Vec<_> = wanted
+        .map(|(bar, value)| (BAR * bar as Ticks + BAR / 2, value))
+        .collect();
+    assert_written(&rig, of, &wanted, "the pass");
+}
+
+/// The hand that pulls hears nothing of it, but what goes on after Escape is without the preset.
+#[test]
+fn a_pull_that_is_given_up_goes_back_behind_a_preset_that_was_undone() {
+    let mut rig = Rig::new("Anna");
+    let (track, _) = rig.add_instrument("Organ");
+    let slot = rig.insert_effect(track, Effect::Compressor, None).unwrap();
+    let of = Automated::Knob(slot, 0);
+    let knob = Effect::Compressor.parameter(0).unwrap();
+    rig.edit(|e| e.add_points(of, &[(0, knob.to_unit(-30.))]))
+        .unwrap();
+    rig.set_automation_mode(&[track], AutomationMode::Write);
+    rig.play_from(0);
+    rig.play_for(BAR_TIME);
+    rig.turn_by_hand(slot, &[(0, -50.)], false).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.load_preset(slot, 1).unwrap();
+    let put = Session::standing_knob(rig.project().slot(slot).unwrap(), 0).unwrap();
+    rig.play_for(BAR_TIME);
+    rig.undo(UndoScope::Edits).unwrap();
+    rig.play_for(BAR_TIME);
+    assert_eq!(rig.knob(slot, 0), Some(-50.), "the hand goes on");
+    rig.drop_hold(slot, &[0]);
+    rig.play_for(BAR_TIME);
+    rig.stop();
+    rig.tick();
+    let wanted = [(1, -30.), (3, -30.), (5, put), (7, -30.), (9, -30.)];
+    let wanted = wanted.map(|(half, value)| (half * BAR / 2, knob.to_unit(value)));
+    assert_written(&rig, of, &wanted, "the pass");
+}
+
 /// Somebody who still holds the knob hears what the hand does, and the preset after that.
 #[test]
 fn a_hand_that_holds_a_knob_goes_on_over_a_preset() {
@@ -2028,6 +2195,53 @@ fn agree(a: &mut Rig, b: &mut Rig) {
     // A new plug-in can have told meanwhile how it has started.
     until([a, b], "both have the same project", same);
     assert_eq!(a.project(), b.project());
+}
+
+/// Anna undoes her preset while both write, and Ben goes back to before the next one. That takes it
+/// from what Anna writes, and what Ben writes has nothing of it.
+#[test]
+fn a_preset_that_leaves_a_shared_song_ends_where_it_is_written_and_nowhere_else() {
+    let (mut a, mut b, voice) = together();
+    let slot = a.insert_effect(voice, Effect::Compressor, None).unwrap();
+    let (preset, of, put) = moved_by_a_preset(&mut a, slot);
+    a.edit(|e| e.add_points(of, &[(0, 0.5)])).unwrap();
+    agree(&mut a, &mut b);
+    let now = |rig: &Rig| rig.value_of(of).unwrap();
+    let play = |a: &mut Rig, b: &mut Rig| {
+        for _ in 0..10 {
+            a.play_for(TICK);
+            b.play_for(TICK);
+        }
+    };
+    for rig in [&mut a, &mut b] {
+        rig.set_automation_mode(&[voice], AutomationMode::Write);
+        rig.play_from(0);
+    }
+    play(&mut a, &mut b);
+    b.set_value(of, 0.25).unwrap();
+    for way in ["undo", "go back"] {
+        a.load_preset(slot, preset).unwrap();
+        agree(&mut a, &mut b);
+        play(&mut a, &mut b);
+        assert_eq!([now(&a), now(&b)], [put, 0.25], "{way}");
+        if way == "undo" {
+            assert_eq!(a.undo(UndoScope::Edits).unwrap(), "Load Preset");
+        } else {
+            let history = b.history();
+            let place = history.iter().rposition(|it| it.label == "Load Preset");
+            let before = history[place.unwrap() - 1].id;
+            b.edit(|e| e.go_back_to(before)).unwrap();
+        }
+        agree(&mut a, &mut b);
+        play(&mut a, &mut b);
+        assert_eq!([now(&a), now(&b)], [0.5, 0.25], "{way}");
+        assert!(a.is_writing(of) && b.is_writing(of), "{way}");
+    }
+    for rig in [&mut a, &mut b] {
+        rig.stop();
+        rig.tick();
+    }
+    agree(&mut a, &mut b);
 }
 
 #[test]
